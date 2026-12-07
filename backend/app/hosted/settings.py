@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import os
 import re
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from email_validator import EmailNotValidError, validate_email
 
@@ -14,11 +16,15 @@ from .database import database_url_from_env
 
 def _positive_int(name: str, default: int) -> int:
     raw = os.getenv(name, str(default)).strip()
+    # Configuration errors are raised after leaving the ``except`` block, so
+    # they carry neither ``__cause__`` nor ``__context__`` (the parser's
+    # message quotes the raw value).
+    value: int | None = None
     try:
         value = int(raw)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a positive integer") from exc
-    if value <= 0:
+    except ValueError:
+        value = None
+    if value is None or value <= 0:
         raise ValueError(f"{name} must be a positive integer")
     return value
 
@@ -35,6 +41,18 @@ def _bool(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true or false")
 
 
+def _split_url(value: str) -> SplitResult | None:
+    """``urlsplit`` plus port parsing, or ``None`` when either fails (the
+    caller raises its fixed error outside any ``except`` block)."""
+
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except ValueError:
+        return None
+    return parsed
+
+
 def _origins() -> tuple[str, ...]:
     raw = os.getenv(
         "HOSTED_ALLOWED_FRONTEND_ORIGINS",
@@ -49,13 +67,11 @@ def _origins() -> tuple[str, ...]:
     if not origins:
         raise ValueError("HOSTED_ALLOWED_FRONTEND_ORIGINS must contain an origin")
     for origin in origins:
-        try:
-            parsed = urlsplit(origin)
-            _ = parsed.port
-        except ValueError:
+        parsed = _split_url(origin)
+        if parsed is None:
             raise ValueError(
                 "HOSTED_ALLOWED_FRONTEND_ORIGINS contains an invalid origin"
-            ) from None
+            )
         if "*" in origin:
             raise ValueError("credentialed hosted CORS cannot use a wildcard origin")
         if (
@@ -79,11 +95,9 @@ def _public_frontend_url() -> str:
         .strip()
         .rstrip("/")
     )
-    try:
-        parsed = urlsplit(value)
-        _ = parsed.port
-    except ValueError:
-        raise ValueError("HOSTED_PUBLIC_FRONTEND_URL must be a valid URL") from None
+    parsed = _split_url(value)
+    if parsed is None:
+        raise ValueError("HOSTED_PUBLIC_FRONTEND_URL must be a valid URL")
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
@@ -100,10 +114,14 @@ def _sender_email(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
         return ""
+    normalized: str | None = None
     try:
-        return validate_email(value, check_deliverability=False).normalized
+        normalized = validate_email(value, check_deliverability=False).normalized
     except EmailNotValidError:
-        raise ValueError(f"{name} must be a valid email") from None
+        normalized = None
+    if normalized is None:
+        raise ValueError(f"{name} must be a valid email")
+    return normalized
 
 
 def _resend_credentials() -> tuple[str, str]:
@@ -126,6 +144,60 @@ def _resend_credentials() -> tuple[str, str]:
     return api_key, from_email
 
 
+THROTTLE_KEY_ENV = "HOSTED_AUTH_THROTTLE_KEY"
+THROTTLE_KEY_MIN_BYTES = 32
+_THROTTLE_KEY_ERROR = (
+    f"{THROTTLE_KEY_ENV} must be URL-safe base64 of at least "
+    f"{THROTTLE_KEY_MIN_BYTES} bytes"
+)
+
+
+def parse_throttle_key(raw: str) -> bytes:
+    """Decode the throttle key strictly, or raise a fixed, value-free error.
+
+    The error is raised outside any ``except`` block so neither the value nor
+    parser details can reach the exception chain.
+    """
+
+    decoded: bytes | None = None
+    if re.fullmatch(r"[A-Za-z0-9_-]+={0,2}", raw or ""):
+        stripped = raw.rstrip("=")
+        padding = len(raw) - len(stripped)
+        if padding not in (0, -len(stripped) % 4):
+            stripped = "!"  # wrong padding: rejected below without detail
+        try:
+            candidate = base64.urlsafe_b64decode(stripped + "=" * (-len(stripped) % 4))
+        except (binascii.Error, ValueError):
+            candidate = None
+        if (
+            candidate is not None
+            and base64.urlsafe_b64encode(candidate).rstrip(b"=") == stripped.encode()
+        ):
+            decoded = candidate
+    if decoded is None or len(decoded) < THROTTLE_KEY_MIN_BYTES:
+        raise ValueError(_THROTTLE_KEY_ERROR)
+    return decoded
+
+
+SECURE_COOKIES_ENV = "HOSTED_SECURE_COOKIES"
+_SECURE_COOKIES_ERROR = (
+    f"{SECURE_COOKIES_ENV} must be set explicitly for the web app: true in "
+    "production; false only for local HTTP development and tests"
+)
+_PRODUCTION_SECURE_COOKIES_ERROR = (
+    f"{SECURE_COOKIES_ENV} must be true when running on Railway"
+)
+# Railway-provided variables; either one, when non-blank after trimming, marks
+# the web app as running in production (owner decision 2026-12-01).
+RAILWAY_PRODUCTION_SIGNALS = ("RAILWAY_ENVIRONMENT_NAME", "RAILWAY_ENVIRONMENT_ID")
+
+
+def _railway_production() -> bool:
+    return any(
+        (os.getenv(name) or "").strip() for name in RAILWAY_PRODUCTION_SIGNALS
+    )
+
+
 @dataclass(frozen=True)
 class HostedSettings:
     database_url: str | None = field(repr=False)
@@ -145,6 +217,16 @@ class HostedSettings:
     smtp_timeout_seconds: int
     resend_api_key: str = field(repr=False)
     resend_from_email: str
+    # Raw value only; the web app's startup hook validates it, other entry
+    # points never need it. Excluded from repr.
+    auth_throttle_key: str = field(default="", repr=False)
+    # Whether HOSTED_SECURE_COOKIES was set to a non-blank value. The web
+    # startup hook refuses to serve cookies under an implicit (absent)
+    # setting, so an insecure configuration is always an explicit choice.
+    secure_cookies_configured: bool = False
+    # Whether a Railway production signal is present (see
+    # RAILWAY_PRODUCTION_SIGNALS). Only the web startup hook acts on it.
+    railway_production: bool = False
 
     @classmethod
     def from_env(cls) -> HostedSettings:
@@ -160,7 +242,7 @@ class HostedSettings:
                 "HOSTED_SESSION_LIFETIME_SECONDS", 14 * 24 * 60 * 60
             ),
             session_cookie_name=cookie_name,
-            secure_cookies=_bool("HOSTED_SECURE_COOKIES", False),
+            secure_cookies=_bool(SECURE_COOKIES_ENV, False),
             allowed_frontend_origins=_origins(),
             verification_token_lifetime_seconds=_positive_int(
                 "HOSTED_VERIFICATION_TOKEN_LIFETIME_SECONDS", 24 * 60 * 60
@@ -178,6 +260,11 @@ class HostedSettings:
             smtp_timeout_seconds=_positive_int("HOSTED_SMTP_TIMEOUT_SECONDS", 10),
             resend_api_key=resend_api_key,
             resend_from_email=resend_from_email,
+            auth_throttle_key=os.getenv(THROTTLE_KEY_ENV, ""),
+            secure_cookies_configured=bool(
+                (os.getenv(SECURE_COOKIES_ENV) or "").strip()
+            ),
+            railway_production=_railway_production(),
         )
 
     @property
@@ -195,3 +282,19 @@ class HostedSettings:
         if self.resend_configured:
             return "resend"
         return "smtp" if self.smtp_configured else "disabled"
+
+
+def validate_web_settings(settings: HostedSettings) -> None:
+    """Web-only startup checks; the worker, collection and CLIs never call it.
+
+    Refuses a missing or invalid throttle key, an implicit (absent or blank)
+    cookie-security setting everywhere, and anything but an explicit true
+    setting when a Railway production signal is present. Errors are fixed
+    strings naming the variable, never its value.
+    """
+
+    parse_throttle_key(settings.auth_throttle_key)
+    if not settings.secure_cookies_configured:
+        raise ValueError(_SECURE_COOKIES_ERROR)
+    if settings.railway_production and not settings.secure_cookies:
+        raise ValueError(_PRODUCTION_SECURE_COOKIES_ERROR)

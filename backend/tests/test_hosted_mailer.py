@@ -384,9 +384,10 @@ def test_expired_and_unknown_verification_tokens_fail_safely(hosted_sqlite) -> N
 
 
 def test_resend_verification_issues_a_fresh_single_use_link(hosted_sqlite) -> None:
-    client, _services, mailer, _clock = hosted_sqlite
+    client, _services, mailer, clock = hosted_sqlite
     _signup(client)
     first_token = _token(mailer.messages[-1].text)
+    clock.advance(seconds=61)  # signup consumed a verify send; wait out the cooldown
 
     accepted = client.post(
         "/api/auth/resend-verification", json={"email": "student@example.com"}

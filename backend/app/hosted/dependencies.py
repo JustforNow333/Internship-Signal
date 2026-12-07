@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
 
+from . import auth_throttle
 from .models import AuthenticationSession, User
 from .security import token_hash
 from .services import HostedServices
@@ -20,6 +23,9 @@ from .services import HostedServices
 # frontend origins pass.
 CSRF_HEADER = "X-FindSooner-CSRF"
 CSRF_HEADER_VALUE = "1"
+
+logger = logging.getLogger(__name__)
+SESSION_CLOSE_FAILURE_MESSAGE = "Hosted request session close failed (%s)"
 
 
 @dataclass(frozen=True)
@@ -40,8 +46,32 @@ def get_db(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Hosted account storage is not configured.",
         )
-    with services.database.session_factory() as session:
+    session = services.database.session_factory()
+    try:
         yield session
+    finally:
+        _close_request_session(session)
+
+
+def _close_request_session(session: Session) -> None:
+    """Close the request session; a close-time database failure is logged as
+    fixed text naming only the exception type.
+
+    The teardown of this yield dependency runs after the response has
+    started, so an escaping driver error would reach the server's
+    "Exception in ASGI application" log with a traceback and driver text.
+    Swallowing it here also preserves any exception the route is already
+    propagating (the ``finally`` above). The log record carries no exception
+    text, traceback or ``exc_info``.
+    """
+
+    failure: str | None = None
+    try:
+        session.close()
+    except SQLAlchemyError as exc:
+        failure = type(exc).__name__
+    if failure is not None:
+        logger.error(SESSION_CLOSE_FAILURE_MESSAGE, failure)
 
 
 def _aware(value: datetime) -> datetime:
@@ -52,6 +82,22 @@ def unauthorized() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Authentication required.",
+    )
+
+
+def is_trusted_origin(request: Request, services: HostedServices) -> bool:
+    """Exact ``Origin`` match plus the CSRF header (shared by every guard).
+
+    The header is compared byte-for-byte with a configured origin; browsers
+    never append a path or trailing slash to ``Origin``, so no variant of a
+    configured origin is accepted.
+    """
+
+    origin = request.headers.get("origin") or ""
+    return bool(
+        origin
+        and origin in services.settings.allowed_frontend_origins
+        and request.headers.get(CSRF_HEADER) == CSRF_HEADER_VALUE
     )
 
 
@@ -68,12 +114,7 @@ def require_trusted_origin(
     forces a preflight that CORS refuses for any other origin.
     """
 
-    origin = (request.headers.get("origin") or "").rstrip("/")
-    if (
-        not origin
-        or origin not in services.settings.allowed_frontend_origins
-        or request.headers.get(CSRF_HEADER) != CSRF_HEADER_VALUE
-    ):
+    if not is_trusted_origin(request, services):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This request could not be verified. Reload the page and try again.",
@@ -106,4 +147,24 @@ def get_current_identity(
     return CurrentIdentity(
         user=authentication_session.user,
         authentication_session=authentication_session,
+    )
+
+
+def get_current_identity_for_deletion(
+    request: Request,
+    db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
+) -> CurrentIdentity:
+    """``get_current_identity`` for ``DELETE /api/me``, with storage errors
+    translated.
+
+    The session lookup and the ``last_used_at`` commit run under
+    ``auth_throttle.guarded``: a database failure is rolled back and becomes
+    the fixed storage 503, raised outside the driver's exception handler so
+    no driver diagnostic or bind value reaches the response, the logs or the
+    exception chain. Authorization responses (401) pass through unchanged.
+    """
+
+    return auth_throttle.guarded(
+        db, lambda: get_current_identity(request, db, services)
     )

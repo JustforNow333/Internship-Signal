@@ -109,7 +109,7 @@ def _checks(connection) -> dict[str, str]:
 
 
 def _assert_head_shape(connection) -> None:
-    assert _revision(connection) == EDUCATION_REVISION
+    assert _revision(connection) == "20261128_0013"
     assert _columns(connection) == {
         ("hosted_user_preferences", "education_level"): EXPECTED_PREFERENCE_COLUMN,
         ("hosted_user_preferences", "class_standing"): EXPECTED_PREFERENCE_COLUMN,

@@ -2,6 +2,7 @@
 sample CSV's deadlines were written against) so results are deterministic.
 """
 
+import os
 from datetime import date
 from pathlib import Path
 
@@ -14,6 +15,18 @@ from app.profile import load_profile
 from app.salary import parse_compensation
 from app.scoring import score_job
 from app.signals import count_tech_tools, detect_positive_signals, detect_red_flags, profile_match
+
+# Synthetic fixed key (32 bytes, URL-safe base64) so web startup validation and
+# sign-in throttling work in every test without any CI or environment change.
+TEST_AUTH_THROTTLE_KEY = "dGVzdC1rZXktMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3"
+os.environ.setdefault("HOSTED_AUTH_THROTTLE_KEY", TEST_AUTH_THROTTLE_KEY)
+# Tests serve over plain HTTP: the insecure cookie setting is explicit, as the
+# web startup hook requires (production sets HOSTED_SECURE_COOKIES=true).
+os.environ.setdefault("HOSTED_SECURE_COOKIES", "false")
+# Tests never run as Railway production: drop the Railway signals so that the
+# explicit "false" above stays valid for web startup wherever tests run.
+os.environ.pop("RAILWAY_ENVIRONMENT_NAME", None)
+os.environ.pop("RAILWAY_ENVIRONMENT_ID", None)
 
 TODAY = date(2026, 6, 9)
 SAMPLE = Path(__file__).resolve().parents[2] / "data" / "sample_postings.csv"

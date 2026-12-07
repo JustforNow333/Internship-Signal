@@ -13,6 +13,8 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -954,3 +956,99 @@ class HostedNotificationAttempt(Base):
     error_code: Mapped[str | None] = mapped_column(String(64))
 
     batch: Mapped[HostedNotificationBatch] = relationship(back_populates="attempts")
+
+
+class HostedAuthLoginThrottle(Base):
+    """Per-account progressive sign-in throttle (revision 20261128_0013).
+
+    ``bucket_key`` is an HMAC-SHA256 digest of the normalized email, never the
+    address itself. Rows are never joined to ``hosted_users``, so they survive
+    account deletion until ``expires_at`` and are removed by bounded cleanup.
+    """
+
+    __tablename__ = "hosted_auth_login_throttle"
+    __table_args__ = (
+        CheckConstraint("failures BETWEEN 1 AND 64", name="failures_bounded"),
+    )
+
+    bucket_key: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    failures: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    reservation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    last_failure_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    blocked_until: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+
+
+class HostedAuthEmailLimit(Base):
+    """Per-email send allowance for recovery and verification mail.
+
+    Keyed by ``(HMAC email key, purpose)``; there is no foreign key to
+    ``hosted_users``, so rows survive account deletion until ``expires_at`` and
+    are only written when a send is actually reserved (revision 20261128_0013).
+    """
+
+    __tablename__ = "hosted_auth_email_limits"
+    __table_args__ = (
+        CheckConstraint("purpose IN ('reset', 'verify')", name="purpose_known"),
+        CheckConstraint("tokens BETWEEN 0 AND 5", name="tokens_bounded"),
+    )
+
+    email_key: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    tokens: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    refilled_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    last_sent_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    reservation_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+
+
+class HostedAuthDevice(Base):
+    """Revocable trusted-device credential (revision 20261128_0013).
+
+    Only the SHA-256 of a 32-byte random credential is stored. It only selects
+    which failure counter applies; the password is always verified. Rows cascade
+    from ``hosted_users`` so account deletion removes them.
+    """
+
+    __tablename__ = "hosted_auth_devices"
+    __table_args__ = (
+        CheckConstraint(
+            "enrolled_via IN ('password', 'reset')", name="enrolled_via_known"
+        ),
+        CheckConstraint(
+            "consecutive_failures BETWEEN 0 AND 5", name="failures_bounded"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("hosted_users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    enrolled_via: Mapped[str] = mapped_column(String(16), nullable=False)
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    consecutive_failures: Mapped[int] = mapped_column(
+        SmallInteger, nullable=False, default=0
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    last_used_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

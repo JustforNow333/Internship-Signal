@@ -27,7 +27,7 @@ def test_applied_revision_follows_0010_directly() -> None:
     scripts = ScriptDirectory.from_config(Config(str(BACKEND_DIR / "alembic.ini")))
     # 20261121_0012 (education eligibility) now follows it as the single head;
     # see test_hosted_education_model.
-    assert scripts.get_heads() == ["20261121_0012"]
+    assert scripts.get_heads() == ["20261128_0013"]
     assert scripts.get_revision(APPLIED_REVISION).down_revision == PREVIOUS_REVISION
     # Exactly one new revision follows 0010.
     assert [
