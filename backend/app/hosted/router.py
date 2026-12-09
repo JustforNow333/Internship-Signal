@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import timedelta
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from datetime import UTC, timedelta
 from urllib.parse import urlencode
 
 from fastapi import (
@@ -13,21 +15,27 @@ from fastapi import (
     Depends,
     HTTPException,
     Query,
+    Request,
     Response,
     status,
 )
-from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from . import auth_devices, auth_email_limits, auth_throttle
 from .account_deletion import delete_account
 from .career_level import DEFAULT_CAREER_LEVELS
 from .catch_up import record_watchlist_catch_ups, resolve_user_catch_ups
 from .dependencies import (
     CurrentIdentity,
     get_current_identity,
+    get_current_identity_for_deletion,
     get_db,
     get_services,
+    is_trusted_origin,
     require_trusted_origin,
 )
 from .mailer import (
@@ -76,7 +84,9 @@ from .schemas import (
     education_standing_conflict,
 )
 from .security import (
+    HashingBusy,
     hash_password,
+    hashing_permit,
     new_token,
     normalized_email,
     token_hash,
@@ -87,6 +97,22 @@ from .services import HostedServices
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api")
+
+
+def _aware(value):
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+def _cookie_expiry(value):
+    """Return the same absolute instant as a datetime carrying ``datetime.UTC``.
+
+    ``email.utils.format_datetime(usegmt=True)`` (used by Starlette for the
+    cookie ``Expires`` attribute) rejects any tzinfo other than ``UTC`` itself,
+    including the zero-offset ``timezone`` objects returned by psycopg for
+    ``timestamptz`` columns.
+    """
+
+    return _aware(value).astimezone(UTC)
 
 
 def _user_response(user: User) -> UserResponse:
@@ -118,8 +144,34 @@ def _set_session_cookie(
         key=services.settings.session_cookie_name,
         value=raw_token,
         max_age=services.settings.session_lifetime_seconds,
-        expires=expires_at,
+        expires=_cookie_expiry(expires_at),
         path="/",
+        secure=services.settings.secure_cookies,
+        httponly=True,
+        samesite=_cookie_samesite(services),
+    )
+
+
+def _set_device_cookie(
+    response: Response,
+    device: auth_devices.DeviceCookie | None,
+    services: HostedServices,
+) -> None:
+    """Set the trusted-device cookie after commit, with an explicit lifetime.
+
+    ``Max-Age`` is the remaining server-side lifetime measured on the clock that
+    set the expiry (the database clock on PostgreSQL); ``Expires`` is the same
+    absolute instant.
+    """
+
+    if device is None:
+        return
+    response.set_cookie(
+        key=auth_devices.cookie_name(services.settings.session_cookie_name),
+        value=device.raw,
+        max_age=device.max_age,
+        expires=_cookie_expiry(device.expires_at),
+        path="/api",
         secure=services.settings.secure_cookies,
         httponly=True,
         samesite=_cookie_samesite(services),
@@ -186,30 +238,89 @@ def _create_reset_token(db: Session, user: User, services: HostedServices) -> st
     return raw_token
 
 
-def _deliver_verification(user: User, raw_token: str, services: HostedServices) -> bool:
+def _deliver_verification(recipient: str, raw_token: str, services: HostedServices) -> bool:
+    """Send a verification link; only immutable values, never an ORM object.
+
+    Failures are logged by type-free static text and never chained.
+    """
+
     query = urlencode({"token": raw_token})
     message = verification_message(
-        user.email,
+        recipient,
         f"{services.settings.public_frontend_url}/verify-email?{query}",
     )
-    try:
-        return services.mailer.send(message)
-    except MailerDeliveryError:
-        logger.warning("Hosted verification mail delivery failed")
-        return False
+    return _send(services, message, "Hosted verification mail delivery failed")
 
 
-def _deliver_reset(user: User, raw_token: str, services: HostedServices) -> bool:
+def _deliver_reset(recipient: str, raw_token: str, services: HostedServices) -> bool:
     query = urlencode({"token": raw_token})
     message = password_reset_message(
-        user.email,
+        recipient,
         f"{services.settings.public_frontend_url}/reset-password?{query}",
     )
+    return _send(services, message, "Hosted password-reset mail delivery failed")
+
+
+def _send(services: HostedServices, message, failure: str) -> bool:
+    delivered = False
     try:
-        return services.mailer.send(message)
-    except MailerDeliveryError:
-        logger.warning("Hosted password-reset mail delivery failed")
-        return False
+        delivered = bool(services.mailer.send(message))
+    except Exception:  # noqa: BLE001 - provider errors must not leak or chain
+        logger.warning(failure)
+    return delivered
+
+
+TOKEN_PRUNE_BATCH = 100
+
+
+def _prune_tokens(db: Session, model, user_id: uuid.UUID, now) -> None:
+    """Delete at most ``TOKEN_PRUNE_BATCH`` of this account's expired or used
+    tokens, never waiting on a lock.
+
+    The account and expired-or-used predicates are applied before the limit,
+    so the batch only ever contains prunable rows and unused, unexpired tokens
+    are always kept. This is bounded physical cleanup only; invalidating
+    outstanding links (a completed reset) is a separate, unbounded update.
+    """
+
+    ids = db.scalars(
+        select(model.id)
+        .where(
+            model.user_id == user_id,
+            (model.used_at.is_not(None)) | (model.expires_at <= now),
+        )
+        .limit(TOKEN_PRUNE_BATCH)
+        .with_for_update(skip_locked=True)
+    ).all()
+    if ids:
+        db.execute(delete(model).where(model.id.in_(ids)))
+
+
+def _limit_now(db: Session, services: HostedServices):
+    """The allowance time source.
+
+    An injected source wins (tests); otherwise the database clock on PostgreSQL
+    (``None``) and the service clock for the SQLite fixture database.
+    """
+
+    source = getattr(services, "email_limit_time", None)
+    if source is not None:
+        return source()
+    return None if auth_throttle.is_postgresql(db) else services.clock()
+
+
+def _hash_with_permit(password: str) -> str:
+    """Hash under the per-process limit; no database transaction is held."""
+
+    busy = False
+    try:
+        with hashing_permit():
+            return hash_password(password)
+    except HashingBusy:
+        busy = True
+    if busy:
+        raise auth_throttle.busy_response()
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 @router.post(
@@ -224,81 +335,344 @@ def signup(
     services: HostedServices = Depends(get_services),
 ) -> AuthResponse:
     email, email_key = normalized_email(payload.email)
-    if db.scalar(select(User.id).where(User.normalized_email == email_key)):
+    verify_key = auth_email_limits.email_limit_key(
+        services.settings.auth_throttle_key, "verify", email_key
+    )
+    if auth_throttle.guarded(
+        db, lambda: _lookup_existing_user_id(db, email_key)
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
         )
+    password_hash = _hash_with_permit(payload.password)
+    outcome = auth_throttle.guarded(
+        db,
+        lambda: _create_account(
+            db, services, email, email_key, verify_key, password_hash
+        ),
+    )
+    if outcome is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+    user_response, verification_token, session_token, session_expires_at = outcome
+    delivered = False
+    if verification_token is not None:
+        delivered = _deliver_verification(email, verification_token, services)
+    _set_session_cookie(response, session_token, session_expires_at, services)
+    return AuthResponse(user=user_response, verification_email_sent=delivered)
+
+
+def _lookup_existing_user_id(db: Session, email_key: str):
+    found = db.scalar(select(User.id).where(User.normalized_email == email_key))
+    db.commit()  # end the lookup transaction before waiting for hashing capacity
+    return found
+
+
+def _create_account(
+    db: Session,
+    services: HostedServices,
+    email: str,
+    email_key: str,
+    verify_key: bytes,
+    password_hash: str,
+):
+    """One short transaction: user, preferences, verify allowance, token, session.
+
+    Returns ``None`` only for a positively identified duplicate account.
+    """
+
+    auth_throttle.begin_short_transaction(db)
     now = services.clock()
-    user = User(
-        email=email,
-        normalized_email=email_key,
-        password_hash=hash_password(payload.password),
-        created_at=now,
-        updated_at=now,
-    )
-    db.add(user)
-    try:
-        db.flush()
-        db.add(
-            UserPreference(
-                user_id=user.id,
-                role_ids=["software_engineering"],
-                career_levels=list(DEFAULT_CAREER_LEVELS),
-                preferred_locations=[],
-                include_remote=True,
-                internship_season="Any season",
-                alert_frequency="as_detected",
-                globally_paused=False,
-                include_recent_openings=True,
-                created_at=now,
-                updated_at=now,
-            )
+    # A concurrent signup for the same address that passed its own lookup is
+    # resolved by the insert itself: ``ON CONFLICT (normalized_email) DO
+    # NOTHING`` waits for the competing insert and returns no row if it
+    # committed. No unique-violation error is raised, so the server never
+    # produces (or logs) a diagnostic carrying the address. Any other failure
+    # is a storage error for the caller's generic 503.
+    insert = (
+        postgresql_insert if auth_throttle.is_postgresql(db) else sqlite_insert
+    )(User)
+    user_id = db.scalar(
+        insert.values(
+            id=uuid.uuid4(),
+            email=email,
+            normalized_email=email_key,
+            password_hash=password_hash,
+            is_active=True,
+            created_at=now,
+            updated_at=now,
         )
-        verification_token = _create_verification_token(db, user, services)
-        session_token, authentication_session = _create_session(db, user, services)
-        db.commit()
-    except IntegrityError as exc:
+        .on_conflict_do_nothing(index_elements=[User.normalized_email])
+        .returning(User.id)
+    )
+    if user_id is None:
         db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists.",
-        ) from exc
-    delivered = _deliver_verification(user, verification_token, services)
-    _set_session_cookie(
-        response, session_token, authentication_session.expires_at, services
+        return None
+    user = db.get(User, user_id)
+    db.add(
+        UserPreference(
+            user_id=user.id,
+            role_ids=["software_engineering"],
+            career_levels=list(DEFAULT_CAREER_LEVELS),
+            preferred_locations=[],
+            include_remote=True,
+            internship_season="Any season",
+            alert_frequency="as_detected",
+            globally_paused=False,
+            include_recent_openings=True,
+            created_at=now,
+            updated_at=now,
+        )
     )
-    return AuthResponse(
-        user=_user_response(user),
-        verification_email_sent=delivered,
+    verification_token = None
+    if auth_email_limits.reserve_send(
+        db, verify_key, "verify", _limit_now(db, services)
+    ):
+        verification_token = _create_verification_token(db, user, services)
+    session_token, authentication_session = _create_session(db, user, services)
+    db.commit()
+    return (
+        _user_response(user),
+        verification_token,
+        session_token,
+        authentication_session.expires_at,
     )
+
+
+@contextmanager
+def _reservation_session(services: HostedServices, db: Session) -> Iterator[Session]:
+    """The session for a reservation made while holding a hashing permit.
+
+    ``HostedDatabase.reservation_session`` uses the dedicated reservation
+    engine: pool checkout and connection establishment are bounded by its
+    pool and connect timeouts, and each reservation transaction sets local
+    ``lock_timeout`` and ``statement_timeout`` (see ``app.hosted.database``).
+    Test doubles without one (in-memory SQLite) reuse the request session.
+    Database errors raised while opening or closing the session become the
+    generic storage 503 with no driver text in the exception chain.
+    """
+
+    bounded = getattr(services.database, "reservation_session", None)
+    if bounded is None:
+        yield db
+        return
+    stack = ExitStack()
+    session = None
+    try:
+        session = stack.enter_context(bounded())
+    except SQLAlchemyError:
+        pass
+    if session is None:
+        # Raised outside the handler: no driver text in the exception chain.
+        raise auth_throttle.storage_unavailable()
+    body_failed = True
+    try:
+        yield session
+        body_failed = False
+    finally:
+        close_failed = False
+        try:
+            stack.close()
+        except SQLAlchemyError:
+            close_failed = True
+        if close_failed and not body_failed:
+            raise auth_throttle.storage_unavailable()
+
+
+def _admit(
+    db: Session,
+    services: HostedServices,
+    bucket_key: bytes,
+    user_id: uuid.UUID | None,
+    device: auth_devices.DeviceRef | None,
+    stored_hash: str | None,
+    password: str,
+) -> tuple[uuid.UUID, bool, auth_devices.DeviceRef | None]:
+    """Shared path admission, reservation and verification for password checks.
+
+    Called with no transaction open. The trusted path reserves against the
+    device credential; if that admits nothing the permit is released without
+    hashing and the request restarts on the account bucket (pre-check first).
+    A refused reservation verifies nothing, is not counted and returns the
+    uniform 429. ``stored_hash`` of ``None`` runs the dummy verification.
+    """
+
+    while True:
+        if device is None:
+            blocked_for = auth_throttle.precheck(db, bucket_key, services.clock)
+            if blocked_for is not None:
+                raise auth_throttle.blocked_response(blocked_for)
+        reservation_id = uuid.uuid4()
+        admitted = False
+        valid = False
+        busy = False
+        try:
+            with hashing_permit():
+                # A permit holder's database waits are bounded: checkout by
+                # the reservation pool's timeout, new connections by
+                # connect_timeout, and the reservation transaction by local
+                # lock_timeout and statement_timeout. Any of them is a storage
+                # 503 and the permit is released as this block unwinds. The
+                # reservation commits and its connection returns to the pool
+                # before any hashing.
+                with _reservation_session(services, db) as reservation_db:
+                    if device is not None:
+                        admitted = auth_devices.reserve_attempt(
+                            reservation_db,
+                            device,
+                            user_id,
+                            reservation_id,
+                            services.clock(),
+                        )
+                    else:
+                        admitted = auth_throttle.reserve(
+                            reservation_db, bucket_key, reservation_id, services.clock
+                        )
+                if admitted:
+                    if stored_hash is None:
+                        verify_dummy_password(password)
+                    else:
+                        valid = verify_password(stored_hash, password)
+        except HashingBusy:
+            busy = True
+        if busy:
+            raise auth_throttle.busy_response()
+        if admitted:
+            return reservation_id, valid, device
+        if device is not None:
+            device = None
+            continue
+        raise auth_throttle.blocked_response(
+            auth_throttle.retry_after_after_refusal(db, bucket_key, services.clock)
+        )
+
+
+def _device_cookie_value(
+    request: Request, services: HostedServices, trusted: bool
+) -> str | None:
+    """The device cookie is read only on trusted-origin requests."""
+
+    if not trusted:
+        return None
+    return request.cookies.get(auth_devices.cookie_name(services.settings.session_cookie_name))
 
 
 @router.post("/auth/login", response_model=AuthResponse)
 def login(
     payload: AuthCredentials,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> AuthResponse:
     _, email_key = normalized_email(payload.email)
-    user = db.scalar(select(User).where(User.normalized_email == email_key))
-    if user is None:
-        verify_dummy_password(payload.password)
-        password_valid = False
+    bucket_key = auth_throttle.login_bucket_key(
+        services.settings.auth_throttle_key, email_key
+    )
+    trusted = is_trusted_origin(request, services)
+    raw_device = _device_cookie_value(request, services, trusted)
+
+    def lookup():
+        user = db.scalar(select(User).where(User.normalized_email == email_key))
+        if user is None:
+            db.commit()
+            return None
+        found = (
+            user.id,
+            user.password_hash,
+            user.is_active,
+            user.email_verified_at is not None,
+            None,
+        )
+        device = auth_devices.find_live(
+            db, raw_device, user.id, found[3], services.clock()
+        )
+        db.commit()  # no connection or transaction is held while waiting or hashing
+        return found[:4] + (device,)
+
+    known = auth_throttle.guarded(db, lookup)
+    reservation_id, password_valid, device = _admit(
+        db,
+        services,
+        bucket_key,
+        None if known is None else known[0],
+        None if known is None else known[4],
+        None if known is None else known[1],
+        payload.password,
+    )
+    if known is not None and password_valid:
+        session_result = auth_throttle.guarded(
+            db,
+            lambda: _finalize_login(
+                db, services, known, bucket_key, reservation_id, device, trusted
+            ),
+        )
+        if session_result is not None:
+            raw_token, expires_at, user_response, new_device = session_result
+            _set_session_cookie(response, raw_token, expires_at, services)
+            _set_device_cookie(response, new_device, services)
+            return AuthResponse(user=user_response)
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Email or password was not recognized.",
+    )
+
+
+def _finalize_login(
+    db: Session,
+    services: HostedServices,
+    known: tuple,
+    bucket_key: bytes,
+    reservation_id: uuid.UUID,
+    device: auth_devices.DeviceRef | None,
+    trusted: bool,
+):
+    """Separate transaction: lock and reload the user, then create the session.
+
+    Returns ``None`` (the existing 401) when the password hash or active state
+    changed after verification, e.g. a concurrent reset or deactivation, or when
+    the account was not active at lookup (reactivation mid-verification does not
+    authorize the attempt).
+    """
+
+    user_id, verified_hash, active_at_lookup = known[0], known[1], known[2]
+    auth_throttle.begin_short_transaction(db)
+    user = db.scalar(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if (
+        user is None
+        or not active_at_lookup
+        or not user.is_active
+        or user.password_hash != verified_hash
+    ):
+        db.rollback()
+        return None
+    now = services.clock()
+    new_device = None
+    if device is None:
+        auth_throttle.reset_if_current(db, bucket_key, reservation_id)
+        if trusted and user.email_verified_at is not None:
+            new_device = auth_devices.issue(db, user.id, now, "password")
     else:
-        password_valid = verify_password(user.password_hash, payload.password)
-    if user is None or not user.is_active or not password_valid:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Email or password was not recognized.",
+        new_device = auth_devices.finalize_trusted_success(
+            db,
+            user.id,
+            device,
+            reservation_id,
+            now,
+            user.email_verified_at is not None,
+            trusted,
         )
     raw_token, authentication_session = _create_session(db, user, services)
     db.commit()
-    _set_session_cookie(
-        response, raw_token, authentication_session.expires_at, services
-    )
-    return AuthResponse(user=_user_response(user))
+    return raw_token, authentication_session.expires_at, _user_response(user), new_device
 
 
 @router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -313,6 +687,104 @@ def logout(
     _clear_session_cookie(response, services)
 
 
+# Namespace of the transaction-scoped advisory lock that serializes issuing an
+# account's recovery or verification tokens with deleting that account
+# ("ISG1"; the second key is derived from the user id). It is taken before any
+# row lock by both sides. A hash collision between two accounts only
+# serializes them needlessly; it can never admit an interleaving.
+TOKEN_ISSUANCE_LOCK_NAMESPACE = 0x49534731
+_ISSUANCE_LOCK_SQL = text(
+    "SELECT pg_advisory_xact_lock(CAST(:namespace AS integer), CAST(:account AS integer))"
+)
+RECOVERY_LOOKUP_ATTEMPTS = 2
+
+
+def _lock_token_issuance(db: Session, user_id: uuid.UUID) -> None:
+    """Serialize token issuance and deletion for ``user_id`` (PostgreSQL only).
+
+    ``POST /auth/verify-email`` locks its token before it writes the user,
+    while deletion locks the user before its cascade reaches the tokens.
+    Deletion therefore locks every verification token of the account first,
+    and must be sure no token can appear after that scan: issuance takes this
+    lock before the user row, and deletion takes it before the scan. The wait
+    is bounded by the transaction's ``lock_timeout``.
+    """
+
+    if not auth_throttle.is_postgresql(db):
+        return  # the portable fixture database has no concurrent writers
+    account = int.from_bytes(user_id.bytes[:4], "big", signed=True)
+    db.execute(
+        _ISSUANCE_LOCK_SQL,
+        {"namespace": TOKEN_ISSUANCE_LOCK_NAMESPACE, "account": account},
+    )
+
+
+def _issue_recovery_token(
+    db: Session,
+    services: HostedServices,
+    email_key: str,
+    limit_key: bytes,
+    purpose: str,
+):
+    """Eligibility, allowance and token in one short transaction under the user lock.
+
+    The account is looked up without a lock and that transaction ends; the
+    issuing transaction then takes the per-account issuance lock, locks the
+    user row by id and rechecks identity and eligibility before it reserves
+    the send and creates the token. An account deleted (or replaced by a new
+    signup) while this request waited is looked up again, at most
+    ``RECOVERY_LOOKUP_ATTEMPTS`` times in total.
+
+    Returns ``(recipient, raw_token)`` only when a send was reserved; every
+    other branch returns ``None``. Nothing mutable leaves the transaction.
+    """
+
+    for _attempt in range(RECOVERY_LOOKUP_ATTEMPTS):
+        user_id = db.scalar(select(User.id).where(User.normalized_email == email_key))
+        db.commit()  # the detached id only; no lock is carried forward
+        if user_id is None:
+            return None
+        auth_throttle.begin_short_transaction(db)
+        _lock_token_issuance(db, user_id)
+        user = db.scalar(
+            select(User)
+            .where(User.id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if user is None or user.normalized_email != email_key:
+            db.rollback()
+            continue
+        return _issue_locked_recovery_token(db, services, user, limit_key, purpose)
+    return None
+
+
+def _issue_locked_recovery_token(
+    db: Session,
+    services: HostedServices,
+    user: User,
+    limit_key: bytes,
+    purpose: str,
+):
+    eligible = user.is_active
+    if eligible and purpose == "verify":
+        eligible = user.email_verified_at is None
+    if not eligible or not auth_email_limits.reserve_send(
+        db, limit_key, purpose, _limit_now(db, services)
+    ):
+        db.commit()
+        return None
+    recipient = str(user.email)
+    if purpose == "reset":
+        raw_token = _create_reset_token(db, user, services)
+        _prune_tokens(db, PasswordResetToken, user.id, services.clock())
+    else:
+        raw_token = _create_verification_token(db, user, services)
+        _prune_tokens(db, EmailVerificationToken, user.id, services.clock())
+    db.commit()
+    return recipient, raw_token
+
+
 @router.post("/auth/forgot-password", response_model=AcceptedResponse)
 def forgot_password(
     payload: EmailRequest,
@@ -321,37 +793,44 @@ def forgot_password(
     services: HostedServices = Depends(get_services),
 ) -> AcceptedResponse:
     _, email_key = normalized_email(payload.email)
-    user = db.scalar(select(User).where(User.normalized_email == email_key))
-    raw_token = None
-    if user is not None and user.is_active:
-        raw_token = _create_reset_token(db, user, services)
-        db.commit()
-        background_tasks.add_task(_deliver_reset, user, raw_token, services)
+    limit_key = auth_email_limits.email_limit_key(
+        services.settings.auth_throttle_key, "reset", email_key
+    )
+    issued = auth_throttle.guarded(
+        db,
+        lambda: _issue_recovery_token(db, services, email_key, limit_key, "reset"),
+    )
+    if issued is not None:
+        # Scheduled only after the transaction committed; delivered after the response.
+        background_tasks.add_task(_deliver_reset, issued[0], issued[1], services)
     return AcceptedResponse()
 
 
-@router.post("/auth/reset-password", response_model=AcceptedResponse)
-def reset_password(
-    payload: ResetPasswordRequest,
-    db: Session = Depends(get_db),
-    services: HostedServices = Depends(get_services),
-) -> AcceptedResponse:
-    reset_candidate = db.scalar(
-        select(PasswordResetToken)
-        .where(PasswordResetToken.token_hash == token_hash(payload.token))
-    )
-    if reset_candidate is None:
-        raise HTTPException(
-            status_code=400, detail="This reset link is invalid or expired."
-        )
+def _complete_reset(
+    db: Session,
+    services: HostedServices,
+    user_id: uuid.UUID,
+    token_id: uuid.UUID,
+    new_password_hash: str,
+    enroll_device: bool,
+) -> tuple[bool, auth_devices.DeviceCookie | None]:
+    """Lock the user then the token, revalidate, write.
+
+    Returns ``(False, None)`` if invalid, else ``(True, device)`` where
+    ``device`` is the resetting browser's new credential when the request came
+    from the trusted origin.
+    """
+
+    auth_throttle.begin_short_transaction(db)
     user = db.scalar(
         select(User)
-        .where(User.id == reset_candidate.user_id)
+        .where(User.id == user_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     reset_token = db.scalar(
         select(PasswordResetToken)
-        .where(PasswordResetToken.id == reset_candidate.id)
+        .where(PasswordResetToken.id == token_id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
@@ -359,17 +838,15 @@ def reset_password(
     if (
         reset_token is None
         or reset_token.used_at is not None
-        or reset_token.expires_at <= now
+        or _aware(reset_token.expires_at) <= _aware(now)
         or user is None
         or not user.is_active
     ):
         db.rollback()
-        raise HTTPException(
-            status_code=400, detail="This reset link is invalid or expired."
-        )
-    user.password_hash = hash_password(payload.password)
+        return False, None
+    user.password_hash = new_password_hash
     user.updated_at = now
-    reset_token.used_at = now
+    # Every outstanding link, including this one, is used up.
     db.execute(
         update(PasswordResetToken)
         .where(
@@ -386,22 +863,82 @@ def reset_password(
         )
         .values(revoked_at=now)
     )
+    auth_devices.revoke_all(db, user.id, now)
+    new_device = (
+        auth_devices.issue(db, user.id, now, "reset") if enroll_device else None
+    )
+    _prune_tokens(db, PasswordResetToken, user.id, now)
+    _prune_tokens(db, EmailVerificationToken, user.id, now)
     db.commit()
+    return True, new_device
+
+
+@router.post("/auth/reset-password", response_model=AcceptedResponse)
+def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request = None,  # type: ignore[assignment]  # injected by FastAPI
+    response: Response = None,  # type: ignore[assignment]
+    db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
+) -> AcceptedResponse:
+    invalid = HTTPException(
+        status_code=400, detail="This reset link is invalid or expired."
+    )
+
+    def candidate_lookup():
+        candidate = db.scalar(
+            select(PasswordResetToken).where(
+                PasswordResetToken.token_hash == token_hash(payload.token)
+            )
+        )
+        found = None
+        if (
+            candidate is not None
+            and candidate.used_at is None
+            and _aware(candidate.expires_at) > _aware(services.clock())
+        ):
+            found = (candidate.user_id, candidate.id)
+        db.commit()  # no transaction is held while waiting for or using a permit
+        return found
+
+    candidate = auth_throttle.guarded(db, candidate_lookup)
+    if candidate is None:
+        raise invalid
+    # Hash before taking row locks, with no transaction held.
+    new_password_hash = _hash_with_permit(payload.password)
+    trusted = request is not None and is_trusted_origin(request, services)
+    completed, new_device = auth_throttle.guarded(
+        db,
+        lambda: _complete_reset(
+            db, services, candidate[0], candidate[1], new_password_hash, trusted
+        ),
+    )
+    if not completed:
+        raise invalid
+    if response is not None:
+        _set_device_cookie(response, new_device, services)
     return AcceptedResponse()
 
 
 @router.post("/auth/resend-verification", response_model=AcceptedResponse)
 def resend_verification(
     payload: EmailRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> AcceptedResponse:
     _, email_key = normalized_email(payload.email)
-    user = db.scalar(select(User).where(User.normalized_email == email_key))
-    if user is not None and user.is_active and user.email_verified_at is None:
-        raw_token = _create_verification_token(db, user, services)
-        db.commit()
-        _deliver_verification(user, raw_token, services)
+    limit_key = auth_email_limits.email_limit_key(
+        services.settings.auth_throttle_key, "verify", email_key
+    )
+    issued = auth_throttle.guarded(
+        db,
+        lambda: _issue_recovery_token(db, services, email_key, limit_key, "verify"),
+    )
+    if issued is not None:
+        background_tasks.add_task(
+            _deliver_verification, issued[0], issued[1], services
+        )
     return AcceptedResponse()
 
 
@@ -453,8 +990,9 @@ def me(identity: CurrentIdentity = Depends(get_current_identity)) -> UserRespons
 )
 def delete_me(
     payload: AccountDeletionRequest,
+    request: Request,
     response: Response,
-    identity: CurrentIdentity = Depends(get_current_identity),
+    identity: CurrentIdentity = Depends(get_current_identity_for_deletion),
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> None:
@@ -468,12 +1006,65 @@ def delete_me(
 
     user_id = identity.user.id
     password_hash = identity.user.password_hash
-    if not verify_password(password_hash, payload.password):
+    verified_email = identity.user.email_verified_at is not None
+    _, email_key = normalized_email(identity.user.email)
+    bucket_key = auth_throttle.login_bucket_key(
+        services.settings.auth_throttle_key, email_key
+    )
+    # The route already passed the trusted-origin guard.
+    raw_device = _device_cookie_value(
+        request, services, is_trusted_origin(request, services)
+    )
+
+    def lookup():
+        found = auth_devices.find_live(
+            db, raw_device, user_id, verified_email, services.clock()
+        )
+        db.commit()  # end the lookup transaction before admission
+        return found
+
+    device = auth_throttle.guarded(db, lookup)
+    _, verified, _ = _admit(
+        db, services, bucket_key, user_id, device, password_hash, payload.password
+    )
+    if not verified:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Password was not recognized.",
         )
+    auth_throttle.guarded(db, lambda: _delete_verified_account(db, user_id, password_hash))
+    _clear_session_cookie(response, services)
+
+
+def _delete_verified_account(
+    db: Session, user_id: uuid.UUID, password_hash: str
+) -> None:
+    """Separate short transaction; the helper keeps its own lock order."""
+
+    auth_throttle.begin_short_transaction(db)
+    # POST /auth/verify-email locks its token first and then writes the user
+    # and resolves catch-ups. The helper locks catch-ups and the user before
+    # its cascade reaches the tokens, so the two could each wait for the
+    # other. Taking this account's verification-token locks first (the
+    # verifier's own first lock) makes them serialize: whichever starts first
+    # finishes, and the other proceeds or finds the row gone.
+    #
+    # The scan only covers tokens that exist when it runs, so the per-account
+    # issuance lock is taken before it: a resend that already holds it commits
+    # its token first (and the scan, a later statement, sees and locks it); a
+    # resend that arrives later waits until this transaction ends and then
+    # finds the account gone. Signup only creates tokens for a user row it
+    # inserts in the same transaction, which no session can delete yet.
+    # Workers never lock tokens, so the helper's worker-compatible order is
+    # unaffected.
+    _lock_token_issuance(db, user_id)
+    db.execute(
+        select(EmailVerificationToken.id)
+        .where(EmailVerificationToken.user_id == user_id)
+        .order_by(EmailVerificationToken.id)
+        .with_for_update()
+    )
     if not delete_account(db, user_id, password_hash=password_hash):
         db.rollback()
         raise HTTPException(
@@ -481,7 +1072,6 @@ def delete_me(
             detail="Password was not recognized.",
         )
     db.commit()
-    _clear_session_cookie(response, services)
 
 
 @router.get("/companies", response_model=list[CompanyResponse])

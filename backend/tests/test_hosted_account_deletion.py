@@ -7,6 +7,9 @@ transport. Nothing contacts a mail provider or production service.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import logging
 import os
 import threading
@@ -72,6 +75,7 @@ ACCOUNT_TABLES = {
     "hosted_user_job_matches": "user_id",
     "hosted_catch_up_requests": "user_id",
     "hosted_notification_batches": "user_id",
+    "hosted_auth_devices": "user_id",
 }
 # Account rows reached only through a parent above.
 ACCOUNT_CHILD_TABLES = {
@@ -93,6 +97,13 @@ SHARED_TABLES = (
     "hosted_job_import_runs",
     "hosted_job_import_attempts",
 )
+# Retained across deletion by design: keyed only by an HMAC of the normalized
+# email (never by account), so a recreated account inherits the cooldowns.
+RETAINED_HMAC_TABLES = (
+    "hosted_auth_login_throttle",
+    "hosted_auth_email_limits",
+)
+THROTTLE_TABLE = "hosted_auth_login_throttle"
 
 
 class MutableClock:
@@ -274,13 +285,40 @@ def account(hosted, email: str, *companies: str, verified: bool = True, **prefs)
     return client
 
 
-def sign_in(hosted, email: str) -> TestClient:
+def sign_in(hosted, email: str, headers=None) -> TestClient:
     client = new_client(hosted)
     response = client.post(
-        "/api/auth/login", json={"email": email, "password": PASSWORD}
+        "/api/auth/login",
+        json={"email": email, "password": PASSWORD},
+        headers=headers,
     )
     assert response.status_code == 200, response.text
     return client
+
+
+def login_bucket_key(hosted, email: str) -> bytes:
+    """The approved account bucket: HMAC-SHA256 of the normalized email.
+
+    Computed here from the synthetic test key so the test needs no new module.
+    """
+
+    raw = getattr(hosted.services.settings, "auth_throttle_key", "") or os.environ.get(
+        "HOSTED_AUTH_THROTTLE_KEY", ""
+    )
+    key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+    message = b"isig-auth-throttle-v1\0login\0" + email.encode("utf-8")
+    return hmac.new(key, message, hashlib.sha256).digest()
+
+
+def throttle_rows(hosted) -> dict[bytes, int]:
+    assert THROTTLE_TABLE in all_tables(hosted), "the sign-in throttle table is missing"
+    with hosted.database.engine.connect() as connection:
+        return {
+            bytes(key): failures
+            for key, failures in connection.execute(
+                text(f"SELECT bucket_key, failures FROM {THROTTLE_TABLE}")
+            )
+        }
 
 
 def csrf_headers(hosted) -> dict[str, str]:
@@ -428,7 +466,8 @@ def populated_account(hosted, email: str = "leaving@example.com") -> TestClient:
         == 200
     )
     sign_in(hosted, email)
-    sign_in(hosted, email)
+    # A trusted-origin sign-in on a verified account enrolls a device credential.
+    sign_in(hosted, email, headers=csrf_headers(hosted))
     with hosted.database.session_factory.begin() as db:
         db.add(
             EmailVerificationToken(
@@ -452,6 +491,18 @@ def test_every_account_owned_foreign_key_cascades(hosted) -> None:
                 "confdeltype FROM pg_constraint WHERE contype = 'f'"
             )
         ).all()
+        retained_columns = {
+            table: set(
+                connection.scalars(
+                    text(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = :table"
+                    ),
+                    {"table": table},
+                )
+            )
+            for table in RETAINED_HMAC_TABLES
+        }
     owned = set(ACCOUNT_TABLES) | set(ACCOUNT_CHILD_TABLES)
     referencing_users = {child for child, parent, _ in rows if parent == "hosted_users"}
     assert referencing_users == set(ACCOUNT_TABLES) - {"hosted_users"}
@@ -459,8 +510,16 @@ def test_every_account_owned_foreign_key_cascades(hosted) -> None:
         if parent in owned:
             assert child in owned, (child, parent)
             assert action == "c", (child, parent, action)
-    # Every table is either account-owned or shared.
-    assert set(all_tables(hosted)) == owned | set(SHARED_TABLES)
+    # Retained HMAC-keyed tables reference no account and hold no identity.
+    for child, parent, _ in rows:
+        assert child not in RETAINED_HMAC_TABLES, (child, parent)
+    for table, columns in retained_columns.items():
+        assert columns, table
+        assert not columns & {"user_id", "email", "normalized_email"}, (table, columns)
+    # Every table is account-owned, shared, or retained and HMAC-keyed.
+    assert set(all_tables(hosted)) == owned | set(SHARED_TABLES) | set(
+        RETAINED_HMAC_TABLES
+    )
 
 
 # --- the endpoint --------------------------------------------------------------
@@ -552,15 +611,22 @@ def test_every_session_and_token_is_unusable_afterwards(hosted) -> None:
 
 def test_a_wrong_password_changes_nothing(hosted) -> None:
     leaving = populated_account(hosted)
-    # The authentication touch of last_used_at is the only permitted write.
-    before = snapshot(hosted, all_tables(hosted), ignore=("last_used_at",))
+    bucket = login_bucket_key(hosted, "leaving@example.com")
+    throttle_before = throttle_rows(hosted)
+    assert bucket not in throttle_before
+    others = [name for name in all_tables(hosted) if name != THROTTLE_TABLE]
+    # The authentication touch of last_used_at is the only permitted account
+    # write; the password check's sign-in reservation is the only other one.
+    before = snapshot(hosted, others, ignore=("last_used_at",))
 
     response = delete_me(hosted, leaving, password="not the password")
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Password was not recognized."}
     assert "set-cookie" not in response.headers
-    assert snapshot(hosted, all_tables(hosted), ignore=("last_used_at",)) == before
+    assert snapshot(hosted, others, ignore=("last_used_at",)) == before
+    # Exactly one committed debit, in the session account's approved bucket.
+    assert throttle_rows(hosted) == {**throttle_before, bucket: 1}
     assert leaving.get("/api/me").status_code == 200
 
 
@@ -650,8 +716,12 @@ def test_cors_preflight_admits_only_the_configured_frontend(hosted) -> None:
 
 
 def test_the_email_can_sign_up_again_and_starts_fresh(hosted) -> None:
+    # A fixed allowance time source, held still until the account is recreated.
+    allowance = MutableClock()
+    hosted.services.email_limit_time = allowance
     leaving = populated_account(hosted)
     assert delete_me(hosted, leaving).status_code == 204
+    sent_before = len(hosted.mailer.messages)
 
     fresh = new_client(hosted)
     response = fresh.post(
@@ -661,11 +731,38 @@ def test_the_email_can_sign_up_again_and_starts_fresh(hosted) -> None:
 
     assert response.status_code == 201
     assert response.json()["user"]["email_verified"] is False
+    # The HMAC-keyed verification allowance survives deletion: the recreated
+    # account inherits the cooldown, so signup truthfully sends nothing.
+    assert response.json()["verification_email_sent"] is False
+    assert len(hosted.mailer.messages) == sent_before
     owner = user_id(hosted, "leaving@example.com")
     counts = account_counts(hosted, owner)
     assert counts["hosted_users"] == 1
     assert counts["hosted_user_preferences"] == 1
     assert counts["hosted_authentication_sessions"] == 1
+    assert counts["hosted_email_verification_tokens"] == 0
+    # One second before the 60 s cooldown ends, the inherited cooldown still
+    # suppresses the send (identical accepted response, nothing written).
+    allowance.advance(seconds=59)
+    assert (
+        fresh.post(
+            "/api/auth/resend-verification", json={"email": "leaving@example.com"}
+        ).json()
+        == {"accepted": True}
+    )
+    assert len(hosted.mailer.messages) == sent_before
+    assert account_counts(hosted, owner)["hosted_email_verification_tokens"] == 0
+    # At exactly 60 s the fixed allowance clock passes the cooldown: one send.
+    allowance.advance(seconds=1)
+    assert (
+        fresh.post(
+            "/api/auth/resend-verification", json={"email": "leaving@example.com"}
+        ).json()
+        == {"accepted": True}
+    )
+    assert len(hosted.mailer.messages) == sent_before + 1
+    assert hosted.mailer.messages[-1].recipient == "leaving@example.com"
+    counts = account_counts(hosted, owner)
     assert counts["hosted_email_verification_tokens"] == 1
     assert {
         table: count
@@ -885,7 +982,11 @@ def test_an_import_waits_for_an_in_flight_deletion(hosted) -> None:
 
 def test_a_database_failure_rolls_the_whole_deletion_back(hosted) -> None:
     leaving = populated_account(hosted)
-    before = snapshot(hosted, all_tables(hosted), ignore=("last_used_at",))
+    bucket = login_bucket_key(hosted, "leaving@example.com")
+    throttle_before = throttle_rows(hosted)
+    assert bucket not in throttle_before
+    others = [name for name in all_tables(hosted) if name != THROTTLE_TABLE]
+    before = snapshot(hosted, others, ignore=("last_used_at",))
     with hosted.database.engine.begin() as connection:
         connection.execute(
             text(
@@ -913,6 +1014,9 @@ def test_a_database_failure_rolls_the_whole_deletion_back(hosted) -> None:
     assert response.status_code == 503
     assert "set-cookie" not in response.headers
     assert "simulated" not in response.text
-    assert snapshot(hosted, all_tables(hosted), ignore=("last_used_at",)) == before
+    # Every account mutation rolled back; the reservation committed before the
+    # password check and stays, as exactly one debit in the approved bucket.
+    assert snapshot(hosted, others, ignore=("last_used_at",)) == before
+    assert throttle_rows(hosted) == {**throttle_before, bucket: 1}
     assert leaving.get("/api/me").status_code == 200
     assert delete_me(hosted, leaving).status_code == 204

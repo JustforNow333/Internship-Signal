@@ -141,6 +141,7 @@ export function createHttpHostedApi({
     login: (input) =>
       call("/api/auth/login", {
         method: "POST",
+        headers: { [CSRF_HEADER]: "1" },
         body: JSON.stringify(input),
       }),
     logout: () => call("/api/auth/logout", { method: "POST" }),
@@ -152,6 +153,7 @@ export function createHttpHostedApi({
     resetPassword: (input) =>
       call("/api/auth/reset-password", {
         method: "POST",
+        headers: { [CSRF_HEADER]: "1" },
         body: JSON.stringify(input),
       }),
     resendVerification: (input) =>

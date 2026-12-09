@@ -589,8 +589,12 @@ def test_missing_posting_dates_follow_the_first_seen_rules(hosted) -> None:
 
 def test_an_unverified_activation_is_held_until_verification(hosted) -> None:
     seed_history(hosted, count=30)
+    # Signup spends a verification send; the per-email allowance follows the
+    # fixture clock, advanced past its 60 s cooldown before the resend.
+    hosted.services.email_limit_time = hosted.clock
     client = account(hosted, verified=False)
     first_token = verification_token(hosted, client.email)
+    hosted.clock.advance(seconds=61)
     assert (
         client.post(
             "/api/auth/resend-verification", json={"email": client.email}
@@ -1191,7 +1195,7 @@ def test_migration_keeps_existing_notifications_and_queues_nothing(
         with database.engine.connect() as connection:
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "20261121_0012"
+            ) == "20261128_0013"
     finally:
         database.engine.dispose()
         command.upgrade(alembic, "head")

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
@@ -19,7 +23,78 @@ _PASSWORD_HASHER = PasswordHasher(
     hash_len=32,
     salt_len=16,
 )
-_DUMMY_PASSWORD_HASH = _PASSWORD_HASHER.hash("not-a-real-password-value")
+# Precomputed with the parameters above so that importing this module performs
+# no Argon2 operation. It verifies the fixed string below and nothing real.
+_DUMMY_PASSWORD_HASH = (
+    "$argon2id$v=19$m=65536,t=3,p=4$T5K5qTsrbg5X8Y48lbcE2g$"
+    "EnV1MRTEeGt06c/IoOUqqCNgLBII/UwRHgxpaVEWGeo"
+)
+
+HASHING_CONCURRENCY = 2
+HASHING_MAX_WAITERS = 8
+HASHING_WAIT_SECONDS = 2.0
+
+
+class HashingBusy(Exception):
+    """No hashing permit became available within the bounded wait."""
+
+
+class HashingGate:
+    """Bounded admission to memory-hard hashing.
+
+    At most ``permits`` operations run at once, at most ``max_waiters`` callers
+    wait, and each waits at most ``wait_seconds``. Waiter accounting is
+    synchronized, so the bound holds exactly under concurrency.
+    """
+
+    def __init__(
+        self,
+        permits: int = HASHING_CONCURRENCY,
+        max_waiters: int = HASHING_MAX_WAITERS,
+        wait_seconds: float = HASHING_WAIT_SECONDS,
+    ) -> None:
+        self._semaphore = threading.BoundedSemaphore(permits)
+        self._max_waiters = max_waiters
+        self._wait_seconds = wait_seconds
+        self._lock = threading.Lock()
+        self._waiters = 0
+
+    def acquire(self) -> None:
+        if self._semaphore.acquire(blocking=False):
+            return
+        with self._lock:
+            if self._waiters >= self._max_waiters:
+                raise HashingBusy
+            self._waiters += 1
+        try:
+            deadline = time.monotonic() + self._wait_seconds
+            if not self._semaphore.acquire(
+                timeout=max(0.0, deadline - time.monotonic())
+            ):
+                raise HashingBusy
+        finally:
+            with self._lock:
+                self._waiters -= 1
+
+    def release(self) -> None:
+        self._semaphore.release()
+
+    @contextmanager
+    def permit(self) -> Iterator[None]:
+        self.acquire()
+        try:
+            yield
+        finally:
+            self.release()
+
+
+_HASHING_GATE = HashingGate()
+
+
+def hashing_permit():
+    """Context manager holding one of this process's hashing permits."""
+
+    return _HASHING_GATE.permit()
 
 
 def normalized_email(value: str) -> tuple[str, str]:

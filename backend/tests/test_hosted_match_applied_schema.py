@@ -38,7 +38,7 @@ PREVIOUS_REVISION = "20261025_0010"
 APPLIED_REVISION = "20261119_0011"
 # 20261121_0012 (education eligibility) now follows 0011 as the single head; it
 # touches neither hosted_user_job_matches nor the applied index.
-HEAD_REVISION = "20261121_0012"
+HEAD_REVISION = "20261128_0013"
 INDEX_NAME = "ix_hosted_user_job_matches_user_applied"
 EXPECTED_INDEXDEF = (
     f"CREATE INDEX {INDEX_NAME} ON public.hosted_user_job_matches "

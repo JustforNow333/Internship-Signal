@@ -55,7 +55,7 @@ def _check_ddl(constraint: CheckConstraint) -> str:
 
 def test_education_revision_is_the_single_head_directly_after_0011() -> None:
     scripts = _scripts()
-    assert scripts.get_heads() == [EDUCATION_REVISION]
+    assert scripts.get_heads() == ["20261128_0013"]
     revision = scripts.get_revision(EDUCATION_REVISION)
     assert revision.down_revision == PREVIOUS_REVISION
     # Exactly one new revision follows 0011, and 0011 still follows 0010.

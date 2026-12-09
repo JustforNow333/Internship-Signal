@@ -23,6 +23,9 @@ class HostedServices:
     mailer: Mailer
     clock: Callable[[], datetime]
     catalog: CompanyCatalog
+    # Time source for per-email send allowances. ``None`` selects the database's
+    # ``clock_timestamp()`` on PostgreSQL (production); tests inject a fixed one.
+    email_limit_time: Callable[[], datetime] | None = None
 
     @classmethod
     def build(

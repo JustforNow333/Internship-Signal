@@ -49,6 +49,44 @@ describe("hosted HTTP API adapter", () => {
     );
   });
 
+  it("marks login with the CSRF header", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ user: { id: "login" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createHttpHostedApi({ baseUrl: "http://localhost:8000" });
+
+    await api.login({ email: "student@example.com", password: "password123" });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:8000/api/auth/login",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        headers: expect.objectContaining({ [CSRF_HEADER]: "1" }),
+      }),
+    );
+  });
+
+  it("marks password reset with the CSRF header", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ accepted: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createHttpHostedApi({ baseUrl: "http://localhost:8000" });
+
+    await api.resetPassword({ token: "reset-token", password: "password123" });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:8000/api/auth/reset-password",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        headers: expect.objectContaining({ [CSRF_HEADER]: "1" }),
+      }),
+    );
+  });
+
   it("supports logout, verification, password reset, and recovery", async () => {
     const fetchMock = vi
       .fn()

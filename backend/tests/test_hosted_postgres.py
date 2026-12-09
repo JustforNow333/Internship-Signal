@@ -124,6 +124,8 @@ def hosted(postgres_url: str):
     mailer = InMemoryMailer()
     clock = MutableClock()
     services = HostedServices.build(settings=settings, mailer=mailer, clock=clock)
+    # The per-email allowances follow the fixture clock (fixed time source).
+    services.email_limit_time = clock
     previous = app.state.hosted_services
     app.state.hosted_services = services
     try:
@@ -201,7 +203,7 @@ def test_empty_database_migrates_to_expected_postgresql_schema(
         )
         revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
     assert data_type == "jsonb"
-    assert revision == "20261121_0012"
+    assert revision == "20261128_0013"
     database.dispose()
 
 
@@ -643,6 +645,7 @@ def test_password_reset_privacy_expiration_and_one_time_use(client, hosted) -> N
     assert known_resend.json() == unknown_resend.json() == {"accepted": True}
     assert len(mailer.messages) == resend_count
 
+    clock.advance(seconds=61)  # past the 60 s cooldown on the reset allowance
     client.post("/api/auth/forgot-password", json={"email": "student@example.com"})
     newer_token = message_token(mailer.messages[-1].text)
 
@@ -674,6 +677,7 @@ def test_password_reset_privacy_expiration_and_one_time_use(client, hosted) -> N
         == 200
     )
 
+    clock.advance(seconds=61)
     client.post("/api/auth/forgot-password", json={"email": "student@example.com"})
     expired = message_token(mailer.messages[-1].text)
     clock.advance(hours=2)
