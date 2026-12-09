@@ -565,6 +565,259 @@ existing accounts; they earn a catch-up only by watching a new company. The
 downgrade refuses to run while any catch-up batch or item exists rather than
 delete notification history.
 
+### Duplicate-notification guard
+
+One posting can be stored as several `hosted_jobs` rows, and each row earns its
+own match and lifetime notification item. `app.hosted.notification_guard` stops
+the repeat **email**. It does not stop the duplicate **rows**: it never writes a
+job, match, identity, or existing notification, and a suppressed match keeps its
+row and stays visible. Preventing the rows is identity resolution's job.
+
+The guard runs on both item-creating paths, import alerts and catch-up digests
+(`enqueue_import_notifications`, and `enqueue_catch_up_items` reached from
+`resolve_user_catch_ups` on email verification and watchlist save, and from
+`resolve_import_catch_ups` on import). It compares a new item's job with the jobs
+that user already holds a notification for at the same company, and with earlier
+candidates of the same evaluation, using only stored fields. It withholds an item
+only when strong stored evidence shows it repeats a notification that user was
+already **sent** for the same company. This is a conservative decision from current
+stored evidence, not proof of what the user received.
+
+**Decision rule.** Rows are the same posting on one of these, strongest first:
+
+1. `requisition`: equal *namespaced* native requisition IDs. A native ID
+   (`source_metadata.requisition_id`) has a reliable namespace only on a direct row
+   that records exactly one adapter and no `merged_adapters`; the key is
+   `(adapter, normalized ID)`. Different IDs in one namespace are distinct
+   postings, even on one URL. Equal IDs in different or unreliable namespaces
+   (another adapter, a backstop row, no adapter, merged adapters) are neither proof
+   nor conflict, and the pair falls through to rule 2. Equal native keys are
+   vetoed when both rows also carry URL-derived requisitions in one provider scope
+   that differ.
+2. `derived_requisition`: equal requisitions derived from both URLs in one
+   provider scope (`scope|id`), including iCIMS `/jobs/<id>/<slug>/job` on one
+   portal host, when each is a posting ID of a recognized hiring system (below).
+   Different IDs in one scope are distinct.
+
+**A URL by itself never proves a posting**, however specific it looks: there is no
+URL-only rule. A URL-derived requisition proves only when its hiring system is
+recognized, its ID is read from that system's posting route, never from a query
+value or a fragment, and the ID has the format that system issues and at least
+three digits once year-like numbers are removed:
+
+| Hiring system | Posting route | ID format |
+|---|---|---|
+| Ashby | `jobs.ashbyhq.com/<org>/<id>` | canonical UUID |
+| Lever | `jobs.lever.co/<company>/<id>` | canonical UUID |
+| Greenhouse | `(job-)boards.greenhouse.io/<board>/jobs/<id>` | digits |
+| SmartRecruiters | `jobs.smartrecruiters.com/<company>/<id>[-slug]` | 12 or more digits |
+| Workable | `apply.workable.com/<account>/j/<id>/` | 10 hexadecimal characters |
+| Workday | `<tenant>.myworkdayjobs.com/<site>/job/.../<slug>_<id>` | letters then digits |
+| Oracle HCM | `.../CandidateExperience/.../sites/<site>/job/<id>` | digits |
+| Google Careers | the segment after the `results` route word: `<id>[-slug]` | digits |
+| iCIMS | `https://<portal>.icims.com/jobs/<id>/<slug>/job` | digits |
+
+Any other requisition still conflicts with a different one in its scope, but never
+proves: a listing route (Ashby `/acme/openings`, `/acme/openings-500`), a year, a
+short or alphabetic code, an ID read only from a query (`gh_jid`), a fragment ID
+(`#job/123456`) on a site whose hiring system is not recognized, or an ID in a
+format the table does not list (a numeric Workday ID such as `_2134448-2`).
+Custom career sites, unrecognized hiring systems and unlisted ID formats therefore
+never withhold, whatever their URLs carry; those repeats notify.
+
+Rule 2 rests on URLs, so it proves nothing when the URL of either row is *shared*
+or the derived requisition is *shared* (`reject_shared_url`). A URL is
+shared when two stored rows of the company on it carry conflicting identifiers in
+a comparable namespace: different native IDs in one native namespace, or different
+derived IDs in one provider scope. A derived requisition is shared when the
+company's rows carrying it, on one URL or several, carry different native IDs in
+one native namespace. Identifiers in different namespaces are not compared, a
+row's own native and derived identifiers count as one requisition, and rows with
+no identifier do not count. Rule 1 (equal native keys) is unaffected.
+
+Title, location and company never prove anything. A URL contradicted by the row's
+native ID is no evidence, a URL alone is no evidence (`reject_generic_url` counts a
+pair that shares one without rule 2 proof), and a job owning
+two requisitions in one provider scope (`hosted_job_identities`) proves nothing.
+Anything unproven or contradictory notifies as before. No fuzzy matching or title
+similarity scores are used.
+
+**Retitles and reuse.** The title has *changed* when the normalized title token
+sets differ by more than added or dropped words (neither contains the other);
+location is never considered. A token (in titles and text) is a maximal run of
+letters, combining marks and digits of any script after Unicode NFKC
+normalization and case folding. No word segmentation is guessed: scripts written
+without spaces give one token per unbroken run, so their text rarely reaches the
+comparable-text threshold and such retitles notify. A title without any token
+counts as changed unless it is identical. For a proven pair:
+
+- Title not changed: the same posting; it may be withheld, with or without text.
+- Title changed: it may be withheld only with positive continuity evidence: both
+  rows have comparable text (at least 25 distinct word tokens each across
+  description and requirements) whose Jaccard overlap is at least 0.5, and no
+  reliable absence lies between the rows. Otherwise it notifies: overlap under 0.5
+  or a reliable absence counts as `reject_requisition_reused`; a row without
+  comparable text counts as `reject_retitle_unconfirmed`.
+
+A *reliable absence* between an older row O and a newer row N (ordered by
+`first_seen_at`, then id) is a `hosted_source_observations` row with `source_key`
+equal to O's (O must be direct and have one), `source_kind = 'direct'`, attempted,
+succeeded and complete, with `incomplete`, `truncated` and `degraded` each not
+true, and `observed_at` strictly after O's `last_direct_seen_at` (none: no
+absence) and strictly before N's `first_seen_at`. N may be direct or backstop.
+Failed, incomplete, truncated, degraded or unknown-completeness observations,
+backstop-feed observations and observations at either boundary instant are not
+absence. An absence only ever makes a pair notify.
+
+**Only a notification already sent withholds an item.** Sent is terminal, so no
+later cancellation can leave the user with neither email. A pending notification
+can still be cancelled, and nothing would then recover a withheld twin, so proven
+repeats of a `pending` or same-run item still notify and are reported as
+`deferred_pending` / `deferred_same_run` (pending before same-run), in every mode.
+"Same run" means earlier candidates of the same `evaluate` call that the guard
+does not withhold; a candidate withheld in enforced mode, or one shadow mode
+would withhold, is not compared with later candidates, so shadow counters
+forecast enforcement exactly (shadow mode still creates that item). Items created
+by an earlier call in the same transaction are ordinary pending priors. A pending
+item the worker would not deliver (a batch that is not pending or processing, a
+match no longer matching or dismissed, a closed job, an unconfirmed catch-up
+listing) counts as `ignored_undeliverable`, and a cancelled one as
+`ignored_cancelled`. Failed and uncertain batches never withhold: an item counts
+as sent only when its batch is sent too, and a sent item in a failed or uncertain
+batch counts as `ignored_undeliverable`. The worker emails a batch's user, so an
+item counts as sent to its match's user only when its batch belongs to that same
+user; an item in another user's batch counts as `ignored_undeliverable`. Account-level or
+preference changes at send time are not modelled by the diagnostic counters.
+
+**Flags and modes.** A flag is true only when its trimmed, case-insensitive value
+is `1`, `true`, `yes` or `on`; anything else, including unset and empty, is false.
+
+- Off (default, both flags unset or false): the import and catch-up paths never
+  call the guard and issue no guard SQL; created jobs, matches, items, batches,
+  catch-up states and summary lines are exactly the base's. The one output
+  difference is the always-present audit field `new_opening_guard_suppressed=0`.
+- Shadow (`HOSTED_NOTIFICATION_GUARD_SHADOW_ENABLED` true): evaluates and counts,
+  and creates exactly the items off mode creates.
+- Enforced (`HOSTED_NOTIFICATION_GUARD_ENABLED` and the shadow flag both true):
+  applies the decisions. The enforce flag alone is off.
+
+Flags are read from the environment by the guard module (`settings.py` is not
+involved). Set them on every process that creates items: `hosted-collection` and
+the API service (watchlist saves and email verification resolve catch-ups).
+`hosted-notifications` creates none and is untouched. Explicit backfill creates no
+alerts and performs no guard evaluation.
+
+**Effects.** A withheld item is simply not created: no batch is created for it
+(a catch-up request whose items are all withheld leaves no empty batch and
+completes as `empty` when its company is stored), the match row is kept and stays
+visible, and no job, match, identity or existing notification row is written. A
+later import does not create an alert for that match, since matches alert once.
+
+**Locks, transactions and failure.** The guard takes no row-level
+(`FOR UPDATE`/`FOR SHARE`), advisory or explicit table lock, so it never waits on
+concurrent row writes (its plain reads take the ordinary `ACCESS SHARE` lock every
+query takes; waiting behind DDL is not in scope). Fail-open is per evaluation:
+before opening its savepoint the guard flushes the caller's pending writes outside
+its error handling, so a caller flush error propagates exactly as it would without
+the guard, with the same exception and transaction state. Errors raised creating or
+rolling back or releasing the savepoint are also not guard failures and propagate.
+Only an exception raised by the guard's own work inside the savepoint is a
+recoverable failure: the savepoint is rolled back, only the exception type name is
+logged, `status=failed` is set, nothing is withheld from that call or any later call
+of the same instance, and the surrounding transaction commits the caller's work as
+before. Decisions of earlier successful calls stand. A failed import still rolls
+back its guarded notification work as a whole. Two concurrent paths cannot see each
+other's uncommitted items and at worst both notify.
+
+**Rows replaced during an evaluation.** The guard's reads are separate `READ
+COMMITTED` statements, so another transaction can commit new job rows between them.
+Its last read returns each compared job's row version (`xmin`) again, together with
+the ambiguity check. A job whose version is no longer the one first read, or that
+is gone, proves nothing for any pair it is in: the candidate notifies unless
+another pair of unchanged rows proves the repeat. No counter marks this case, and a
+rewrite that changes no compared field still counts as replaced. The check takes no
+lock and adds no statement.
+
+**Cost.** The guard issues no per-candidate or per-prior statements. Per evaluation
+the statement count is a constant (savepoint, release, candidates, prior items,
+pending catch-up check, ambiguity) plus one statement per 500 IDs or keys in each
+list it binds (candidate match IDs, `(user, company)` keys, job IDs, companies, and
+source keys). The reuse check issues no statement when no potentially repeated pair
+has a changed title. Statement count does not bound rows read, memory or CPU: the
+shared-URL check reads the stored rows of the companies whose URL-derived proof it
+needs.
+
+**Diagnostics.** Imports print one line of integer counts; the API logs the same
+line at WARNING only when it evaluated at least one candidate or failed:
+
+```text
+HOSTED-NOTIFICATION-GUARD mode=shadow status=ok existing_would_notify=...
+proposed_would_notify=... would_suppress=... suppressed=... catch_up_candidates=...
+catch_up_would_suppress=... evidence_requisition=... evidence_derived_requisition=...
+deferred_pending=... deferred_same_run=...
+reject_requisition_conflict=... reject_derived_conflict=...
+reject_native_url_disagreement=... reject_generic_url=... reject_title_only=...
+reject_shared_url=... reject_ambiguous_requisition=... reject_requisition_reused=...
+reject_retitle_unconfirmed=... ignored_cancelled=... ignored_undeliverable=...
+no_prior=... retitled=...
+```
+
+(shown wrapped; it is one line). On failure the line is only
+`HOSTED-NOTIFICATION-GUARD mode=... status=failed`, plus a separate warning that
+carries only the exception type name. Guard-owned log output never contains an email
+address, name, title, URL, requisition, job or match identifier.
+
+Counter precedence: each evaluated candidate counts once in
+`existing_would_notify` and in exactly one outcome. Withheld against a sent prior:
+`would_suppress` (and `suppressed` when enforced) with the strongest `evidence_*`.
+Otherwise, if any prior is a proven repeat, `deferred_pending` or
+`deferred_same_run`. Otherwise it notified without a proven repeat, and
+`ignored_*` / `reject_*` count the reasons per prior (several may apply to one
+candidate, and a prior with no evidence at all adds none), or `no_prior`. All
+`deferred_*`, `ignored_*` and `reject_*` counters are diagnostic only; they never
+change whether an item is created. `retitled` counts suppressions across a changed
+title, the decisions worth sampling. The post-import audit reports enforced
+suppressions as `new_opening_guard_suppressed` (always present, 0 when off), not
+`new_opening_missing_notification`, which still reports every other missing alert.
+
+**Rollout (performed by humans, never by agents).** Deploy with both flags unset (no
+behavior change); set the shadow flag on `hosted-collection` and the web service;
+review the counters, especially `would_suppress`, `retitled` and
+`evidence_derived_requisition`,
+and re-measure the historical audit figures; then set the enforce flag on both.
+**Rollback:** unset the enforce flag (or both). Rollback stops *future* suppression
+only: an alert already withheld is not replayed, because its match has no item and
+later imports do not re-alert it, and a catch-up request whose items were all
+withheld stays `empty`. There is no data to undo and no migration.
+
+**Known limitations.**
+
+- Evidence is read from each row's current fields; a row a legacy update
+  overwrote compares as its newest posting, so a sent alert for its older posting
+  can cover the newer one.
+- A reused identifier whose two openings keep the same title (modulo added or
+  dropped words), or whose changed-title rows still share at least half their text,
+  is withheld (the residual false-suppression risk). A substantive retitle without
+  comparable text now notifies instead, which may repeat some alerts for genuine
+  retitles.
+- "Sent" means the worker recorded a successful transport outcome; inbox delivery
+  is not known.
+- One posting on two iCIMS portals or two Workday sites, or under two adapters, is
+  not proven the same and repeats; so do pending and same-run repeats, concurrent
+  twins, and an `uncertain` email that did arrive.
+- Without a namespaced native requisition, only the recognized hiring systems and
+  ID formats listed above can withhold. Repeats on custom career sites, on
+  unrecognized hiring systems, through fragment or query IDs, or with unlisted ID
+  formats (including numeric Workday IDs) are delivered. This reduced coverage is
+  the accepted cost of never letting a URL alone withhold an alert.
+- The pre-existing import/catch-up deadlock (an import holding an uncommitted item
+  versus an API catch-up holding the request row and inserting the same item;
+  PostgreSQL aborts one transaction, which rolls back whole) is unchanged; the
+  guard's extra reads lengthen those transactions slightly.
+- The guard prevents repeat emails, not duplicate rows; duplicates remain visible
+  in the app. The duplicate-row resolver, identity resolution and `watcher_job_id`
+  generation are unchanged.
+
 ### Changing alert frequency
 
 Switching between the active delivery frequencies never discards a pending
@@ -931,8 +1184,8 @@ normal cold analysis if their version is ever deployed again.
 snapshot CLI print two bounded `HOSTED-AUDIT` lines (`app.hosted.import_audit`).
 `kind=summary` splits this run's new matches into new openings, the subset
 notification-eligible by the enqueue rules, items created/present, silent
-`catch_up` (or `backfill`) matches, suppressed recipients, and backstop-sourced
-matches. `kind=integrity` reports deterministic anomalies -
+`catch_up` (or `backfill`) matches, suppressed recipients, alerts the
+duplicate-notification guard withheld, and backstop-sourced matches. `kind=integrity` reports deterministic anomalies -
 `new_opening_missing_notification`, catch-up matches carrying import
 notification work (catch-up digest items are expected), item/batch user or run
 mismatches, and pending items under a `sent` or
@@ -1186,6 +1439,10 @@ runs the full suite on the new set before Railway deploys it.
 - `HOSTED_IDENTITY_RESOLUTION_ENABLED` (optional; off unless explicitly true,
   and only enforced together with the shadow flag; see "Guarded identity
   resolution" above)
+- `HOSTED_NOTIFICATION_GUARD_SHADOW_ENABLED` (optional; off unless explicitly
+  true; see "Duplicate-notification guard" above)
+- `HOSTED_NOTIFICATION_GUARD_ENABLED` (optional; off unless explicitly true, and
+  only enforced together with the shadow flag)
 
 `app.hosted.collect_and_import` needs only the database URL.
 `app.hosted.deliver_notifications` needs the database URL, the mail provider

@@ -81,6 +81,7 @@ class ImportAudit:
     silent_catch_up_matches: int = 0
     backfill_silent_matches: int = 0
     new_opening_suppressed: int = 0
+    new_opening_guard_suppressed: int = 0
     backstop_matches: int = 0
     new_opening_missing_notification: int = 0
     silent_match_with_notification: int = 0
@@ -193,6 +194,9 @@ def collect_import_audit(
                     created,
                     new_openings=new_openings,
                     run_id=result.run_id,
+                    guard_suppressed=frozenset(
+                        result.notification_guard_suppressed_match_ids
+                    ),
                 )
                 _audit_duplicates(db, audit, jobs)
             _audit_pending_items(db, audit)
@@ -213,6 +217,7 @@ def format_audit_lines(audit: ImportAudit, *, elapsed_ms: int = 0) -> list[str]:
         "silent_catch_up_matches": audit.silent_catch_up_matches,
         "backfill_silent_matches": audit.backfill_silent_matches,
         "new_opening_suppressed": audit.new_opening_suppressed,
+        "new_opening_guard_suppressed": audit.new_opening_guard_suppressed,
         "backstop_matches": audit.backstop_matches,
         "elapsed_ms": elapsed_ms,
     }
@@ -245,6 +250,7 @@ def _audit_matches(
     *,
     new_openings: set[uuid.UUID],
     run_id: uuid.UUID,
+    guard_suppressed: frozenset[uuid.UUID] = frozenset(),
 ) -> dict[uuid.UUID, tuple[_JobView, list[uuid.UUID]]]:
     """Classify this run's new matches; return their open jobs for dedupe."""
 
@@ -314,7 +320,10 @@ def _audit_matches(
                 if _notification_eligible(row):
                     audit.notification_eligible_matches += 1
                     if item is None:
-                        audit.new_opening_missing_notification += 1
+                        if row.id in guard_suppressed:
+                            audit.new_opening_guard_suppressed += 1
+                        else:
+                            audit.new_opening_missing_notification += 1
                 else:
                     audit.new_opening_suppressed += 1
             else:
