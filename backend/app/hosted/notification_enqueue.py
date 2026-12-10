@@ -20,6 +20,7 @@ from .models import (
     UserJobMatch,
     UserPreference,
 )
+from .notification_guard import SOURCE_CATCH_UP, SOURCE_IMPORT, NotificationGuard
 
 DELIVERY_FREQUENCIES = frozenset({"as_detected", "three_hour", "daily"})
 ROLLING_DELAYS = {
@@ -41,12 +42,15 @@ def enqueue_import_notifications(
     *,
     import_run_id: uuid.UUID,
     now: datetime,
+    guard: NotificationGuard | None = None,
 ) -> int:
     """Create notification items for this import's genuinely new match rows.
 
     The caller owns the surrounding job-import transaction. Any failure here
     therefore rolls back jobs, matches, import success, batches, and items
     together. Preference/watchlist reconciliation never calls this function.
+    A ``guard`` may withhold items that repeat a notification for one posting;
+    a withheld match keeps its row and creates no batch.
     """
 
     unique_ids = list(dict.fromkeys(match_ids))
@@ -72,6 +76,14 @@ def enqueue_import_notifications(
         and match.dismissed_at is None
         and job.is_open
     ]
+    if guard is not None:
+        suppressed = guard.evaluate(
+            db,
+            [match.id for match, _job, _frequency in eligible],
+            source=SOURCE_IMPORT,
+            now=now,
+        )
+        eligible = [row for row in eligible if row[0].id not in suppressed]
 
     created = 0
     batch_cache: dict[tuple[uuid.UUID, str], HostedNotificationBatch] = {}
@@ -114,6 +126,7 @@ def enqueue_catch_up_items(
     frequency: str,
     items: Iterable[tuple[uuid.UUID, uuid.UUID]],
     now: datetime,
+    guard: NotificationGuard | None = None,
 ) -> dict[uuid.UUID, int]:
     """Queue ``(user_job_match_id, catch_up_request_id)`` pairs as one digest.
 
@@ -127,6 +140,13 @@ def enqueue_catch_up_items(
     pairs = list(dict.fromkeys(items))
     if not pairs or frequency not in DELIVERY_FREQUENCIES:
         return {}
+    if guard is not None:
+        suppressed = guard.evaluate(
+            db, [match_id for match_id, _request in pairs], source=SOURCE_CATCH_UP, now=now
+        )
+        pairs = [pair for pair in pairs if pair[0] not in suppressed]
+        if not pairs:
+            return {}
     batch, created = _catch_up_batch(
         db, user_id=user_id, frequency=frequency, now=now
     )

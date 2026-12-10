@@ -37,6 +37,7 @@ from .job_mapper import (
 from .match_service import reconcile_jobs
 from .models import HostedJob, HostedJobImportAttempt, HostedJobImportRun
 from .notification_enqueue import enqueue_import_notifications
+from .notification_guard import MODE_OFF, NotificationGuard, NotificationGuardReport
 from .services import utc_now
 from .timing import HostedTiming, stage
 
@@ -118,6 +119,15 @@ class JobImportResult:
     identity_resolution: IdentityResolutionReport | None = field(
         default=None, compare=False, repr=False
     )
+    # Duplicate-notification guard outcome; ``None`` whenever the guard is off
+    # or the import did not run. The IDs are the matches it withheld alerts
+    # from, so the post-import audit does not report those alerts as missing.
+    notification_guard: NotificationGuardReport | None = field(
+        default=None, compare=False, repr=False
+    )
+    notification_guard_suppressed_match_ids: tuple[uuid.UUID, ...] = field(
+        default=(), compare=False, repr=False
+    )
 
     @property
     def already_imported(self) -> bool:
@@ -140,6 +150,7 @@ class JobImportService:
         clock: Callable[[], datetime] = utc_now,
         identity_shadow: bool = False,
         identity_resolution: bool = False,
+        notification_guard: str = MODE_OFF,
     ) -> None:
         self.database = database
         self.catalog = catalog
@@ -150,6 +161,8 @@ class JobImportService:
         # Phase 3 enforced resolution. Off by default, and never on without
         # shadow tracking, whose ownership records it relies on.
         self.identity_resolution = identity_resolution and identity_shadow
+        # Off by default; see ``app.hosted.notification_guard``.
+        self.notification_guard = notification_guard
 
     def import_jobs(
         self,
@@ -203,6 +216,11 @@ class JobImportService:
         mapped: MappedJobs | None = None
         shadow_jobs: list[ImportedJob] | None = [] if self.identity_shadow else None
         resolution: ResolutionPlan | None = None
+        guard = (
+            NotificationGuard(self.notification_guard)
+            if self.notification_guard != MODE_OFF
+            else None
+        )
         try:
             with stage(timing, "job_mapping"):
                 mapped = map_final_jobs(final_jobs, self.catalog)
@@ -288,11 +306,12 @@ class JobImportService:
                             reconciliation.new_opening_match_ids,
                             import_run_id=run.id,
                             now=observed_at,
+                            guard=guard,
                         )
                         # A watchlist activated before its companies were
                         # collected completes its one catch-up here instead.
                         resolve_import_catch_ups(
-                            db, affected_job_ids, now=observed_at
+                            db, affected_job_ids, now=observed_at, guard=guard
                         )
 
                 run.status = "succeeded"
@@ -324,6 +343,10 @@ class JobImportService:
                 skipped_reasons=mapped.skipped_reasons,
                 created_match_ids=reconciliation.created_match_ids,
                 new_opening_match_ids=reconciliation.new_opening_match_ids,
+                notification_guard=guard.report() if guard is not None else None,
+                notification_guard_suppressed_match_ids=(
+                    tuple(guard.suppressed_match_ids) if guard is not None else ()
+                ),
             )
         except Exception as exc:
             received = mapped.jobs_received if mapped is not None else _safe_length(final_jobs)

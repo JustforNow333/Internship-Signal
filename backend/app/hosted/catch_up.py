@@ -44,6 +44,7 @@ from .models import (
     UserPreference,
 )
 from .notification_enqueue import DELIVERY_FREQUENCIES, enqueue_catch_up_items
+from .notification_guard import MODE_OFF, NotificationGuard, notification_guard_mode
 
 # How long a request waits for a company with no stored jobs to be collected.
 # After that the catch-up lapses rather than becoming an open-ended backlog.
@@ -162,11 +163,22 @@ def resolve_user_catch_ups(
             .with_for_update()
         )
     )
-    return _resolve(db, user_id, requests, now=now) if requests else 0
+    if not requests:
+        return 0
+    mode = notification_guard_mode()
+    guard = None if mode == MODE_OFF else NotificationGuard(mode)
+    queued = _resolve(db, user_id, requests, now=now, guard=guard)
+    if guard is not None:
+        guard.log()
+    return queued
 
 
 def resolve_import_catch_ups(
-    db: Session, job_ids: Iterable[uuid.UUID], *, now: datetime
+    db: Session,
+    job_ids: Iterable[uuid.UUID],
+    *,
+    now: datetime,
+    guard: NotificationGuard | None = None,
 ) -> int:
     """Resolve requests waiting on the companies an import just stored.
 
@@ -212,7 +224,7 @@ def resolve_import_catch_ups(
     for request in waiting:
         by_user.setdefault(request.user_id, []).append(request)
     return sum(
-        _resolve(db, user_id, requests, now=now)
+        _resolve(db, user_id, requests, now=now, guard=guard)
         for user_id, requests in by_user.items()
     )
 
@@ -223,6 +235,7 @@ def _resolve(
     requests: list[HostedCatchUpRequest],
     *,
     now: datetime,
+    guard: NotificationGuard | None = None,
 ) -> int:
     user = db.get(User, user_id)
     preferences = db.get(UserPreference, user_id)
@@ -257,6 +270,7 @@ def _resolve(
         frequency=preferences.alert_frequency,
         items=candidates,
         now=now,
+        guard=guard,
     )
 
     stored_companies = set(

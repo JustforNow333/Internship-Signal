@@ -27,6 +27,7 @@ from .identity_shadow import (
 )
 from .import_audit import run_import_audit
 from .job_import import JobImportError, JobImportResult, JobImportService
+from .notification_guard import notification_guard_mode
 from .snapshot_jobs import SnapshotReplayError, replay_snapshot_jobs
 from .timing import HostedTiming, stage
 
@@ -86,6 +87,7 @@ def import_snapshot_into_hosted(
             CompanyCatalog.from_watcher_config(replayed.config),
             identity_shadow=identity_shadow,
             identity_resolution=identity_resolution,
+            notification_guard=notification_guard_mode(),
         )
         shadow_options = (
             {"source_evidence": SourceEvidence.from_batch(replayed.batch)}
@@ -138,6 +140,8 @@ def import_summary_lines(
         lines.extend(result.identity_shadow.lines())
     if result.identity_resolution is not None:
         lines.extend(result.identity_resolution.lines())
+    if result.notification_guard is not None:
+        lines.extend(result.notification_guard.lines())
     return lines
 
 
