@@ -17,8 +17,14 @@ from sqlalchemy.pool import StaticPool
 
 from app.hosted.catalog import CompanyCatalog, company_slug
 from app.hosted.database import Base, HostedDatabase
+from app.hosted.dependencies import CSRF_HEADER
 from app.hosted.mailer import InMemoryMailer
-from app.hosted.models import PasswordResetToken, User
+from app.hosted.models import (
+    AuthenticationSession,
+    PasswordResetToken,
+    UnsupportedCompanyRequest,
+    User,
+)
 from app.hosted.router import forgot_password, reset_password
 from app.hosted.schemas import (
     CompanyRequestInput,
@@ -417,7 +423,7 @@ def test_logout_clears_the_cookie_with_a_matching_policy(
     _signup(client)
     assert client.get("/api/me").status_code == 200
 
-    logout = client.post("/api/auth/logout")
+    logout = client.post("/api/auth/logout", headers=_trusted_headers(services))
     assert logout.status_code == 204
     attributes = _cookie_attributes(
         _session_cookie_header(logout, services.settings.session_cookie_name)
@@ -428,6 +434,139 @@ def test_logout_clears_the_cookie_with_a_matching_policy(
     assert ("secure" in attributes) is secure_cookies
     assert "httponly" in attributes
     assert client.get("/api/me").status_code == 401
+
+
+def _trusted_headers(services) -> dict[str, str]:
+    """What the hosted frontend sends: a configured origin plus the CSRF header."""
+
+    return {"Origin": services.settings.allowed_frontend_origins[0], CSRF_HEADER: "1"}
+
+
+CSRF_REJECTION = {
+    "detail": "This request could not be verified. Reload the page and try again."
+}
+ATTACKER_ORIGIN = "https://attacker.example"
+
+
+def _session_state(services):
+    """``(revoked_at, last_used_at)`` of the only authentication session."""
+
+    with services.database.session_factory() as db:
+        row = db.query(AuthenticationSession).one()
+        return row.revoked_at, row.last_used_at
+
+
+def _session_revoked_at(services):
+    return _session_state(services)[0]
+
+
+def test_logout_accepts_a_trusted_frontend_origin_with_the_csrf_header(
+    sqlite_hosted,
+) -> None:
+    client, services = sqlite_hosted
+    _signup(client)
+    assert client.get("/api/me").status_code == 200
+    assert _session_revoked_at(services) is None
+
+    logout = client.post("/api/auth/logout", headers=_trusted_headers(services))
+
+    assert logout.status_code == 204
+    assert logout.content == b""
+    attributes = _cookie_attributes(
+        _session_cookie_header(logout, services.settings.session_cookie_name)
+    )
+    assert attributes["max-age"] == "0"
+    assert _session_revoked_at(services) is not None
+    assert client.get("/api/me").status_code == 401
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param(
+            {"Origin": ATTACKER_ORIGIN, CSRF_HEADER: "1"}, id="unconfigured-origin"
+        ),
+        pytest.param({CSRF_HEADER: "1"}, id="missing-origin"),
+        pytest.param(
+            {"Origin": "https://frontend.example.com"}, id="missing-csrf-header"
+        ),
+        pytest.param({"Origin": ATTACKER_ORIGIN}, id="cross-site-simple-post"),
+    ],
+)
+def test_logout_requires_the_trusted_origin_check(sqlite_hosted, headers) -> None:
+    client, services = sqlite_hosted
+    # The origin cases are only meaningful if this is the configured frontend.
+    assert services.settings.allowed_frontend_origins == (
+        "https://frontend.example.com",
+    )
+    _signup(client)
+    # The synthetic session is authenticated: only the guard can refuse below.
+    assert client.get("/api/me").status_code == 200
+    before = _session_state(services)
+    assert before[0] is None
+    # Time moves on, so an authentication touch would be visible below.
+    services.clock = lambda: datetime(2026, 9, 19, 13, 0, tzinfo=UTC)
+
+    # Bodyless, like the real logout request and a cross-site simple POST.
+    response = client.post("/api/auth/logout", headers=headers)
+
+    assert response.status_code == 403
+    assert response.json() == CSRF_REJECTION
+    assert "set-cookie" not in response.headers
+    # Refused before authentication: not revoked and not even touched.
+    assert _session_state(services) == before
+    assert client.get("/api/me").status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body"),
+    [
+        pytest.param(None, '{"company_name": "Cross Site Co"}', id="no-content-type"),
+        pytest.param("text/plain", '{"company_name": "Cross Site Co"}', id="text-plain"),
+        pytest.param(
+            "application/x-www-form-urlencoded",
+            "company_name=Cross+Site+Co",
+            id="form-urlencoded",
+        ),
+        pytest.param(
+            "multipart/form-data; boundary=xyz",
+            '--xyz\r\nContent-Disposition: form-data; name="company_name"\r\n\r\n'
+            "Cross Site Co\r\n--xyz--\r\n",
+            id="multipart-form-data",
+        ),
+    ],
+)
+def test_company_requests_ignore_browser_simple_cross_site_posts(
+    sqlite_hosted, content_type, body
+) -> None:
+    """A cross-site page can send only CORS-safelisted content types (or none,
+    from a Blob) without a preflight. The body is not parsed as JSON for any of
+    them, so a credentialed simple POST creates no company request."""
+
+    client, services = sqlite_hosted
+    _signup(client)
+    assert client.get("/api/me").status_code == 200
+
+    def stored() -> int:
+        with services.database.session_factory() as db:
+            return db.query(UnsupportedCompanyRequest).count()
+
+    headers = {"Origin": ATTACKER_ORIGIN}
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    response = client.post("/api/company-requests", content=body, headers=headers)
+
+    assert response.status_code == 422
+    assert stored() == 0
+
+    # Control: the session and table work, and the JSON route still succeeds.
+    legitimate = client.post(
+        "/api/company-requests",
+        json={"company_name": "Cross Site Co"},
+        headers=_trusted_headers(services),
+    )
+    assert legitimate.status_code == 201
+    assert stored() == 1
 
 
 def test_session_token_stays_out_of_javascript_reachable_surfaces(

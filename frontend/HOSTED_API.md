@@ -14,7 +14,7 @@ hosted unauthorized event, and protected routes return to `/signin`.
 | ------ | ------------------------------- | -------------- | ------------------------------------- | -------------------------------------- |
 | POST   | `/api/auth/signup`              | Public         | `email`, `password`                   | `user`, `verification_email_sent`      |
 | POST   | `/api/auth/login`               | Public         | `email`, `password`                   | `user` and session cookie              |
-| POST   | `/api/auth/logout`              | Required       | —                                     | `204`, revoked session, cleared cookie |
+| POST   | `/api/auth/logout`              | Required + CSRF | —                                    | `204`, revoked session, cleared cookie |
 | POST   | `/api/auth/forgot-password`     | Public         | `email`                               | generic `{accepted: true}`             |
 | POST   | `/api/auth/reset-password`      | Public         | `token`, `password`                   | `{accepted: true}`                     |
 | POST   | `/api/auth/resend-verification` | Public         | `email`                               | generic `{accepted: true}`             |
@@ -85,6 +85,11 @@ and is accepted only with `applied=true`. Invalid payloads are HTTP 422 and
 change nothing. Saved, Dismissed, and Applied are independent, and Applied
 never affects notifications or matching. Mock mode implements the same views,
 validation, and Applied semantics on demo fixtures.
+
+`POST /api/auth/logout` carries no body but requires the same CSRF check: the
+adapter's `logout()` sends the `X-FindSooner-CSRF: 1` header and the browser adds
+`Origin`, which must be one of `HOSTED_ALLOWED_FRONTEND_ORIGINS`. A request that
+fails the check is HTTP 403 (never 401), revokes nothing, and clears no cookie.
 
 `DELETE /api/me` permanently deletes the signed-in account. The adapter's
 `deleteAccount({password})` sends the current password and the

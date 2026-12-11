@@ -675,7 +675,11 @@ def _finalize_login(
     return raw_token, authentication_session.expires_at, _user_response(user), new_device
 
 
-@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+@router.post(
+    "/auth/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_trusted_origin)],
+)
 def logout(
     response: Response,
     identity: CurrentIdentity = Depends(get_current_identity),

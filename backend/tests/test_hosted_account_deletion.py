@@ -653,7 +653,10 @@ def test_unauthenticated_requests_are_rejected(hosted) -> None:
     revoked_cookie = signed_out.cookies.get(
         hosted.services.settings.session_cookie_name
     )
-    assert signed_out.post("/api/auth/logout").status_code == 204
+    assert (
+        signed_out.post("/api/auth/logout", headers=csrf_headers(hosted)).status_code
+        == 204
+    )
     before = snapshot(hosted, all_tables(hosted))
 
     anonymous = new_client(hosted)

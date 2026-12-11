@@ -23,6 +23,7 @@ from app.hosted.database import (
     alembic_config_url,
     normalize_database_url,
 )
+from app.hosted.dependencies import CSRF_HEADER
 from app.hosted.mailer import InMemoryMailer
 from app.hosted.models import (
     AuthenticationSession,
@@ -578,10 +579,24 @@ def test_login_privacy_logout_and_revocation(client, hosted) -> None:
     )
     assert login.status_code == 200
     assert client.get("/api/me").status_code == 200
-    logout = client.post("/api/auth/logout")
+    services, _mailer, _clock = hosted
+    cookie_name = services.settings.session_cookie_name
+    original_cookie = client.cookies.get(cookie_name)
+    assert original_cookie
+    # The hosted frontend is a different origin from the API (the test client).
+    frontend_origin = services.settings.allowed_frontend_origins[0]
+    assert frontend_origin != str(client.base_url).rstrip("/")
+    logout = client.post(
+        "/api/auth/logout",
+        headers={"Origin": frontend_origin, CSRF_HEADER: "1"},
+    )
     assert logout.status_code == 204
     assert "Max-Age=0" in logout.headers["set-cookie"]
     assert client.get("/api/me").status_code == 401
+    # The session is revoked on the server, not merely forgotten by the client.
+    with TestClient(app) as replay:
+        replay.cookies.set(cookie_name, original_cookie)
+        assert replay.get("/api/me").status_code == 401
 
 
 @pytest.mark.parametrize("state", ["expired", "revoked", "inactive"])
