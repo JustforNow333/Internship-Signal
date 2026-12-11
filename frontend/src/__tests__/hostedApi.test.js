@@ -133,6 +133,29 @@ describe("hosted HTTP API adapter", () => {
     expect(json).not.toHaveBeenCalled();
   });
 
+  it("logs out with a credentialed, bodyless, CSRF-marked request", async () => {
+    const json = vi.fn();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue({ ok: true, status: 204, json });
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createHttpHostedApi({ baseUrl: "https://api.example/" });
+
+    await expect(api.logout()).resolves.toBeNull();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("https://api.example/api/auth/logout");
+    expect(init).toEqual({
+      method: "POST",
+      credentials: "include",
+      headers: { [CSRF_HEADER]: "1" },
+    });
+    expect(init.body).toBeUndefined();
+    expect(init.headers).not.toHaveProperty("Content-Type");
+    expect(json).not.toHaveBeenCalled();
+  });
+
   it("reports a refused deletion without signalling a lost session", async () => {
     const unauthorized = vi.fn();
     window.addEventListener("hosted-api-unauthorized", unauthorized);
