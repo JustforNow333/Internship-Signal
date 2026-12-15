@@ -35,6 +35,10 @@ STATUS_UNKNOWN = "unknown"
 # remain for GitHub-feed history and serialized compatibility.
 DIRECT_STATUS_NOT_CONFIGURED = "not_configured"
 
+# ``unsupported_reason`` of a Workday tenant skipped by the operator hold. It is
+# not evidence about the source: nothing was requested.
+WORKDAY_HOLD_REASON = "workday_hold"
+
 
 DIRECT_STATUS_HEALTHY_WITH_LISTINGS = "healthy_with_listings"
 
@@ -224,6 +228,8 @@ class HealthSummary:
     direct_healthy_empty: int = 0
     direct_failed: int = 0
     direct_not_configured: int = 0
+    # Configured tenants under a Workday hold, left out of the status counts.
+    direct_held: int = 0
 
 
 MODE_OFF = "off"

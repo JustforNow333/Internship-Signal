@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from watcher.config import DEFAULT_WATCHLIST_PATH, CompanyCfg, load_watchlist
+from watcher.config.env import WORKDAY_ACCESS_HOLD, workday_access_mode
 from watcher.sources.base import SourceFetchError, post_json_response
 from watcher.sources.workday import WorkdaySource
 
@@ -82,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
         companies = selected_companies(args.watchlist, names)
     except ValueError as exc:
         parser.error(str(exc))
+    if workday_access_mode() == WORKDAY_ACCESS_HOLD:
+        parser.error("Workday access is held; no probe was sent")
 
     source = WorkdaySource(request_json=post_json_response)
     results = [probe_company(source, company) for company in companies]
