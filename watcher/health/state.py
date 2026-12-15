@@ -29,6 +29,7 @@ from watcher.health.models import (
     STATUS_FAILING,
     STATUS_HEALTHY,
     STATUS_UNKNOWN,
+    WORKDAY_HOLD_REASON,
     CompanyCoverage,
     HealthSummary,
     HealthTransition,
@@ -92,11 +93,13 @@ def calculate_next_state(
     last_complete = previous.last_complete if previous else None
 
     if not attempt.attempted:
-        status = (
-            DIRECT_STATUS_NOT_CONFIGURED
-            if attempt.source_kind == SOURCE_KIND_DIRECT
-            else STATUS_UNKNOWN
-        )
+        if attempt.unsupported_reason == WORKDAY_HOLD_REASON:
+            # A held tenant was not observed, so its last evidence stands.
+            status = previous_status or DIRECT_STATUS_UNKNOWN
+        elif attempt.source_kind == SOURCE_KIND_DIRECT:
+            status = DIRECT_STATUS_NOT_CONFIGURED
+        else:
+            status = STATUS_UNKNOWN
         return SourceHealthState(
             health_key=attempt.health_key,
             source_kind=attempt.source_kind,
@@ -236,6 +239,9 @@ def transition_for(
 ) -> HealthTransition | None:
     if previous is None or previous.status == current.status:
         return None
+    if previous.unsupported_reason == WORKDAY_HOLD_REASON and not previous.total_attempts:
+        # Held since it was first seen: there is nothing to recover from.
+        return None
     recovery = previous.status in {
         STATUS_DEGRADED,
         STATUS_FAILING,
@@ -290,6 +296,11 @@ def summarize_health(
         for company in companies
         if direct_health_key(company.name, company.ats) in states
     ]
+    # A held tenant keeps its old status but was not observed, so do not count it.
+    held = sum(state.unsupported_reason == WORKDAY_HOLD_REASON for state in direct_states)
+    direct_states = [
+        state for state in direct_states if state.unsupported_reason != WORKDAY_HOLD_REASON
+    ]
     github_states = [state for state in states.values() if state.source_kind == SOURCE_KIND_GITHUB_FEED]
     direct_attempts = [
         attempt for attempt in attempts if attempt.source_kind == SOURCE_KIND_DIRECT and attempt.attempted
@@ -334,6 +345,7 @@ def summarize_health(
         direct_not_configured=_status_count(
             direct_states, DIRECT_STATUS_NOT_CONFIGURED
         ),
+        direct_held=held,
     )
 
 

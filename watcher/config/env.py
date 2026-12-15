@@ -34,6 +34,33 @@ class ConfigError(ValueError):
     """Raised when watcher config is missing or invalid."""
 
 
+WORKDAY_ACCESS_ENV = "WATCHER_WORKDAY_ACCESS"
+WORKDAY_ACCESS_NORMAL = "normal"
+WORKDAY_ACCESS_HOLD = "hold"
+
+
+class WorkdaySettingError(ConfigError):
+    """An unusable Workday access setting; the message never echoes the value."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            f"{WORKDAY_ACCESS_ENV} must be one of: "
+            f"{WORKDAY_ACCESS_NORMAL}, {WORKDAY_ACCESS_HOLD}"
+        )
+
+
+def workday_access_mode() -> str:
+    """Return ``normal`` or ``hold``. Only an unset variable defaults to normal."""
+
+    raw = os.getenv(WORKDAY_ACCESS_ENV)
+    if raw is None:
+        return WORKDAY_ACCESS_NORMAL
+    mode = raw.strip().casefold()
+    if mode not in (WORKDAY_ACCESS_NORMAL, WORKDAY_ACCESS_HOLD):
+        raise WorkdaySettingError()
+    return mode
+
+
 def load_dotenv(path: str | Path = DEFAULT_DOTENV_PATH) -> None:
     """Load simple .env assignments without adding a dependency.
 

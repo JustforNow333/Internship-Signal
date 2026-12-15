@@ -1071,6 +1071,24 @@ distinguishes scheduled collection from an operator's manual
 `collection_snapshot` replay. The summary line reports `mode=standard` or
 `mode=backfill`.
 
+**Workday hold.** `WATCHER_WORKDAY_ACCESS=hold`, set on the collection service
+only, stops every Workday request from the next run; removing the variable
+restores them. Do not leave it blank: an empty or unknown value fails the run
+with `invalid_workday_setting`. During a hold the summary line reports
+`workday_attempted=0` and `workday_held=N`. Nothing is closed because of the
+hold, and GitHub feeds keep supplying the employers they list. Postings seen only
+through Workday stop being refreshed, so after seven days recent-openings
+catch-up no longer presents them; they remain on the dashboard.
+
+A hold does not change how jobs are matched or imported. With the Workday copy
+absent, a feed listing whose title or location differs from the stored Workday
+posting becomes a second job and a second alert, and lifting the hold can do the
+same. This is an accepted limitation (owner decision 2026-12-15: missed openings
+cost more than repeated alerts), not a resolved defect. Posting identity and URL
+normalization are tracked separately with Task 003. Do not hide the repeats with
+a silent backfill, which would also hide genuine new postings. See
+`WATCHER_SPEC.md` section 4.
+
 **It does not touch legacy watcher state.** Collection in `watcher.collection`
 is network and parsing only: no seen store is opened, no source-health or
 analysis-cache database is written, and the digest sender is never reached.

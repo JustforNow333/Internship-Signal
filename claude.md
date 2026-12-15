@@ -198,6 +198,10 @@
   `failed`, `not_configured`, and `unknown`, based on bounded completeness
   diagnostics. Snapshot v3 persists them, v2 remains readable, and partial
   Workday continuation failures retain rows while degrading the source.
+- `WATCHER_WORKDAY_ACCESS=hold` sends no Workday request; unset is `normal`,
+  and empty or unknown values fail. Held tenants keep their stored health and
+  nothing is closed or resolved for them. Job matching is unchanged, so retitled
+  feed copies can duplicate (accepted; `WATCHER_SPEC.md` section 4).
 - Rollout verification disables internship email, priming, Workday probes, and
   health email; preserve notification timestamps and existing repository
   variables before enabling conservative health alerts.

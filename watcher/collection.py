@@ -28,6 +28,7 @@ from watcher.config import (
     WatcherConfig,
     workday_min_interval_seconds,
 )
+from watcher.config.env import WORKDAY_ACCESS_HOLD, workday_access_mode
 from watcher.run_logging import LOGGER, _timed_stage, _timing_log_value
 from watcher.source_health import (
     ERROR_FETCH,
@@ -37,6 +38,7 @@ from watcher.source_health import (
     ERROR_UNEXPECTED,
     SOURCE_KIND_DIRECT,
     SOURCE_KIND_GITHUB_FEED,
+    WORKDAY_HOLD_REASON,
     SourceAttempt,
     direct_health_key,
     github_feed_health_key,
@@ -427,21 +429,30 @@ def _collect_rows(
         # therefore produce identical rows, errors, attempts, and counters.
         planned: list[tuple[str, CompanyCfg, int | None]] = []
         direct_tasks: list[CollectionTask] = []
+        workday_held = workday_access_mode() == WORKDAY_ACCESS_HOLD
         for company in config.companies:
             if company.ats in {"bespoke", "github_only"}:
                 planned.append(("unsupported", company, None))
+                continue
+            if workday_held and company.ats == "workday":
+                # No task is scheduled, so no listing or detail request is sent.
+                planned.append(("held", company, None))
                 continue
             if not source_provider.supports(company.ats):
                 planned.append(("missing_adapter", company, None))
                 continue
             planned.append(("fetch", company, len(direct_tasks)))
             direct_tasks.append(_direct_collection_task(company, source_provider))
+        held_count = sum(1 for kind, _company, _index in planned if kind == "held")
+        if held_count:
+            LOGGER.warning("WORKDAY ACCESS HOLD: held_tenants=%d", held_count)
         direct_results = scheduler.run(direct_tasks)
         for kind, company, index in planned:
-            if kind == "unsupported":
-                LOGGER.info(
-                    "Skipping direct fetch for %s (%s).", company.name, company.ats
-                )
+            if kind in {"unsupported", "held"}:
+                if kind == "unsupported":
+                    LOGGER.info(
+                        "Skipping direct fetch for %s (%s).", company.name, company.ats
+                    )
                 stats.source_attempts.append(
                     SourceAttempt(
                         health_key=direct_health_key(company.name, company.ats),
@@ -453,7 +464,9 @@ def _collect_rows(
                         attempted=False,
                         succeeded=None,
                         rows_returned=None,
-                        unsupported_reason=company.ats,
+                        unsupported_reason=(
+                            WORKDAY_HOLD_REASON if kind == "held" else company.ats
+                        ),
                     )
                 )
                 continue

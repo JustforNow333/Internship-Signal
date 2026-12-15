@@ -467,6 +467,32 @@ heartbeat fields. Per-company attempts and persistent failure counters remain
 unchanged; later successes recover naturally. No browser automation, challenge
 bypass, copied cookies, proxy rotation, or other anti-bot evasion is allowed.
 
+#### Workday hold
+
+`WATCHER_WORKDAY_ACCESS` is `normal` (the default, only when unset) or `hold`.
+Any other value, including an empty one, fails configuration with a fixed
+diagnostic that never echoes it. Under `hold` no direct Workday task is
+scheduled, so neither listing nor detail requests are sent, and the transport
+probe refuses to run. Other sources and the GitHub feeds are unaffected.
+`watcher/detect.py`, a manual discovery tool, is outside the hold.
+
+Each held tenant is recorded as not attempted with
+`unsupported_reason=workday_hold`. Its stored health status and counters stay as
+they were, and it raises no source alert and resolves none. Summaries count it as
+`direct_held`, not under that status. For that run only the backstop covers it:
+`backstop_only` when every attempted feed responded successfully, even if one is
+stale, otherwise `uncovered_for_run`. Lost coverage raises the
+coverage-regression alert once and no recurring `both_tiers_unavailable` alert.
+A tenant first seen while held is `unknown`, and its first later success is not
+a recovery.
+
+The hold does not change job matching or import. Without the Workday copy, a
+feed listing titled or located differently from the stored Workday posting
+becomes a second job and alert, as it already does when a tenant fails, and
+lifting the hold can repeat that. This is an accepted limitation, not a
+resolved defect. Posting identity and URL normalization, including the
+`/en-US/` link defect, are a separate follow-up with Task 003.
+
 `scripts/probe_workday_transport.py` safely probes at most five configured
 tenants and reports only company, shard, attempts, status, content metadata,
 body length/hash prefix, JSON decode status, and jobs-field presence. The manual
