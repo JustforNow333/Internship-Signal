@@ -268,6 +268,8 @@
 - Collection snapshots are immutable, versioned gzip JSON batches produced by
   live collection and consumed by the same post-collection pipeline as live
   runs; writes are atomic and loaded structures are validated before analysis.
+  Save, validate and load work a row or a chunk at a time, never on one string
+  for the whole batch (`watcher/streaming_json.py`).
 - Snapshot fingerprints include only collection-affecting watchlist/source
   configuration. Scoring, profile, filtering, alumni, email, and analysis-cache
   changes remain replay-compatible.

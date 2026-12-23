@@ -903,10 +903,7 @@ def test_nesting_too_deep_to_freeze_is_reported_on_any_interpreter(
         parsed.append(stream.read())
         return payload
 
-    monkeypatch.setattr(
-        "watcher.collection_snapshot.json",
-        SimpleNamespace(load=load, JSONDecodeError=json.JSONDecodeError),
-    )
+    monkeypatch.setattr("watcher.collection_snapshot.load_json_document", load)
 
     with pytest.raises(CollectionSnapshotError, match="too deeply nested"):
         load_collection_snapshot(path)
@@ -1085,3 +1082,41 @@ def test_cli_replay_is_network_free_and_side_effect_free_even_when_email_enabled
     assert "source_health_attempts" not in tables
     assert "source_comparison_runs" not in tables
     assert "source_health_alert_events" not in tables
+
+
+def test_a_batch_is_never_serialized_or_parsed_as_one_string(tmp_path, monkeypatch):
+    """The whole batch as one string took gigabytes on every collection run."""
+
+    rows = tuple(
+        _row(
+            "DirectCo",
+            f"Software Engineer Intern {index}",
+            description="Build APIs. " * 100,
+        )
+        for index in range(200)
+    )
+    fingerprint = collection_config_fingerprint(_config())
+    encoded: list[int] = []
+
+    class Recording(json.JSONEncoder):
+        def encode(self, value):
+            text = super().encode(value)
+            encoded.append(len(text))
+            return text
+
+    monkeypatch.setattr(json, "JSONEncoder", Recording)
+    monkeypatch.setattr(json, "dumps", lambda *args, **kwargs: pytest.fail("dumps"))
+    monkeypatch.setattr(json, "load", lambda *args, **kwargs: pytest.fail("load"))
+    path = tmp_path / "large.json.gz"
+    batch = CollectionBatch.create(
+        captured_at=CAPTURED_AT,
+        collection_config_fingerprint=fingerprint,
+        rows=rows,
+        errors=(),
+        source_attempts=(),
+    )
+    save_collection_snapshot(batch, path)
+    loaded = load_collection_snapshot(path)
+
+    assert loaded.mutable_rows() == batch.mutable_rows()
+    assert max(encoded) < 10_000 < len(rows) * 1_000
