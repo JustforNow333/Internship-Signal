@@ -343,3 +343,5 @@
   (for Greenhouse, the board `name`) against the entry's alumni/watchlist
   evidence, and leave the entry unchanged when the evidence names no single
   company rather than redefining the entity to fit an available board.
+- Hosted analysis skips rows the mapper drops from the row alone; IDs and
+  dedupe still use every row (`HOSTED_ANALYSIS_PREFILTER=off` to disable).

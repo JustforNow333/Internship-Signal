@@ -8,6 +8,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from backend.app.eligibility import analyze_student_eligibility
@@ -217,10 +218,39 @@ def map_final_jobs(
     )
 
 
-def _map_final_job(
-    job: Mapping[str, object],
-    catalog: CompanyCatalog,
-) -> MappedJob:
+class _RowFields(NamedTuple):
+    """What the mapper reads from a job before it reads any analysis output."""
+
+    watcher_job_id: str
+    company_id: str
+    company_name: str
+    title: str
+    location: str
+    remote_status: str
+    description: str
+    requirements: str
+    application_url: str | None
+    posting_date: date | None
+    deadline: date | None
+    career_level: str
+
+
+def requires_analysis(job: Mapping[str, object], catalog: CompanyCatalog) -> bool:
+    """Whether mapping ``job`` can depend on anything analysis would add.
+
+    False only when the checks below, which read the collected row alone,
+    already skip it; the mapper then skips the unanalyzed job for the same
+    reason. Industry and role are decided after analysis, never here.
+    """
+
+    try:
+        _row_fields(job, catalog)
+    except _SkipJob:
+        return False
+    return True
+
+
+def _row_fields(job: Mapping[str, object], catalog: CompanyCatalog) -> _RowFields:
     watcher_job_id = _bounded_text(
         job.get("id"),
         maximum=128,
@@ -274,25 +304,35 @@ def _map_final_job(
     career_level = classify_career_level(job)
     if career_level not in PERSISTED_CAREER_LEVELS:
         raise _SkipJob(CAREER_LEVEL_SKIP_REASONS[career_level])
-    role_id = _hosted_role_id(job, career_level=career_level)
-    open_status = _open_status(job)
-    explicitly_closed = job["extra"].get("active") is False
-    source_metadata = safe_source_metadata(job.get("extra"))
-    student_eligibility = _hosted_student_eligibility(job)
-    return MappedJob(
+    return _RowFields(
         watcher_job_id=watcher_job_id,
         company_id=company.id,
         company_name=company.name,
         title=title,
         location=location,
         remote_status=remote_status,
-        role_id=role_id,
-        career_level=career_level,
         description=description,
         requirements=requirements,
         application_url=application_url,
         posting_date=posting_date,
         deadline=deadline,
+        career_level=career_level,
+    )
+
+
+def _map_final_job(
+    job: Mapping[str, object],
+    catalog: CompanyCatalog,
+) -> MappedJob:
+    fields = _row_fields(job, catalog)
+    role_id = _hosted_role_id(job, career_level=fields.career_level)
+    open_status = _open_status(job)
+    explicitly_closed = job["extra"].get("active") is False
+    source_metadata = safe_source_metadata(job.get("extra"))
+    student_eligibility = _hosted_student_eligibility(job)
+    return MappedJob(
+        **fields._asdict(),
+        role_id=role_id,
         is_open=open_status,
         source_metadata=source_metadata,
         explicitly_closed=explicitly_closed,

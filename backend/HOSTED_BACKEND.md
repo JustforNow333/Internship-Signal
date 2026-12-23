@@ -207,6 +207,18 @@ shadow transaction and prints `HOSTED-IDENTITY-SHADOW status=failed`; the
 committed import still succeeds. Shadow work locks job rows with `SKIP LOCKED`,
 so it never waits for a concurrent import.
 
+### Analysis only where the mapper needs it
+
+Most collected rows are full-time postings the hosted catalog never stores
+because their title gives no stored career stage. The importer dedupes and
+assigns IDs over every row, then analyzes and caches only the rows the job
+mapper could store: `job_mapper.requires_analysis` runs the mapper's own
+row-level checks, so the rule cannot drift from it. Skipped rows stay in the
+collection with every collected field, and are counted and skipped for the
+same reason as before. Industry and role are decided after analysis, never by
+this filter. The `HOSTED-TIMING kind=cache` line adds `prefiltered=N`; `rows`
+counts analyzed rows only. `HOSTED_ANALYSIS_PREFILTER=off` analyzes every row.
+
 ### Suspending a source
 
 `collection_suspended` in `watcher/watchlist.yml` stops every request to one
