@@ -229,6 +229,23 @@ HTTP 422 and change nothing. Alembic revision `20261119_0011` adds the nullable
 `applied_at` column and the partial index
 `ix_hosted_user_job_matches_user_applied`.
 
+**Listing freshness (display only).** Match responses carry
+`listing_freshness`, `null` for a closed listing (or if reading it failed),
+else `state` (`recent`/`stale`/`unknown`), `seen_at`, `seen_via`
+(`employer`/`job_list`/`null`), and `employer_check_degraded`. `recent` means
+this posting was collected within 48 hours (collection runs about every two
+hours). An employer listing is dated only by the employer source's own
+sighting (`last_direct_seen_at`): a job-list row never counts for it, even one
+that moved `last_seen_at`, since the two can share only the legacy ID. A
+job-list listing is dated by the collection time of the run that last saw it,
+so a replayed snapshot keeps its date. `last_seen_at` alone can show a listing
+is old, never that it is recent. Coverage is degraded when every recorded
+attempt on the listing's current employer source in the last 24 hours failed,
+was skipped, or was partial. The evidence is written only while identity
+shadow is enabled; without it the answer is `unknown`. At most two extra
+queries per page; no writes. Nothing in matching, ranking, notifications,
+lifecycle, or import reads it (`app/hosted/listing_freshness.py`).
+
 Saved, Dismissed, and Applied are independent. Applied changes never touch
 `saved_at`, `dismissed_at`, `matched_at`, `last_matched_at`,
 `no_longer_matches_at`, or reasons, and save/dismiss never touch `applied_at`.

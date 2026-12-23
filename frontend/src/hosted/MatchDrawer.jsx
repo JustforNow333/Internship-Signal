@@ -1,7 +1,11 @@
 import { useEffect, useRef } from "react";
 import { careerLevelLabel } from "./matchModel.js";
 import { freshnessFor, relativeDetection } from "./ui.jsx";
-import { appliedDateInfo, deadlineInfo } from "./utils.js";
+import {
+  appliedDateInfo,
+  deadlineInfo,
+  listingFreshnessInfo,
+} from "./utils.js";
 
 export default function MatchDrawer({ match, onClose }) {
   const closeRef = useRef(null);
@@ -28,6 +32,7 @@ export default function MatchDrawer({ match, onClose }) {
   const stage = careerLevelLabel(match.career_level);
   const deadline = deadlineInfo(match.deadline);
   const applied = appliedDateInfo(match.applied_at);
+  const listing = listingFreshnessInfo(match.listing_freshness);
   return (
     <>
       <div className="drawer-scrim" onClick={onClose} />
@@ -90,6 +95,16 @@ export default function MatchDrawer({ match, onClose }) {
             </a>
           )}
         </div>
+        {listing && (
+          <section aria-labelledby="listing-freshness-title">
+            <h3 id="listing-freshness-title">Listing freshness</h3>
+            <p className={`listing-seen listing-seen-${listing.tone}`}>
+              {listing.summary}
+            </p>
+            <p>{listing.detail}</p>
+            {listing.note && <p>{listing.note}</p>}
+          </section>
+        )}
         <section>
           <h3>Why this matched</h3>
           <ul className="reason-list">

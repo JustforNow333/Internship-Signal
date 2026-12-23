@@ -1,6 +1,17 @@
 const minutesAgo = (minutes) =>
   new Date(Date.now() - minutes * 60_000).toISOString();
 
+// Mirrors the API's `listing_freshness` for an open listing.
+function listingSeen(state, seenVia, minutes, degraded = false) {
+  const seenAt = new Date(Date.now() - minutes * 60_000).toISOString();
+  return {
+    state,
+    seen_at: seenAt,
+    seen_via: seenVia,
+    employer_check_degraded: degraded,
+  };
+}
+
 export function makeHostedFixtures() {
   const companies = [
     {
@@ -77,6 +88,7 @@ export function makeHostedFixtures() {
       location: "San Francisco, CA",
       remote: false,
       detected_at: minutesAgo(18),
+      listing_freshness: listingSeen("recent", "employer", 18),
       why: [
         "Software Engineering is in your role preferences",
         "Stripe is on your watchlist",
@@ -104,6 +116,7 @@ export function makeHostedFixtures() {
       location: "Santa Clara, CA",
       remote: false,
       detected_at: minutesAgo(52),
+      listing_freshness: listingSeen("recent", "job_list", 52),
       why: [
         "Machine Learning / AI is in your role preferences",
         "NVIDIA is on your watchlist",
@@ -131,6 +144,7 @@ export function makeHostedFixtures() {
       location: "New York, NY",
       remote: true,
       detected_at: minutesAgo(210),
+      listing_freshness: listingSeen("stale", "employer", 7_300, true),
       why: [
         "Data Science is in your role preferences",
         "New York matches a preferred location",

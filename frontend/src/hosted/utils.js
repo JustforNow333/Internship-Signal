@@ -134,6 +134,84 @@ export function appliedDateInfo(value, { timeZone } = {}) {
   return { date, dateTime: value };
 }
 
+const DEGRADED_NOTE =
+  "We haven’t been able to fully check this employer’s site recently.";
+// Matches the server's window, so a record loaded days ago does not stay recent.
+const RECENT_LISTING_MS = 48 * 3_600_000;
+
+function timeAgo(instant, now) {
+  const minutes = Math.max(0, Math.floor((now - instant) / 60_000));
+  if (minutes < 1) return "just now";
+  const [count, unit] =
+    minutes < 60
+      ? [minutes, "minute"]
+      : minutes < 1_440
+        ? [Math.floor(minutes / 60), "hour"]
+        : [Math.floor(minutes / 1_440), "day"];
+  return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+}
+
+/**
+ * What the API's `listing_freshness` means for a reader: a one-line summary,
+ * a sentence of explanation and, when collection is degraded, a note. Null when
+ * the API sends nothing (a closed listing). A sighting is never presented as
+ * proof that a role is open, nor a missing one as proof that it closed.
+ */
+export function listingFreshnessInfo(value, { now = Date.now() } = {}) {
+  if (!value) return null;
+  const note = value.employer_check_degraded ? DEGRADED_NOTE : null;
+  const unknown = {
+    tone: "unknown",
+    summary: "Listing freshness unknown",
+    detail:
+      "We can’t tell how recently this listing was seen. Check the employer’s posting.",
+    note,
+  };
+  const seen = Date.parse(value.seen_at);
+  if (!["recent", "stale"].includes(value.state) || !Number.isFinite(seen)) {
+    return unknown;
+  }
+  const when = timeAgo(seen, now);
+  const fromList = value.seen_via === "job_list";
+  const fromEmployer = value.seen_via === "employer";
+  const listOnly =
+    "It comes from a public job list; we haven’t confirmed it with the employer.";
+
+  if (value.state === "stale" || now - seen > RECENT_LISTING_MS) {
+    const summary = fromList
+      ? `Not seen recently · last on a public job list ${when}`
+      : fromEmployer
+        ? `Not seen on the employer’s site recently · last ${when}`
+        : `Not seen recently · last seen ${when}`;
+    return {
+      tone: "stale",
+      summary,
+      detail: `That doesn’t mean it has closed. Check the employer’s posting before you apply.${
+        fromList ? ` ${listOnly}` : ""
+      }`,
+      note,
+    };
+  }
+  if (fromEmployer) {
+    return {
+      tone: "recent",
+      summary: `Seen on the employer’s site ${when}`,
+      detail: "A recent sighting doesn’t guarantee the role is still open.",
+      note,
+    };
+  }
+  if (fromList) {
+    return {
+      tone: "recent",
+      summary: `Seen on a public job list ${when}`,
+      detail: listOnly,
+      note,
+    };
+  }
+  // A recent sighting always says who reported it.
+  return unknown;
+}
+
 export function newestFirst(items) {
   return [...items].sort(
     (left, right) => new Date(right.detected_at) - new Date(left.detected_at),
