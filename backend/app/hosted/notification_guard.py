@@ -21,6 +21,15 @@ A URL by itself proves nothing, however specific it looks, and neither does an
 ID on a site whose hiring system is not recognized. A derived requisition that
 is no posting ID still conflicts with a different one, but it never proves.
 
+A requisition number is only meaningful inside its provider and tenant, and a
+posting page names one location. Equal numbers therefore stop proving a pair when
+positive evidence conflicts: the two URLs name different hiring-system tenants or
+providers (``scope_conflict``), or the pair is not on one page and its locations
+are all readable places sharing none (``location_conflict``: one requisition
+posted for Westlake and for Covington). A URL of an unrecognized hiring system
+names no tenant, and missing, placeholder or unreadable location text never
+conflicts and never adds proof either.
+
 A URL, or a requisition derived from URLs, that the company's stored rows show
 naming conflicting requisitions proves nothing for either row of a pair.
 
@@ -63,8 +72,9 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from typing import NamedTuple
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 from sqlalchemy import and_, literal_column, select, tuple_
 from sqlalchemy.orm import Session
@@ -104,9 +114,11 @@ PROOF_DERIVED = "derived_requisition"
 _PROOF_ORDER = (PROOF_REQUISITION, PROOF_DERIVED)
 
 # Why compared rows did not prove one posting, each reported as ``reject_<name>``.
-# The last three need facts beyond the compared rows' identifiers.
+# Three need facts beyond the compared rows' identifiers.
 REQUISITION_CONFLICT = "requisition_conflict"
 DERIVED_CONFLICT = "derived_conflict"
+SCOPE_CONFLICT = "scope_conflict"
+LOCATION_CONFLICT = "location_conflict"
 NATIVE_URL_DISAGREEMENT = "native_url_disagreement"
 GENERIC_URL = "generic_url"
 TITLE_ONLY = "title_only"
@@ -125,6 +137,8 @@ _REJECTIONS = (
     AMBIGUOUS_REQUISITION,
     REQUISITION_REUSED,
     RETITLE_UNCONFIRMED,
+    SCOPE_CONFLICT,
+    LOCATION_CONFLICT,
 )
 
 # How an earlier notification counts. Only ``SENT`` withholds an item; a repeat of
@@ -199,6 +213,40 @@ _POSTING_ID_FORMATS = {
 }
 # Workday names one posting only under this path segment.
 _WORKDAY_POSTING_ROUTE = "job"
+# One location text can list several places. Punctuation separates entries; the
+# words "and"/"or" do so only when an entry does not already read as one place
+# ("Trinidad and Tobago" is a country, "Austin, TX and Dallas, TX" a list).
+_PLACE_SEPARATOR = re.compile(r"\s*(?:[;\u2022|\n]|\s/\s|\s&\s)\s*")
+_PROSE_SEPARATOR = re.compile(r"\s+(?:and|or)\s+", re.IGNORECASE)
+_PROSE_WORD = re.compile(r"\b(?:and|or)\b", re.IGNORECASE)
+# Place names that contain "and": one place each, never a list. A closed list,
+# so any other conjunction inside a location stays unreadable (no evidence).
+_COMPOUND_PLACES = re.compile(
+    r"\b(?:antigua and barbuda|argyll and bute|bath and north east somerset"
+    r"|bosnia and herzegovina|brighton and hove|dumfries and galloway"
+    r"|heard island and mcdonald islands|perth and kinross"
+    r"|newfoundland and labrador|jammu and kashmir"
+    r"|(?:saint|st\.?) kitts and nevis|(?:saint|st\.?) pierre and miquelon"
+    r"|(?:saint|st\.?) vincent and the grenadines|s[aã]o tom[eé] and pr[ií]ncipe"
+    r"|trinidad and tobago|turks and caicos(?: islands)?|tyne and wear"
+    r"|wallis and futuna)\b",
+    re.IGNORECASE,
+)
+_NAME_JOINER = "\ue000"  # a private-use mark: joins a name's words, is no word
+_SPACE_RUN = re.compile(r"\s+")
+# "WA or OR" names two regions; "OR" alone is Oregon.
+_REGION_CONJUNCTION = re.compile(r"\S\s+(?:and|or)\s+\S", re.IGNORECASE)
+# Route words of search and listing pages, never of one posting.
+_SEARCH_ROUTE = re.compile(
+    r"(?:(?:jobs?|careers?|positions?)[-_]?)?(?:search|results?|find|browse|listings?)"
+    r"(?:[-_]?(?:jobs?|results?))?|keywords?|query"
+)
+# Placeholders and anything with digits (zip codes, site numbers) name no place.
+_NOT_A_PLACE = re.compile(
+    r"\b(?:locations?|remote|hybrid|multiple|various|anywhere|nationwide|worldwide|virtual|flexible|tbd|n/a)\b|\d"
+)
+# Words that name a country and so say nothing about which place it is.
+_COUNTRY_WORDS = frozenset({"us", "usa", "u", "s", "united", "states", "america"})
 
 
 def _flag_enabled(name: str) -> bool:
@@ -235,13 +283,42 @@ class PostingEvidence:
     # Compared only to report why rows did not prove one posting: a URL by
     # itself never proves.
     url: str = ""
+    # ``url`` when the URL names the posting itself (a recognized posting route, or
+    # a posting-specific URL that carries the requisition), else empty: only such a
+    # page is one posting, whatever its location text says.
+    page: str = ""
     # The native requisition and the URL name different postings.
     contradicted: bool = False
+    # The hiring-system tenant ``derived`` belongs to; requisition numbers repeat
+    # across tenants. Empty when the URL names none.
+    tenant: str = ""
+    # The places the location text names, each as (city words in their order,
+    # the region words it may be known by), when every entry reads as
+    # ``City, Region``; empty for a missing, placeholder or abbreviated
+    # location, which is no evidence either way.
+    places: tuple[tuple[tuple[str, ...], frozenset[frozenset[str]]], ...] = ()
     title: str = ""
     location: str = ""
     title_tokens: frozenset[str] = frozenset()
     # The whole title, normalized only for Unicode form, case and spacing.
     title_text: str = ""
+
+    @cached_property
+    def place_index(self) -> dict[tuple[str, ...], frozenset[frozenset[str]] | None]:
+        """Each named city with every region it may be known by; ``None`` when one
+        of its entries names no region, which matches any."""
+
+        index: dict[tuple[str, ...], set | None] = {}
+        for city, regions in self.places:
+            known = index.setdefault(city, set())
+            if not regions:
+                index[city] = None
+            elif known is not None:
+                known.update(regions)
+        return {
+            city: None if regions is None else frozenset(regions)
+            for city, regions in index.items()
+        }
 
     @property
     def native_key(self) -> tuple[str, str] | None:
@@ -280,14 +357,19 @@ def posting_evidence(
     normalized = norm_url(raw_url)
     icims = _icims_requisition(normalized)
     derived = stable_requisition_key({"source_url": raw_url}) or icims
-    url = posting_specific_url_key({"source_url": raw_url}) or normalized
+    specific = posting_specific_url_key({"source_url": raw_url})
+    names_posting = _derived_names_posting(derived, raw_url)
+    url = specific or normalized
     return PostingEvidence(
         requisition=requisition,
         namespace=namespace if requisition else "",
         derived=derived,
-        derived_names_posting=_derived_names_posting(derived, raw_url),
+        derived_names_posting=names_posting,
         url=url,
+        page=_page(url, specific, names_posting, requisition, raw_url),
         contradicted=bool(namespace) and _contradicts(requisition, derived),
+        tenant=_tenant(derived, normalized, names_posting),
+        places=_places(location),
         title=norm_title(title),
         location=norm_location(location),
         title_tokens=_words(title),
@@ -307,11 +389,16 @@ def compare_postings(candidate: PostingEvidence, prior: PostingEvidence) -> Comp
     if first and second and first[0] == second[0]:
         if first[1] != second[1]:
             return Comparison(REQUISITION_CONFLICT)
-        if not _derived_differ(candidate, prior):
-            return Comparison(SAME, PROOF_REQUISITION)
-        # Equal native IDs vetoed by differing URL-derived IDs in one scope: the
-        # derived conflict is the reason, whether or not a URL contradicts its row.
-        return Comparison(DERIVED_CONFLICT)
+        if _tenants_differ(candidate, prior):
+            # The same number in another tenant or provider is another number.
+            return Comparison(SCOPE_CONFLICT)
+        if _derived_differ(candidate, prior):
+            # Equal native IDs vetoed by differing URL-derived IDs in one scope: the
+            # derived conflict is the reason, whether or not a URL contradicts its row.
+            return Comparison(DERIVED_CONFLICT)
+        if _locations_conflict(candidate, prior):
+            return Comparison(LOCATION_CONFLICT)
+        return Comparison(SAME, PROOF_REQUISITION)
 
     same_url = bool(candidate.url) and candidate.url == prior.url
     same_derived = bool(candidate.derived) and candidate.derived == prior.derived
@@ -324,6 +411,8 @@ def compare_postings(candidate: PostingEvidence, prior: PostingEvidence) -> Comp
         and candidate.derived_names_posting
         and prior.derived_names_posting
     ):
+        if _locations_conflict(candidate, prior):
+            return Comparison(LOCATION_CONFLICT)
         return Comparison(SAME, PROOF_DERIVED)
     # Reported whether or not a native ID contradicts either row's URL.
     if _derived_differ(candidate, prior):
@@ -348,6 +437,180 @@ def _derived_differ(first: PostingEvidence, second: PostingEvidence) -> bool:
         and first.derived != second.derived
         and _scope(first.derived) == _scope(second.derived)
     )
+
+
+def _tenants_differ(first: PostingEvidence, second: PostingEvidence) -> bool:
+    """Both URLs name a tenant, and not the same one."""
+
+    return bool(first.tenant and second.tenant and first.tenant != second.tenant)
+
+
+def _locations_conflict(first: PostingEvidence, second: PostingEvidence) -> bool:
+    """Different pages whose readable places share none.
+
+    One posting-specific page is one posting, whatever its location text says; a
+    URL that names no posting (a search or landing page) is not one page. Anything
+    unreadable on either side is no evidence of a conflict.
+    """
+
+    if not first.places or not second.places:
+        return False
+    if first.page and first.page == second.page:
+        return False
+    # By city, not entry by entry: long lists must not cost their product.
+    fewer, more = sorted((first.place_index, second.place_index), key=len)
+    return not any(city in more and _regions_agree(regions, more[city]) for city, regions in fewer.items())
+
+
+def _regions_agree(first: frozenset | None, second: frozenset | None) -> bool:
+    """One city's regions are equal somewhere, or missing on either side."""
+
+    return first is None or second is None or not first.isdisjoint(second)
+
+
+def _page(url: str, specific: str, names_posting: bool, requisition: str, raw_url: str) -> str:
+    """``url`` when it names the posting itself, else ``""``.
+
+    A recognized posting route does. Otherwise a posting-specific URL does only
+    when it carries the row's own requisition, which a search or listing route
+    never does however specific it looks.
+    """
+
+    if names_posting:
+        return url
+    if not requisition:
+        return ""
+    icims = _icims_requisition(norm_url(raw_url))
+    if icims and icims.rsplit("|", 1)[-1] == requisition:
+        return url  # A posting route even when its number looks like a year.
+    if not specific:
+        return ""
+    try:
+        parts = urlsplit(raw_url if "://" in raw_url else f"https://{raw_url}")
+        path = unquote(parts.path).casefold()
+        query = parse_qs(parts.query)
+    except ValueError:
+        return ""
+    segments = [segment for segment in path.split("/") if segment]
+    if any(_SEARCH_ROUTE.fullmatch(segment) for segment in segments[:-1]):
+        return ""  # A search route: its last segment is a keyword, not a posting.
+    carries = rf"(?<![a-z0-9]){re.escape(requisition)}(?![a-z0-9])"
+    if re.search(carries, path):
+        return url
+    # An embedded Greenhouse board names its posting by the gh_jid parameter.
+    if any(value.strip().casefold() == requisition for value in query.get("gh_jid", ())):
+        return url
+    return ""
+
+
+def _tenant(derived: str, normalized_url: str, names_posting: bool) -> str:
+    """The tenant a URL-derived requisition belongs to, or ``""``.
+
+    Workday names its tenant by the first label of the host; the derived scope
+    also carries a site or locale path segment, which is not part of it.
+    """
+
+    workday = _workday_tenant(normalized_url)
+    if workday:
+        return workday
+    # Only an ID read from a recognized provider's posting route names a tenant.
+    # An unrecognized provider (a fragment ID on a custom site) names none, and
+    # neither does an ID a query value supplies: the scope of such a URL is its
+    # host (a hosting platform or a custom domain), not a board.
+    return _scope(derived) if names_posting else ""
+
+
+def _workday_tenant(normalized_url: str) -> str:
+    """``workday|<tenant>``: the host's first label on ``myworkdayjobs.com``, the
+    path segment after ``/recruiting/`` on ``myworkdaysite.com``."""
+
+    try:
+        parts = urlsplit(normalized_url)
+        host = (parts.hostname or "").casefold()
+    except ValueError:
+        return ""
+    if host.endswith(".myworkdayjobs.com"):
+        label = host.partition(".")[0]
+        return f"workday|{label}" if label else ""
+    if host.endswith(".myworkdaysite.com"):
+        segments = [segment.casefold() for segment in parts.path.split("/") if segment]
+        if "recruiting" in segments[:-1]:
+            tenant = segments[segments.index("recruiting") + 1]
+            return f"workday|{tenant}"
+    return ""
+
+
+def _join_compound_places(text: str) -> str:
+    return _COMPOUND_PLACES.sub(
+        lambda found: re.sub(r"\s+(?:and)\s+", f" {_NAME_JOINER} ", found.group(0), flags=re.IGNORECASE),
+        text,
+    )
+
+
+def _squeeze_spacing(text: str) -> str:
+    """NFKC text with every whitespace run as one space or one line break, so no
+    pattern retries along a run and a listed name is found however it is spaced."""
+
+    return _SPACE_RUN.sub(
+        lambda run: "\n" if "\n" in run.group(0) else " ",
+        unicodedata.normalize("NFKC", text),
+    )
+
+
+def _places(location: object) -> tuple[tuple[tuple[str, ...], frozenset[frozenset[str]]], ...]:
+    places: list[tuple[tuple[str, ...], frozenset[frozenset[str]]]] = []
+    text = _squeeze_spacing(str(location or ""))
+    for entry in _PLACE_SEPARATOR.split(_join_compound_places(text)):
+        if not entry.strip():
+            continue
+        found = _entry_places(entry)
+        if not found:
+            return ()
+        places.extend(found)
+    return tuple(places)
+
+
+def _entry_places(entry: str) -> tuple[tuple[tuple[str, ...], frozenset[frozenset[str]]], ...]:
+    single = _place(entry)
+    if single is not None:
+        return (single,)
+    pieces = _PROSE_SEPARATOR.split(entry)
+    if len(pieces) > 1:
+        parsed = [_place(piece) for piece in pieces]
+        if all(place is not None for place in parsed):
+            return tuple(parsed)  # type: ignore[arg-type]
+    return ()
+
+
+def _place(entry: str) -> tuple[tuple[str, ...], frozenset[frozenset[str]]] | None:
+    """One ``City, Region`` entry as (city words in order, the region word sets
+    it may be known by), else ``None``.
+
+    A third part is usually a country: the region may then be the second part
+    alone as well as both. No region word set is ever a subset test, so
+    "Toronto, Ontario, Canada" is "Toronto, Ontario" but not "Toronto, Quebec".
+    """
+
+    text = unicodedata.normalize("NFKC", entry).strip()
+    if not text or _NOT_A_PLACE.search(text.casefold()):
+        return None
+    parts = [part.strip() for part in text.split(",")]
+    if not 2 <= len(parts) <= 3 or not all(parts):
+        return None
+    if len(parts[0]) <= 3 and parts[0] != parts[0].title():
+        return None  # An abbreviation list ("SF", "nyc") or a country code first.
+    if _PROSE_WORD.search(parts[0]) or (len(parts) == 3 and _PROSE_WORD.search(parts[1])):
+        return None  # Several places in prose, not one city.
+    if any(_REGION_CONJUNCTION.search(part) for part in parts[1:]):
+        return None  # Which region is not stated.
+    city = _word_list(parts[0])
+    region = _word_list(", ".join(parts[1:]))
+    if not city or not region:
+        return None  # No city, or a region that is only punctuation.
+    candidates = {frozenset(region) - _COUNTRY_WORDS}
+    if len(parts) == 3:
+        candidates.add(_words(parts[1]) - _COUNTRY_WORDS)
+    return city, frozenset(c for c in candidates if c)
 
 
 def _icims_requisition(normalized_url: str) -> str:
@@ -476,7 +739,13 @@ def _fold(text: object) -> str:
 
 
 def _words(text: object) -> frozenset[str]:
-    """The distinct words of a title or text, in any script.
+    """The distinct words of a title or text, in any script (see ``_word_list``)."""
+
+    return frozenset(_word_list(text))
+
+
+def _word_list(text: object) -> tuple[str, ...]:
+    """The words of a title or text in their order, in any script.
 
     A word is a maximal run of letters, combining marks and decimal digits after Unicode
     compatibility normalization and case folding, so no letter of any script is
@@ -486,18 +755,18 @@ def _words(text: object) -> frozenset[str]:
     verbatim and rarely reaches the comparable-text threshold.
     """
 
-    words: set[str] = set()
+    words: list[str] = []
     current: list[str] = []
     for character in _fold(text):
         category = unicodedata.category(character)
         if category[0] in _WORD_CATEGORIES or category == _DIGIT_CATEGORY:
             current.append(character)
         elif current:
-            words.add("".join(current))
+            words.append("".join(current))
             current = []
     if current:
-        words.add("".join(current))
-    return frozenset(words)
+        words.append("".join(current))
+    return tuple(words)
 
 
 @dataclass(frozen=True)

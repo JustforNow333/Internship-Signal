@@ -1666,10 +1666,11 @@ def test_equal_native_ids_are_vetoed_by_differing_derived_ids_in_one_scope() -> 
     assert (outcome, proof) == ("derived_conflict", None)
     # The R100002 URL contradicts its native R100001; the veto still names the conflict.
     assert second.contradicted
-    # A native ID with a different scope's derived ID is not a veto.
+    # A different tenant or provider's derived ID is a conflict of its own: the
+    # number is only meaningful inside its scope (see the scope tests below).
     assert ng.compare_postings(
         ev("R100001", WORKDAY_URL.format("R100001")), ev("R100001", GOOGLE_URL.format("111222333"))
-    ) == ("same", "requisition")
+    ) == ("scope_conflict", None)
 
 
 def test_only_a_direct_single_adapter_row_has_a_native_namespace() -> None:
@@ -5129,7 +5130,12 @@ def test_a_prior_rewritten_during_a_catch_up_does_not_withhold_it(
     monkeypatch.setenv(SHADOW_FLAG, "true")
     if mode == MODE_ENFORCED:
         monkeypatch.setenv(ENFORCE_FLAG, "true")
-    old = _stripe_posting("Backend Software Engineer Intern", "R100001", OTHER_RESPONSIBILITIES)
+    # P's location is a bare city: it does not match the Seattle-only user below, and
+    # being unreadable it is no location conflict (that rule has its own tests), so
+    # this test stays about the rewrite race and not about a moved posting.
+    old = _stripe_posting(
+        "Backend Software Engineer Intern", "R100001", OTHER_RESPONSIBILITIES, location="New York"
+    )
     new = _stripe_posting(
         "Platform Infrastructure Developer Intern",
         "R100001",
@@ -5294,3 +5300,593 @@ def test_a_candidate_rewritten_between_reads_is_not_withheld(
         "catch_up_candidates": 1,
         "proposed_would_notify": 1,
     }
+
+
+# --- scope and location: one requisition number is not always one posting -----
+#
+# The shadow replay found one would-suppress event for a requisition number that
+# two location pages shared (Westlake, TX and Covington, KY). A requisition
+# number is only meaningful inside its provider and tenant, and a posting page
+# is one location: when positive evidence of either conflicts, the number alone
+# proves nothing. Missing or unreadable evidence neither proves nor vetoes.
+
+FIDELITY_URL = (
+    "https://fmr.wd1.myworkdayjobs.com/FidelityCareers/job/{}/"
+    "Principal--AI-ML-Engineer_2137341-1"
+)
+WESTLAKE_PAGE = FIDELITY_URL.format("Westlake-TX")
+COVINGTON_PAGE = FIDELITY_URL.format("Covington-KY")
+WORKDAY_SITE_URL = "https://fmr.wd1.myworkdayjobs.com/FidelityCareers/job/{}/Platform-Engineer_R2137341"
+
+
+def test_one_requisition_on_two_location_pages_is_not_one_posting() -> None:
+    westlake = ev("2137341-1", WESTLAKE_PAGE, "Principal AI/ML Engineer", "Westlake, TX")
+    covington = ev("2137341-1", COVINGTON_PAGE, "Principal, AI/ML Engineer", "Covington, KY")
+    assert ng.compare_postings(westlake, covington) == ("location_conflict", None)
+    assert ng.compare_postings(covington, westlake) == ("location_conflict", None)
+
+
+def test_the_same_page_is_one_posting_whatever_its_location_text_says() -> None:
+    first = ev("2137341-1", WESTLAKE_PAGE, location="Westlake, TX")
+    second = ev("2137341-1", WESTLAKE_PAGE, location="Covington, KY")
+    assert ng.compare_postings(first, second) == ("same", "requisition")
+
+
+@pytest.mark.parametrize(
+    "shared_url",
+    ["https://careers.example.com/search", "https://careers.example.com/careers"],
+)
+def test_a_shared_generic_url_is_not_one_page(shared_url) -> None:
+    # Only a posting-specific URL names one posting; a landing page names many.
+    westlake = ev("2137341-1", shared_url, location="Westlake, TX")
+    covington = ev("2137341-1", shared_url, location="Covington, KY")
+    assert ng.compare_postings(westlake, covington) == ("location_conflict", None)
+    same_place = ev("2137341-1", shared_url, location="Westlake, TX")
+    assert ng.compare_postings(westlake, same_place) == ("same", "requisition")
+
+
+@pytest.mark.parametrize(
+    "other_location",
+    [
+        "Westlake, TX",
+        "westlake,  tx",
+        "Westlake, TX, United States",
+        "Westlake, TX; Covington, KY",
+        "Austin, TX • Westlake, TX",
+        "",
+        "Remote",
+        "2 Locations",
+        "Multiple locations",
+        "Westlake",
+        "WL, TX",
+        "US, TX, Westlake",
+        # Placeholders and site numbers with a comma still name no place.
+        "Remote, US",
+        "Various locations, USA",
+        "Westlake, TX 76262",
+        # A country suffix says nothing about which place it is.
+        "Westlake, USA",
+        "Westlake, U.S.",
+    ],
+)
+def test_location_evidence_that_does_not_conflict_leaves_the_requisition_proof(
+    other_location,
+) -> None:
+    westlake = ev("2137341-1", WESTLAKE_PAGE, location="Westlake, TX")
+    elsewhere = ev("2137341-1", COVINGTON_PAGE, location=other_location)
+    assert ng.compare_postings(westlake, elsewhere) == ("same", "requisition")
+    assert ng.compare_postings(elsewhere, westlake) == ("same", "requisition")
+
+
+@pytest.mark.parametrize(
+    "other_location",
+    ["Covington, KY", "Covington, KY, United States", "Cincinnati, OH; Covington, KY"],
+)
+def test_locations_that_share_no_place_conflict(other_location) -> None:
+    westlake = ev("2137341-1", WESTLAKE_PAGE, location="Westlake, TX")
+    elsewhere = ev("2137341-1", COVINGTON_PAGE, location=other_location)
+    assert ng.compare_postings(westlake, elsewhere) == ("location_conflict", None)
+
+
+def test_a_list_with_an_unreadable_entry_is_not_evidence_of_a_conflict() -> None:
+    westlake = ev("2137341-1", WESTLAKE_PAGE, location="Westlake, TX")
+    unreadable = ev("2137341-1", COVINGTON_PAGE, location="Covington, KY; SF")
+    assert ng.compare_postings(westlake, unreadable) == ("same", "requisition")
+
+
+def test_a_derived_proof_across_two_location_pages_is_also_withheld() -> None:
+    westlake = ev(None, WORKDAY_SITE_URL.format("Westlake-TX"), location="Westlake, TX", namespace="")
+    covington = ev(None, WORKDAY_SITE_URL.format("Covington-KY"), location="Covington, KY", namespace="")
+    assert ng.compare_postings(westlake, covington) == ("location_conflict", None)
+    same_place = ev(None, WORKDAY_SITE_URL.format("Westlake-TX"), location="Westlake, TX", namespace="")
+    assert ng.compare_postings(westlake, same_place) == ("same", "derived_requisition")
+
+
+def test_the_same_requisition_number_on_another_tenant_is_not_one_posting() -> None:
+    first = ev("R100001", WORKDAY_URL.format("R100001"))
+    other_tenant = ev("R100001", WORKDAY_URL.format("R100001").replace("stripe.wd5", "other.wd5"))
+    assert ng.compare_postings(first, other_tenant) == ("scope_conflict", None)
+    assert ng.compare_postings(other_tenant, first) == ("scope_conflict", None)
+    boards = ("https://boards.greenhouse.io/{}/jobs/4012345006", "greenhouse")
+    assert ng.compare_postings(
+        ev("4012345006", boards[0].format("acme"), namespace="greenhouse"),
+        ev("4012345006", boards[0].format("beta"), namespace="greenhouse"),
+    ) == ("scope_conflict", None)
+
+
+def test_a_tenant_difference_needs_both_scopes_and_ignores_site_and_locale() -> None:
+    first = ev("R100001", WORKDAY_URL.format("R100001"))
+    # Another career site or a locale prefix of the same Workday tenant.
+    locale = ev("R100001", WORKDAY_URL.format("R100001").replace("/Stripe/job", "/en-US/Stripe/job"))
+    other_site = ev("R100001", WORKDAY_URL.format("R100001").replace("/Stripe/job", "/Interns/job"))
+    assert ng.compare_postings(first, locale) == ("same", "requisition")
+    assert ng.compare_postings(first, other_site) == ("same", "requisition")
+    # A host of the same board family, and a row whose URL names no scope at all.
+    assert ng.compare_postings(
+        ev("4012345006", "https://boards.greenhouse.io/acme/jobs/4012345006", namespace="greenhouse"),
+        ev("4012345006", "https://job-boards.greenhouse.io/acme/jobs/4012345006", namespace="greenhouse"),
+    ) == ("same", "requisition")
+    assert ng.compare_postings(first, ev("R100001", None)) == ("same", "requisition")
+
+
+def test_conflicting_provider_evidence_is_not_one_posting() -> None:
+    first = ev("R100001", WORKDAY_URL.format("R100001"))
+    other_provider = ev("R100001", GOOGLE_URL.format("111222333"))
+    assert ng.compare_postings(first, other_provider) == ("scope_conflict", None)
+
+
+def _location_run(database, catalog, clock, first, second, mode):
+    add_user(database, clock)
+    run(database, catalog, clock, [first], "a", mode=mode)
+    mark_sent(database, clock)
+    return run(database, catalog, clock, [second], "b", mode=mode)
+
+
+def _page_job(page, location, **overrides) -> dict:
+    return direct_job(1, requisition="R2137341", url=page, location=location, **overrides)
+
+
+@pytest.mark.parametrize("mode", [MODE_SHADOW, MODE_ENFORCED])
+def test_two_location_pages_of_one_requisition_both_alert(
+    database, catalog, clock, mode
+) -> None:
+    first = _page_job(WORKDAY_SITE_URL.format("New-York-NY"), "New York, NY", id="page-a")
+    second = _page_job(WORKDAY_SITE_URL.format("Seattle-WA"), "Seattle, WA", id="page-b")
+
+    result = _location_run(database, catalog, clock, first, second, mode)
+
+    assert nonzero(result.notification_guard) == {
+        "existing_would_notify": 1,
+        "proposed_would_notify": 1,
+        "reject_location_conflict": 1,
+    }
+    assert len(item_rows(database)) == 2
+
+
+def test_the_same_page_under_a_new_watcher_id_is_still_suppressed(
+    database, catalog, clock
+) -> None:
+    page = WORKDAY_SITE_URL.format("New-York-NY")
+    first = _page_job(page, "New York, NY", id="page-a")
+    second = _page_job(page, "New York, NY; Austin, TX", id="page-b")
+
+    result = _location_run(database, catalog, clock, first, second, MODE_ENFORCED)
+
+    assert nonzero(result.notification_guard) == {
+        "existing_would_notify": 1,
+        "would_suppress": 1,
+        "suppressed": 1,
+        "evidence_requisition": 1,
+    }
+
+
+def test_a_requisition_number_reused_on_another_tenant_alerts(
+    database, catalog, clock
+) -> None:
+    other = WORKDAY_URL.format("R100001").replace("stripe.wd5", "other.wd5")
+    first = direct_job(1, requisition="R100001", id="tenant-a")
+    second = direct_job(1, requisition="R100001", url=other, id="tenant-b")
+
+    result = _location_run(database, catalog, clock, first, second, MODE_ENFORCED)
+
+    assert nonzero(result.notification_guard) == {
+        "existing_would_notify": 1,
+        "proposed_would_notify": 1,
+        "reject_scope_conflict": 1,
+    }
+
+
+def test_a_retitle_across_location_pages_is_a_conflict_not_a_retitle(
+    database, catalog, clock
+) -> None:
+    first = _page_job(
+        WORKDAY_SITE_URL.format("New-York-NY"), "New York, NY", id="page-a", description=TWIN_TEXT
+    )
+    second = _page_job(
+        WORKDAY_SITE_URL.format("Seattle-WA"),
+        "Seattle, WA",
+        id="page-b",
+        title="Platform Software Engineer Intern",
+        description=TWIN_TEXT,
+    )
+
+    result = _location_run(database, catalog, clock, first, second, MODE_ENFORCED)
+
+    assert nonzero(result.notification_guard) == {
+        "existing_would_notify": 1,
+        "proposed_would_notify": 1,
+        "reject_location_conflict": 1,
+    }
+
+
+def test_a_pending_prior_on_another_location_page_stays_unreported_as_deferred(
+    database, catalog, clock
+) -> None:
+    add_user(database, clock)
+    first = _page_job(WORKDAY_SITE_URL.format("New-York-NY"), "New York, NY", id="page-a")
+    second = _page_job(WORKDAY_SITE_URL.format("Seattle-WA"), "Seattle, WA", id="page-b")
+    run(database, catalog, clock, [first], "a", mode=MODE_ENFORCED)
+
+    result = run(database, catalog, clock, [second], "b", mode=MODE_ENFORCED)
+
+    # Not sent, so it could not withhold anything; and it is not even a repeat.
+    assert nonzero(result.notification_guard) == {
+        "existing_would_notify": 1,
+        "proposed_would_notify": 1,
+        "reject_location_conflict": 1,
+    }
+
+
+# --- tenant, location and page evidence --------------------------------------
+
+ACME_URL = "https://acme.wd5.myworkdayjobs.com/External/job/{}/Engineer_R123456"
+ACME_SEARCH = "https://careers.acme.example/search/software-engineering"
+
+
+def _acme(city_slug, location, url=None, **options):
+    return ev("R123456", url or ACME_URL.format(city_slug), location=location, **options)
+
+
+def test_a_custom_url_fragment_names_no_tenant() -> None:
+    # A URL whose hiring system is unknown has no tenant to conflict with.
+    workday = _acme("Miami-FL", "Miami, FL")
+    custom = _acme(None, "Miami, FL", url="https://careers.acme.example/board#job_id=R123456")
+    assert ng.compare_postings(workday, custom) == ("same", "requisition")
+    assert ng.compare_postings(custom, workday) == ("same", "requisition")
+
+
+def test_a_place_whose_name_contains_another_is_a_different_place() -> None:
+    # North Miami is not Miami; only the city must be the same place.
+    miami = _acme("Miami-FL", "Miami, FL")
+    north = _acme("North-Miami-FL", "North Miami, FL")
+    assert ng.compare_postings(miami, north) == ("location_conflict", None)
+    assert ng.compare_postings(north, miami) == ("location_conflict", None)
+    # The same city with a missing, equal or extended region is still the same place.
+    for same in ("Miami", "Miami, FL", "Miami, FL, United States", "Miami, USA"):
+        assert ng.compare_postings(miami, _acme("Miami-X", same)) == ("same", "requisition")
+    # Another region of a city of that name is another place.
+    assert ng.compare_postings(miami, _acme("Miami-OH", "Miami, OH")) == ("location_conflict", None)
+
+
+def test_a_country_name_with_and_in_it_is_not_a_list() -> None:
+    # "Trinidad and Tobago" is one country, not two entries.
+    spain = _acme("Port-of-Spain", "Port of Spain, Trinidad and Tobago")
+    fernando = _acme("San-Fernando", "San Fernando, Trinidad and Tobago")
+    assert ng.compare_postings(spain, fernando) == ("location_conflict", None)
+    assert ng.compare_postings(spain, _acme("Port-of-Spain-2", "Port of Spain, Trinidad and Tobago")) == (
+        "same",
+        "requisition",
+    )
+
+
+def test_a_prose_list_of_places_is_a_list_when_every_piece_reads_as_a_place() -> None:
+    listed = _acme("Austin-TX", "Austin, TX and Dallas, TX")
+    assert ng.compare_postings(listed, _acme("Dallas-TX", "Dallas, TX")) == ("same", "requisition")
+    assert ng.compare_postings(listed, _acme("Houston-TX", "Houston, TX")) == ("location_conflict", None)
+
+
+@pytest.mark.parametrize("text", ["Austin and Dallas, TX", "Austin or Dallas, TX"])
+def test_a_prose_list_that_does_not_read_as_places_is_no_evidence(text) -> None:
+    assert ng.compare_postings(_acme("Austin-TX", text), _acme("Houston-TX", "Houston, TX")) == (
+        "same",
+        "requisition",
+    )
+
+
+def test_workday_tenants_named_in_the_path_are_tenants() -> None:
+    # Myworkdaysite.com puts the tenant in the path, after /recruiting/.
+    site = "https://wd5.myworkdaysite.com/recruiting/{}/External/job/Miami-FL/Engineer_R123456"
+    acme = _acme("Miami-FL", "Miami, FL")
+    beta = _acme("Miami-FL", "Miami, FL", url=site.format("beta"))
+    assert ng.compare_postings(acme, beta) == ("scope_conflict", None)
+    assert ng.compare_postings(beta, acme) == ("scope_conflict", None)
+    same_tenant = _acme("Miami-FL", "Miami, FL", url=site.format("acme"))
+    assert ng.compare_postings(acme, same_tenant) == ("same", "requisition")
+    located = _acme("Miami-FL", "Miami, FL", url=site.format("beta").replace("/recruiting/", "/en-US/recruiting/"))
+    assert ng.compare_postings(acme, located) == ("scope_conflict", None)
+
+
+def test_a_search_url_that_looks_specific_is_not_one_page() -> None:
+    # The URL names no posting (the requisition is not in it).
+    miami = _acme(None, "Miami, FL", url=ACME_SEARCH)
+    boston = _acme(None, "Boston, MA", url=ACME_SEARCH)
+    assert ng.compare_postings(miami, boston) == ("location_conflict", None)
+
+
+def test_a_url_that_carries_the_requisition_is_one_page() -> None:
+    page = ACME_URL.format("Miami-FL")
+    assert ng.compare_postings(_acme(None, "Miami, FL", url=page), _acme(None, "Boston, MA", url=page)) == (
+        "same",
+        "requisition",
+    )
+
+
+def test_an_icims_posting_page_is_one_page() -> None:
+    # A recognised posting route is one posting even when the generic-URL
+    # rule does not treat its /job ending as specific.
+    url = "https://campus-americas.icims.com/jobs/26272/data-engineer/job"
+    miami = ev("26272", url, location="Miami, FL", namespace="icims")
+    boston = ev("26272", url, location="Boston, MA", namespace="icims")
+    assert ng.compare_postings(miami, boston) == ("same", "requisition")
+    derived = (
+        ev(None, url, location="Miami, FL", namespace=""),
+        ev(None, url, location="Boston, MA", namespace=""),
+    )
+    assert ng.compare_postings(*derived) == ("same", "derived_requisition")
+
+
+# --- distinct openings stay distinct, one posting stays one ------------------
+#
+# The first cases are equal requisition numbers on distinct openings, which the
+# guard must not withhold; the later ones are one posting the evidence does
+# support. No pair here is withheld that the earlier rule would have sent.
+
+SAME = ("same", "requisition")
+LOCATION = ("location_conflict", None)
+
+
+def _both_ways(first, second):
+    return ng.compare_postings(first, second), ng.compare_postings(second, first)
+
+
+def test_the_same_words_in_another_order_are_another_city() -> None:
+    # Lake Forest and Forest Lake are two Illinois places.
+    lake = _acme("Lake-Forest-IL", "Lake Forest, IL")
+    forest = _acme("Forest-Lake-IL", "Forest Lake, IL")
+    assert _both_ways(lake, forest) == (LOCATION, LOCATION)
+    assert _both_ways(lake, _acme("Lake-Forest", "Lake Forest, IL")) == (SAME, SAME)
+    assert _both_ways(lake, _acme("Lake-Forest", "Lake Forest")) == (SAME, SAME)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("Brighton and Hove, East Sussex", "Bristol, Bristol"),
+        ("Bristol, Bristol", "Brighton and Hove, East Sussex"),
+        ("Port of Spain, Trinidad and Tobago and San Fernando, Trinidad and Tobago", "Arima, Trinidad and Tobago"),
+        ("Basseterre, Saint Kitts and Nevis", "Charlestown, Saint Kitts and Nevis"),
+        ("Sarajevo, Bosnia and Herzegovina", "Mostar, Bosnia and Herzegovina"),
+        ("Glasgow, Dumfries and Galloway", "Dumfries, Dumfries and Galloway"),
+    ],
+)
+def test_a_place_name_with_and_in_it_is_one_place_not_an_unreadable_list(first, second) -> None:
+    # A conjunction inside a known place name must not erase the location.
+    assert _both_ways(_acme("A", first), _acme("B", second)) == (LOCATION, LOCATION)
+
+
+def test_a_list_of_places_with_and_in_a_country_name_still_lists_its_places() -> None:
+    listed = _acme(
+        "Spain",
+        "Port of Spain, Trinidad and Tobago and San Fernando, Trinidad and Tobago",
+    )
+    assert _both_ways(listed, _acme("S", "San Fernando, Trinidad and Tobago")) == (SAME, SAME)
+    assert _both_ways(listed, _acme("A", "Arima, Trinidad and Tobago")) == (LOCATION, LOCATION)
+    same = _acme("H", "Brighton and Hove, East Sussex")
+    assert _both_ways(same, _acme("H2", "Brighton and Hove, East Sussex")) == (SAME, SAME)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://careers.acme.example/search/R123456",
+        "https://careers.acme.example/jobs/search/R123456",
+        "https://careers.acme.example/search-results/R123456",
+        "https://careers.acme.example/en/job-search/R123456",
+    ],
+)
+def test_a_search_term_that_equals_the_requisition_is_not_a_posting_page(url) -> None:
+    # The search keyword happens to be the requisition number.
+    miami = _acme(None, "Miami, FL", url=url)
+    boston = _acme(None, "Boston, MA", url=url)
+    assert _both_ways(miami, boston) == (LOCATION, LOCATION)
+
+
+def test_a_posting_route_that_carries_the_requisition_is_still_one_page() -> None:
+    url = "https://careers.acme.example/openings/R123456"
+    assert _both_ways(_acme(None, "Miami, FL", url=url), _acme(None, "Boston, MA", url=url)) == (SAME, SAME)
+
+
+def test_a_greenhouse_page_named_by_gh_jid_is_one_page() -> None:
+    # The same embedded Greenhouse page carries the requisition as gh_jid.
+    url = "https://job-boards.greenhouse.io/acme?gh_jid=4012345006"
+    kwargs = {"namespace": "greenhouse"}
+    miami = ev("4012345006", url, location="Miami, FL", **kwargs)
+    boston = ev("4012345006", url, location="Boston, MA", **kwargs)
+    assert _both_ways(miami, boston) == (SAME, SAME)
+    custom = "https://careers.acme.example/jobs?gh_jid=4012345006"
+    assert _both_ways(
+        ev("4012345006", custom, location="Miami, FL", **kwargs),
+        ev("4012345006", custom, location="Boston, MA", **kwargs),
+    ) == (SAME, SAME)
+    # A gh_jid that is not the row's own requisition names another posting.
+    other = "https://careers.acme.example/jobs?gh_jid=999111"
+    assert _both_ways(
+        ev("4012345006", other, location="Miami, FL", **kwargs),
+        ev("4012345006", other, location="Boston, MA", **kwargs),
+    ) == (LOCATION, LOCATION)
+
+
+def test_an_icims_page_whose_id_looks_like_a_year_is_still_one_page() -> None:
+    # /jobs/2026/<slug>/job is a posting route whatever its number resembles.
+    url = "https://campus-americas.icims.com/jobs/2026/data-engineer/job"
+    miami = ev("2026", url, location="Miami, FL", namespace="icims")
+    boston = ev("2026", url, location="Boston, MA", namespace="icims")
+    assert _both_ways(miami, boston) == (SAME, SAME)
+    other = ev("2026", url.replace("/2026/", "/2027/"), location="Boston, MA", namespace="icims")
+    # Another ID on the portal is not this row's page, however it is read.
+    assert ng.compare_postings(miami, other).outcome != "same"
+
+
+def test_a_hosting_platform_names_no_tenant() -> None:
+    # A Greenhouse URL without a board (gh_jid only) is no tenant at all.
+    board = "https://job-boards.greenhouse.io/acme/jobs/4012345006"
+    hostless = "https://job-boards.greenhouse.io/?gh_jid=4012345006"
+    kwargs = {"namespace": "greenhouse", "location": "Miami, FL"}
+    first = ev("4012345006", board, **kwargs)
+    second = ev("4012345006", hostless, **kwargs)
+    assert _both_ways(first, second) == (SAME, SAME)
+    assert second.tenant == "" and first.tenant == "greenhouse|acme"
+    # Two boards that are named in their paths are still different tenants.
+    beta = ev("4012345006", board.replace("/acme/", "/beta/"), **kwargs)
+    assert _both_ways(first, beta) == (("scope_conflict", None),) * 2
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("New York, NY", "nyc, NY"),
+        ("nyc, NY", "Boston, MA"),
+        ("Miami, ---", "Boston, MA"),
+        ("Miami, FL", "Boston, ,"),
+        ("Toronto, Ontario, Canada", "Toronto, Ontario"),
+        ("Toronto, Ontario", "Toronto, Ontario, Canada"),
+    ],
+)
+def test_location_text_that_does_not_read_as_a_place_is_no_evidence(first, second) -> None:
+    # An odd abbreviation, a punctuation-only region or a trailing country
+    # is missing evidence, never a conflict.
+    assert _both_ways(_acme("A", first), _acme("B", second)) == (SAME, SAME)
+
+
+def test_a_short_capitalized_city_is_still_a_place() -> None:
+    rye = _acme("Rye-NY", "Rye, NY")
+    assert _both_ways(rye, _acme("Boston", "Boston, MA")) == (LOCATION, LOCATION)
+    assert _both_ways(rye, _acme("Rye", "Rye, NY, USA")) == (SAME, SAME)
+
+
+def test_the_corrected_regions_still_separate_distinct_places() -> None:
+    # The tolerance for a trailing country must not merge different regions.
+    toronto = _acme("T", "Toronto, Ontario, Canada")
+    assert _both_ways(toronto, _acme("Q", "Toronto, Quebec, Canada")) == (LOCATION, LOCATION)
+    cambridge = _acme("C", "Cambridge, Ontario, Canada")
+    other = _acme("P", "Cambridge, Prince Edward Island, Canada")
+    assert _both_ways(cambridge, other) == (LOCATION, LOCATION)
+    assert _both_ways(_acme("M", "Cambridge, MA"), _acme("U", "Cambridge, England, United Kingdom")) == (
+        LOCATION,
+        LOCATION,
+    )
+
+
+def test_the_confirmed_fidelity_case_is_still_a_location_conflict() -> None:
+    westlake = ev("2137341-1", WESTLAKE_PAGE, location="Westlake, TX")
+    covington = ev("2137341-1", COVINGTON_PAGE, location="Covington, KY")
+    assert _both_ways(westlake, covington) == (LOCATION, LOCATION)
+
+
+def test_a_region_that_contains_another_is_not_the_same_region() -> None:
+    # Richmond, Virginia is not Richmond, West Virginia: regions are equal or
+    # missing, never a subset.
+    virginia = _acme("V", "Richmond, Virginia")
+    west = _acme("W", "Richmond, West Virginia")
+    assert _both_ways(virginia, west) == (LOCATION, LOCATION)
+
+
+def test_an_icims_route_is_one_page_only_for_its_own_requisition() -> None:
+    # The route names ID 2026; a row whose requisition is something else does not
+    # make that route its own page.
+    url = "https://campus-americas.icims.com/jobs/2026/data-engineer/job"
+    miami = ev("9999", url, location="Miami, FL", namespace="icims")
+    boston = ev("9999", url, location="Boston, MA", namespace="icims")
+    assert _both_ways(miami, boston) == (LOCATION, LOCATION)
+
+
+# --- text normalization and comparison cost ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "space", [" ", " ", " ", "  ", "\t"], ids=["nbsp", "narrow", "thin", "double", "tab"]
+)
+def test_a_compound_place_name_is_read_through_any_spacing(space) -> None:
+    # The closed list was matched before Unicode normalization.
+    brighton = _acme("Brighton", f"Brighton{space}and Hove, East Sussex")
+    bristol = _acme("Bristol", "Bristol, Bristol")
+    assert _both_ways(brighton, bristol) == (LOCATION, LOCATION)
+
+
+@pytest.mark.parametrize(
+    "segment",
+    ["job_search", "jobs-search", "search_results", "search-jobs", "careers_search", "job-search-results"],
+)
+def test_search_routes_are_recognized_with_either_separator(segment) -> None:
+    # The search keyword happens to be the requisition number.
+    url = f"https://careers.acme.example/{segment}/R123456"
+    miami = _acme(None, "Miami, FL", url=url)
+    boston = _acme(None, "Boston, MA", url=url)
+    assert _both_ways(miami, boston) == (LOCATION, LOCATION)
+
+
+@pytest.mark.parametrize("region", ["WA or OR", "WA and OR", "OR or WA"])
+def test_a_conjunction_inside_a_region_is_unreadable(region) -> None:
+    # Unreadable text is no evidence of a conflict.
+    several = _acme("Seattle-A", f"Seattle, {region}")
+    one = _acme("Seattle-B", "Seattle, WA")
+    assert _both_ways(several, one) == (SAME, SAME)
+
+
+def test_oregon_and_listed_compound_regions_stay_readable() -> None:
+    oregon = _acme("Portland-OR", "Portland, OR")
+    assert _both_ways(oregon, _acme("Portland-ME", "Portland, ME")) == (LOCATION, LOCATION)
+    labrador = _acme("A", "St. John's, Newfoundland and Labrador")
+    antigua = _acme("B", "St. John's, Antigua and Barbuda")
+    assert _both_ways(labrador, antigua) == (LOCATION, LOCATION)
+
+
+def test_lists_match_on_any_shared_city_and_region() -> None:
+    texas = _acme("A", "Austin, TX; Dallas, TX")
+    assert _both_ways(texas, _acme("B", "Waco, TX; Dallas, TX")) == (SAME, SAME)
+    assert _both_ways(texas, _acme("C", "Waco, TX; Dallas, GA")) == (LOCATION, LOCATION)
+    assert _both_ways(texas, _acme("D", "Dallas, GA; Dallas, TX")) == (SAME, SAME)
+    # A country is no region: such an entry matches the city in any region.
+    assert _both_ways(texas, _acme("E", "Waco, TX; Dallas, USA")) == (SAME, SAME)
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["A" + " " * 40_000 + ", TX", "A" + "\n" * 40_000 + ", TX", "A" + " \n" * 20_000 + ", TX"],
+    ids=["spaces", "newlines", "mixed"],
+)
+def test_location_parsing_is_linear_in_whitespace(location) -> None:
+    # The separator patterns retried at every character of a run.
+    started = time.perf_counter()
+    ev("R123456", ACME_URL.format("A"), location=location)
+    assert time.perf_counter() - started < 2.0
+
+
+def test_comparing_long_place_lists_does_not_scan_every_pair() -> None:
+    # Each comparison was the product of the two list lengths.
+    def listing(prefix):
+        names = (f"{prefix}{a}{b}{c}, TX" for a in "abcdefghij" for b in "abcdefghij" for c in "abcdefghij")
+        return "; ".join(names)
+
+    first, second = _acme("A", listing("Aa")), _acme("B", listing("Bb"))
+    assert len(first.places) == len(second.places) == 1000
+    started = time.perf_counter()
+    for _ in range(50):
+        assert ng.compare_postings(first, second) == LOCATION
+    assert time.perf_counter() - started < 2.0
+
+
+def test_a_line_break_separates_places_however_it_is_spaced() -> None:
+    two = _acme("A", "Austin, TX  \r\n  Dallas, TX")
+    assert _both_ways(two, _acme("B", "Dallas, TX")) == (SAME, SAME)
+    assert _both_ways(two, _acme("C", "Waco, TX")) == (LOCATION, LOCATION)

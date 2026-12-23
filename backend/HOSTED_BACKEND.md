@@ -652,6 +652,53 @@ one native namespace. Identifiers in different namespaces are not compared, a
 row's own native and derived identifiers count as one requisition, and rows with
 no identifier do not count. Rule 1 (equal native keys) is unaffected.
 
+**Scope and location (conservative vetoes).** A requisition number is only
+meaningful inside its provider and tenant, and one posting page names one
+location, so equal numbers stop proving a pair, under either rule, when positive
+evidence conflicts. This only ever adds alerts; nothing it decides is a proof.
+
+- `reject_scope_conflict`: both rows' URLs name a hiring-system tenant, and not
+  the same one. The tenant is the provider's account or board in the URL; for
+  Workday it is the first label of a `myworkdayjobs.com` host or the path segment
+  after `/recruiting/` on `myworkdaysite.com` (so a different career site or
+  locale prefix of one tenant is not a conflict, and data-centre labels such as
+  `wd1` and `wd5` are not compared). Rule 1's equal native IDs are then the same
+  number in two ID spaces. A URL whose hiring system is not recognized (a custom
+  careers site, a fragment ID) names no tenant and cannot conflict, and neither
+  does an ID that only a query value supplies (`?gh_jid=`): the scope of such a
+  URL is its host, not a board.
+- `reject_location_conflict`: the two rows are not on one page, and every entry of
+  both location texts reads as `City, Region` and no place of one is a place of
+  the other. A place is its city (all its words, in their order) plus its
+  region; the same place has the same city and a region that is equal or missing
+  on either side (`Miami, FL`, `Miami` is unreadable, `Miami, USA` and
+  `Miami, FL, United States` match; `North Miami, FL`, `Miami, OH`,
+  `Forest Lake, IL` against `Lake Forest, IL` and `Richmond, Virginia` against
+  `Richmond, West Virginia` do not). A third part is usually a country, so
+  `Toronto, Ontario, Canada` is `Toronto, Ontario` but not `Toronto, Quebec`. One requisition posted for
+  Westlake, TX and Covington, KY is two postings. Entries are separated by `;`,
+  `•`, `|`, a line break, ` / ` or ` & `; ` and ` / ` or ` split an entry only
+  when each piece reads as a place on its own (`Austin, TX and Dallas, TX`), not
+  inside a place name that contains the word (a closed list: `Trinidad and
+  Tobago`, `Brighton and Hove`, `Saint Kitts and Nevis`, `Newfoundland and
+  Labrador` and similar; any other conjunction inside a location, such as the
+  region `WA or OR`, is unreadable). Spacing, including non-breaking spaces, is
+  normalized before any of this. A
+  location that is missing, a placeholder (`2 Locations`, `Remote, US`), carries
+  digits, starts with an abbreviation (`SF, NYC`, `nyc, NY`, `US, NC, Durham`),
+  has a region that is only punctuation (`Miami, ---`), or lists any entry that
+  does not read as a place is no evidence: it neither conflicts nor adds proof, and the
+  pair stays on its requisition proof. `Texas` and `TX` are not matched, so a
+  spelling difference alerts.
+- One page is one posting, whatever its location text says. A URL is one page
+  only when it names the posting itself: a recognized posting route (the table
+  above, including iCIMS), or a posting-specific URL that carries the row's own
+  requisition (in its path, or as its Greenhouse `gh_jid` parameter), and an iCIMS
+  route whose number is the row's own requisition even when it looks like a year.
+  A search or landing URL shared by two rows is not one page, and neither is a
+  route under a search path (`/search/<term>`) whose last segment merely equals
+  the requisition.
+
 Title, location and company never prove anything. A URL contradicted by the row's
 native ID is no evidence, a URL alone is no evidence (`reject_generic_url` counts a
 pair that shares one without rule 2 proof), and a job owning
@@ -775,7 +822,8 @@ deferred_pending=... deferred_same_run=...
 reject_requisition_conflict=... reject_derived_conflict=...
 reject_native_url_disagreement=... reject_generic_url=... reject_title_only=...
 reject_shared_url=... reject_ambiguous_requisition=... reject_requisition_reused=...
-reject_retitle_unconfirmed=... ignored_cancelled=... ignored_undeliverable=...
+reject_retitle_unconfirmed=... reject_scope_conflict=... reject_location_conflict=...
+ignored_cancelled=... ignored_undeliverable=...
 no_prior=... retitled=...
 ```
 
