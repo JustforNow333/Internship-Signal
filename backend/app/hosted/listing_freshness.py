@@ -8,11 +8,13 @@ A listing is called recent only on a dated collection of this posting:
 - an employer listing: ``HostedJob.last_direct_seen_at``, when the employer's
   own source last returned it. A job-list row never counts for it, even one
   that moved ``last_seen_at``: the two can share only the legacy ID.
-- a job-list listing: the collection time of the import that last saw it, read
-  from that run's source attempts, so a replayed snapshot keeps its own date.
+- a job-list listing: when the import that last saw it collected that list,
+  read from the list's own successful attempt in that run, so a replayed
+  snapshot keeps its own date.
 
 ``last_seen_at`` is when an import last saw the ID. It is an upper bound on any
-sighting, so it can show a listing is old, never that it is recent. The row's
+sighting, so it can show a listing is old, never that it is recent, and it is
+never given as the date the listing was seen. The row's
 ``updated_at`` is never used. The source evidence is recorded only while
 identity shadow runs; without it the answer is "unknown", not a guess.
 
@@ -26,9 +28,10 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import Session
 
+from watcher.health.models import SOURCE_KIND_GITHUB_FEED
 from watcher.health.state import direct_health_key
 
 from .models import HostedJob, HostedJobImportRun, HostedSourceObservation
@@ -67,8 +70,8 @@ def describe_listing(
 ) -> ListingFreshness | None:
     """Describe an open listing's evidence; ``None`` for a closed one.
 
-    ``collected_at`` is when the run that last saw a job-list listing was
-    collected. ``source_degraded`` is ``None`` when no recent attempt on the
+    ``collected_at`` is when the run that last saw a job-list listing collected
+    its list. ``source_degraded`` is ``None`` when no recent attempt on the
     listing's employer source is recorded.
     """
 
@@ -101,9 +104,10 @@ def describe_listing(
         if now - last_direct_seen_at <= RECENT_WINDOW or source_degraded is not None:
             return dated(last_direct_seen_at, "employer")
 
-    # Only the import's own time is left.
+    # Only the import's own time is left. It bounds the age, so it can show a
+    # listing is old; a replayed snapshot makes it later than any sighting.
     if now - last_seen_at > RECENT_WINDOW:
-        return described("stale", last_seen_at, "job_list" if source_type == _FEED else None)
+        return described("stale", None, "job_list" if source_type == _FEED else None)
     return described("unknown")
 
 
@@ -131,24 +135,20 @@ def describe_jobs(
     health = recent_source_health(
         db, [fact["source_key"] for fact in facts if fact["is_open"]], now=now
     )
-    collected = collection_times(
-        db,
-        [
-            fact["last_seen_at"]
-            for fact in facts
-            if fact["is_open"]
-            and fact["source_type"] == _FEED
-            and fact["last_seen_at"] is not None
-            and now - fact["last_seen_at"] <= RECENT_WINDOW
-        ],
-    )
+    lists = [
+        (job.last_seen_at, job.source_key)
+        if fact["is_open"] and fact["source_type"] == _FEED
+        else (None, None)
+        for job, fact in zip(jobs, facts)
+    ]
+    collected = collection_times(db, lists)
     described = []
-    for fact in facts:
+    for fact, listed in zip(facts, lists):
         source_key = fact.pop("source_key")
         described.append(
             describe_listing(
                 **fact,
-                collected_at=collected.get(fact["last_seen_at"]),
+                collected_at=collected.get(listed),
                 source_degraded=health.get(source_key),
                 now=now,
             )
@@ -202,22 +202,29 @@ def recent_source_health(
 
 
 def collection_times(
-    db: Session, import_times: Iterable[datetime | None]
-) -> dict[datetime, datetime]:
-    """When each import was collected, from its source attempts.
+    db: Session, listings: Iterable[tuple[datetime | None, str | None]]
+) -> dict[tuple[datetime, str], datetime]:
+    """When the import that last saw a listing collected the listing's job list.
 
-    ``last_seen_at`` is its import run's start time. A run that recorded no
-    attempt is absent.
+    Each listing is ``(last_seen_at, source_key)``; ``last_seen_at`` is its
+    import run's start time. A run reads several sources at different times, and
+    a replayed one may carry another source's fresher attempt, so only the
+    listing's own list counts. Without a successful attempt of that list in the
+    run, the listing is absent. One query, whatever the listing count.
     """
 
-    times = sorted({value for value in import_times if value is not None})
-    if not times:
+    wanted = sorted({(when, key) for when, key in listings if when is not None and key})
+    if not wanted:
         return {}
     run, observation = HostedJobImportRun, HostedSourceObservation
     rows = db.execute(
-        select(run.started_at, func.max(observation.observed_at))
+        select(run.started_at, observation.source_key, func.max(observation.observed_at))
         .join(observation, observation.import_run_id == run.id)
-        .where(run.started_at.in_(times))
-        .group_by(run.started_at)
+        .where(
+            tuple_(run.started_at, observation.source_key).in_(wanted),
+            observation.source_kind == SOURCE_KIND_GITHUB_FEED,
+            observation.succeeded.is_(True),
+        )
+        .group_by(run.started_at, observation.source_key)
     ).all()
-    return {started: collected for started, collected in rows}
+    return {(started, key): collected for started, key, collected in rows}

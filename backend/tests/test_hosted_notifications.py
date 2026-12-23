@@ -1537,7 +1537,7 @@ def test_backstop_runs_over_a_direct_job_keep_its_match_and_never_renotify(
     # Direct source outage: only the backstop representation arrives.
     for marker in "bc":
         clock.advance(hours=1)
-        outage = import_jobs(database, catalog, clock, [_backstop()], marker)
+        outage = import_jobs(database, catalog, clock, [_backstop(source_url=final_job()["source_url"])], marker)
         assert outage.counters.matches_created == 0
         assert not outage.new_opening_match_ids
     # The direct source recovers with the original data.
@@ -1558,7 +1558,7 @@ def test_direct_upgrade_of_a_backstop_job_keeps_one_match_and_one_alert(
     with database.session_factory.begin() as db:
         create_user(db, clock(), "upgrade@example.com")
     clock.advance(hours=1)
-    first = import_jobs(database, catalog, clock, [_backstop()], "a")
+    first = import_jobs(database, catalog, clock, [_backstop(source_url=final_job()["source_url"])], "a")
     assert first.counters.matches_created == 1
     transport = RecordingTransport()
     assert worker(database, clock, transport).run().sent == 1
@@ -1617,7 +1617,9 @@ def test_an_unverified_closed_listing_keeps_the_pending_alert(
         "b",
     )
 
-    assert stale.counters.jobs_unchanged == 1
+    # It is another posting, so it is stored beside the job, closed.
+    assert stale.counters.jobs_inserted == 1
+    assert stale.counters.jobs_updated == 0
     assert _match_states(database) == matches
     assert _sole_item_state(database) == ("pending", None)
     clock.advance(days=1)

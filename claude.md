@@ -31,6 +31,13 @@
   final watcher IDs structural failures.
 - Preserve unaffected classifications and IDs, keep replay offline and
   watcher-state safe.
+- `watcher_job_id` is not an opening's identity: hosted import writes a row only
+  on positive proof (`hosted/row_ownership.py`), under the import lock, and a
+  sighting never erases identity evidence it omits.
+- iCIMS postings compare by portal posting number, not URL.
+- Storing an adapter name grants no suppression authority (`PROOF_ADAPTERS`), and
+  a source key (company and adapter) never proves a number's scope;
+  freshness never presents an import time as a sighting date.
 - Import enqueueing shares the job/match transaction and accepts only genuinely
   new openings for active, verified, unpaused users; reconciliation,
   reactivation, and `already_imported` never create import backlog. Newly

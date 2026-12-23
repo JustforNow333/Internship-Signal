@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, timedelta
 from urllib.parse import urlencode
@@ -1326,16 +1326,21 @@ _FRESHNESS_COLUMNS = (
 def _match_responses(db: Session, rows, now) -> list[MatchResponse]:
     """Build responses; listing freshness costs at most two queries a page.
 
-    It is an extra: if reading it fails, the matches and any change already
-    saved are still returned, without it.
+    It is an extra: if reading it fails, for any reason, the matches and any
+    change already saved are still returned, without it.
     """
 
     responses = [_match_response(match, job) for match, job in rows]
     try:
         described = describe_jobs(db, [job for _match, job in rows], now=now)
-    except SQLAlchemyError:
-        db.rollback()
-        logger.warning("Listing freshness is unavailable for this response.")
+    except Exception as exc:
+        # The rollback can fail too, on the connection that failed the read.
+        with suppress(Exception):
+            db.rollback()
+        logger.warning(
+            "Listing freshness is unavailable for this response (%s).",
+            type(exc).__name__,
+        )
         return responses
     for response, freshness in zip(responses, described):
         if freshness is not None:

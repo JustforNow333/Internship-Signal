@@ -18,6 +18,7 @@ from internship_signal.domain.eligibility import (
 )
 from internship_signal.domain.jobs import CANONICAL_COLUMNS
 from watcher.filters import is_open
+from watcher.sources.registry import DIRECT_ATS
 
 from .career_level import (
     INTERNSHIP,
@@ -43,16 +44,9 @@ _TECHNOLOGY_MS_RE = re.compile(
 )
 _ELIGIBILITY_INPUT_FIELDS = ("title", "requirements", "description")
 
-_DIRECT_ADAPTERS = frozenset(
-    {
-        "ashby",
-        "greenhouse",
-        "lever",
-        "smartrecruiters",
-        "workable",
-        "workday",
-    }
-)
+# Provenance only: every registered direct adapter is named. Which of them may
+# prove that two listings are one is the notification guard's own list.
+_DIRECT_ADAPTERS = DIRECT_ATS
 _BACKSTOP_ADAPTERS = frozenset(
     {"github_listings", "github_markdown_table"}
 )
@@ -514,15 +508,45 @@ def safe_source_metadata(value: object) -> dict[str, object]:
     if len(adapters) > 1:
         result["merged_adapters"] = sorted(adapters)[:8]
 
-    encoded = json.dumps(
-        result,
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    if len(encoded) > MAX_SOURCE_METADATA_BYTES:
+    # The tenant or site the source says its posting numbers belong to.
+    scope = value.get("source_scope")
+    if source == "direct" and isinstance(scope, str):
+        scope = scope.strip()
+        if scope and len(scope) <= 200 and not _CONTROL_RE.search(scope):
+            result["source_scope"] = scope
+
+    if _encoded_size(result) > MAX_SOURCE_METADATA_BYTES:
         raise _SkipJob("invalid_provenance")
+    # Other places and application pages of this opening, as many as fit.
+    alternates: list[dict[str, str]] = []
+    for item in value.get("alternate_postings") or ():
+        if not isinstance(item, Mapping):
+            continue
+        entry = {
+            key: str(item.get(key) or "")[:limit]
+            for key, limit in (("location", 200), ("url", 500))
+        }
+        candidate = {**result, "alternate_postings": [*alternates, entry]}
+        if _encoded_size(candidate) > MAX_SOURCE_METADATA_BYTES:
+            break
+        alternates.append(entry)
+    if alternates:
+        result["alternate_postings"] = alternates
     return result
+
+
+def fits_source_metadata(value: Mapping[str, object]) -> bool:
+    """Whether provenance is within the size a stored row may carry."""
+
+    return _encoded_size(value) <= MAX_SOURCE_METADATA_BYTES
+
+
+def _encoded_size(metadata: Mapping[str, object]) -> int:
+    return len(
+        json.dumps(
+            metadata, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+    )
 
 
 def _public_adapter(value: object) -> str | None:

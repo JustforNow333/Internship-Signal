@@ -14,6 +14,8 @@ import pytest
 from sqlalchemy import event, select
 from sqlalchemy.exc import OperationalError
 
+from watcher.health.state import direct_health_key
+
 from app.hosted import router
 from app.hosted.listing_freshness import collection_times, recent_source_health
 from app.hosted.models import (
@@ -81,6 +83,7 @@ def _observe(
 
 
 FAILED = {"succeeded": False, "complete": False, "incomplete": True}
+FAILED_FEED = {"succeeded": False, "complete": False}
 HELD = {"attempted": False, "succeeded": None, "complete": None}
 
 
@@ -143,15 +146,31 @@ def test_attempts_dated_in_the_future_are_ignored(hosted, past, future, degraded
     assert got == {DIRECT_KEY: degraded}
 
 
-def test_the_collection_time_of_an_import_is_read_from_its_attempts(hosted) -> None:
+@pytest.mark.parametrize(
+    ("kind", "flags", "dated"),
+    [("github_feed", {}, True), ("github_feed", FAILED_FEED, False), ("direct", {}, False)],
+    ids=["the-list", "a-failed-read", "another-kind-of-source"],
+)
+def test_the_collection_time_of_a_listing_comes_from_its_own_list(
+    hosted, kind, flags, dated
+) -> None:
     services, _mailer, clock = hosted
     imported, collected = clock(), clock() - timedelta(days=7)
     with services.database.session_factory.begin() as db:
-        _observe(db, DIRECT_KEY, collected, imported_at=imported)
+        _observe(db, FEED_KEY, collected, kind=kind, imported_at=imported, **flags)
     with services.database.session_factory() as db:
-        got = collection_times(db, [imported, imported - timedelta(hours=1), None])
+        got = collection_times(
+            db,
+            [
+                (imported, FEED_KEY),
+                (imported, "github_feed:other"),
+                (imported - timedelta(hours=1), FEED_KEY),
+                (None, FEED_KEY),
+                (imported, None),
+            ],
+        )
 
-    assert got == {imported: collected}
+    assert got == ({(imported, FEED_KEY): collected} if dated else {})
 
 
 def test_one_sources_failures_and_feed_observations_do_not_leak(hosted) -> None:
@@ -448,3 +467,132 @@ def test_freshness_adds_no_per_job_queries_and_writes_nothing(
     ]
     assert writes == []
     assert (match_rows(), job_rows()) == before
+
+
+# --- replayed snapshots and postings that replace one another -----------------
+
+
+def _feed_attempt(observed_at):
+    return attempt(
+        FEED_KEY, observed_at=observed_at, source_kind="github_feed",
+        adapter="github_listings", company=None,
+    )
+
+
+def test_a_replayed_feed_listing_ignores_other_sources_attempts(
+    hosted, make_client, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    client = _watching_client(services, clock, make_client)
+    collected = clock() - timedelta(days=7)
+    run_import(
+        services.database, catalog, clock,
+        [backstop_row(1, url=WORKDAY_URL.format("R1"))], "a",
+        source_evidence=evidence(
+            _feed_attempt(collected),
+            # An employer source that failed an hour ago says nothing about the list.
+            attempt(observed_at=clock() - timedelta(hours=1), succeeded=False,
+                    rows_returned=None, incomplete=True, complete=False),
+        ),
+    )
+
+    freshness = _first(client)["listing_freshness"]
+
+    assert (freshness["state"], freshness["seen_via"]) == ("stale", "job_list")
+    assert datetime.fromisoformat(freshness["seen_at"]) == collected
+
+
+@pytest.mark.parametrize("later", [timedelta(), timedelta(days=3)], ids=["now", "3d"])
+def test_a_replayed_listing_is_never_dated_by_its_import(
+    hosted, make_client, catalog, later
+) -> None:
+    services, _mailer, clock = hosted
+    client = _watching_client(services, clock, make_client)
+    collected = clock() - timedelta(days=7)
+    run_import(
+        services.database, catalog, clock,
+        [backstop_row(1, url=WORKDAY_URL.format("R1"))], "a",
+        source_evidence=evidence(_feed_attempt(collected)),
+    )
+    clock.advance(seconds=int(later.total_seconds()))
+
+    freshness = _first(client)["listing_freshness"]
+
+    assert (freshness["state"], freshness["seen_via"]) == ("stale", "job_list")
+    assert datetime.fromisoformat(freshness["seen_at"]) == collected
+
+
+def test_another_requisition_never_inherits_an_employer_sighting(
+    hosted, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    first_seen = clock()
+    _direct_import(services, catalog, clock, "a")
+    clock.advance(hours=1)
+    replayed = clock() - timedelta(days=7)
+    run_import(
+        services.database, catalog, clock, [direct_job(1, requisition="R2")], "b",
+        source_evidence=evidence(attempt(observed_at=replayed, complete=True, incomplete=False)),
+    )
+
+    with services.database.session_factory() as db:
+        seen = {
+            job.application_url.rsplit("_", 1)[-1]: job.last_direct_seen_at
+            for job in db.scalars(select(HostedJob))
+        }
+
+    assert seen == {"R1": first_seen, "R2": replayed}
+
+
+@pytest.mark.parametrize("adapter", ["icims", "talentbrew"])
+def test_every_direct_adapters_listing_reports_its_degraded_source(
+    hosted, make_client, catalog, adapter
+) -> None:
+    services, _mailer, clock = hosted
+    client = _watching_client(services, clock, make_client)
+    key = direct_health_key("Stripe", adapter)
+    job = direct_job(1, requisition="R1")
+    job["extra"] = {**job["extra"], "source_adapter": adapter}
+    run_import(
+        services.database, catalog, clock, [job], "a",
+        source_evidence=evidence(
+            attempt(key, adapter=adapter, observed_at=clock(), complete=True, incomplete=False)
+        ),
+    )
+    clock.advance(days=3)
+    run_import(
+        services.database, catalog, clock, [], "b",
+        source_evidence=evidence(
+            attempt(key, adapter=adapter, observed_at=clock(), succeeded=False,
+                    rows_returned=None, incomplete=True, complete=False)
+        ),
+    )
+
+    freshness = _first(client)["listing_freshness"]
+
+    assert (freshness["state"], freshness["seen_via"]) == ("stale", "employer")
+    assert freshness["employer_check_degraded"] is True
+
+
+def test_a_failed_rollback_never_fails_a_saved_change(
+    hosted, make_client, monkeypatch
+) -> None:
+    services, _mailer, clock = hosted
+    client = make_client()
+    _signed_in(services, clock, client)
+    match_id = _first(client)["id"]
+
+    def lost(db, *_args, **_kwargs):
+        def rollback():
+            raise OperationalError("ROLLBACK", {}, Exception("connection lost"))
+
+        db.rollback = rollback
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(router, "describe_jobs", lost)
+
+    patched = client.patch(f"/api/matches/{match_id}", json={"applied": True})
+
+    assert patched.status_code == 200, patched.text
+    assert datetime.fromisoformat(patched.json()["applied_at"]) == clock()
+    assert patched.json()["listing_freshness"] is None

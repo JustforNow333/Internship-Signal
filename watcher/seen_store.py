@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable, Mapping
 
 from backend.app.dedupe import (
+    is_truncated_requisition,
     non_specific_posting_urls,
     posting_identity_key,
     postings_match,
@@ -338,6 +339,22 @@ class SeenStore:
             job,
             non_specific_urls=non_specific_urls,
         )
+        holder = self._conn.execute(
+            """
+            select identity_key, requisition_key, company, title, location,
+                   url, first_source
+            from seen where job_id = ?
+            """,
+            (metadata["storage_id"],),
+        ).fetchone()
+        if holder is not None and not self._row_matches_job(
+            holder, job, non_specific_urls=non_specific_urls
+        ):
+            # Another opening of the same requisition holds this key.
+            seed = f"{metadata['identity_key']}|page|{metadata['url']}"
+            metadata["storage_id"] = "posting:" + hashlib.sha1(
+                seed.encode("utf-8")
+            ).hexdigest()[:20]
         self._conn.execute(
             """
             insert into seen(
@@ -434,12 +451,13 @@ class SeenStore:
             job,
             non_specific_urls=non_specific_urls,
         )
-        if row["identity_key"] and current_identity == row["identity_key"]:
-            return True
-
         stored_extra = {"source": row["first_source"] or ""}
         if row["requisition_key"]:
-            stored_extra["posting_requisition_key"] = row["requisition_key"]
+            requisition_key = row["requisition_key"]
+            from_url = stable_requisition_key({"source_url": row["url"] or ""})
+            if is_truncated_requisition(requisition_key, from_url):
+                requisition_key = from_url
+            stored_extra["posting_requisition_key"] = requisition_key
         stored = {
             "company": row["company"] or "",
             "title": row["title"] or "",
@@ -447,6 +465,11 @@ class SeenStore:
             "source_url": row["url"] or "",
             "extra": stored_extra,
         }
+        # Equal requisition and title keys can still be two openings (two places,
+        # or two pages the key does not carry), so only a URL key decides alone.
+        if current_identity.startswith("url|") and current_identity == row["identity_key"]:
+            return True
+
         return postings_match(
             stored,
             job,

@@ -226,6 +226,12 @@ def backstop_job(**overrides) -> dict:
     return final_job(**values)
 
 
+def linking_backstop(**overrides) -> dict:
+    """``backstop_job`` linking the employer's page: proof it is that posting."""
+
+    return backstop_job(source_url=final_job()["source_url"], **overrides)
+
+
 def closed_listing(**overrides) -> dict:
     """A GitHub markdown row explicitly marked closed (the lock emoji)."""
 
@@ -427,6 +433,7 @@ def test_out_of_order_observation_is_rejected_without_rewinding_last_seen(
 
 def test_existing_job_updates_every_mutable_business_field(import_service) -> None:
     service, database, clock = import_service
+    service.identity_shadow = True  # records the feed's listing ID, as production does
     import_jobs(service, [backstop_job()], "a")
     clock.advance(days=1)
     changed = final_job(
@@ -444,6 +451,7 @@ def test_existing_job_updates_every_mutable_business_field(import_service) -> No
         extra={
             "source": "github",
             "source_adapter": "github_listings",
+            "source_id": "listing-9",
             "active": True,
         },
     )
@@ -825,17 +833,9 @@ def test_concurrent_distinct_sources_insert_one_watcher_job(import_service) -> N
     barrier = threading.Barrier(2)
     outcomes: list[object] = []
 
-    for item in (first, second):
-        original = item._upsert_job
-
-        def synchronized_upsert(db, mapped, observed_at, *, delegate=original, **kwargs):
-            barrier.wait(timeout=10)
-            return delegate(db, mapped, observed_at, **kwargs)
-
-        item._upsert_job = synchronized_upsert
-
     def run_import(service_to_use, fingerprint_character: str) -> None:
         try:
+            barrier.wait(timeout=10)
             outcomes.append(
                 import_jobs(
                     service_to_use,
@@ -1323,6 +1323,27 @@ _PROTECTED_JOB_FIELDS = (
 )
 
 
+def test_a_changed_listing_page_without_a_recorded_listing_is_another_posting(
+    import_service,
+) -> None:
+    service, database, clock = import_service
+    import_jobs(service, [backstop_job()], "a")
+    before = _protected_values(_stored_job(database))
+
+    clock.advance(hours=1)
+    result = import_jobs(
+        service,
+        [backstop_job(source_url="https://simplify.example/listing/456")],
+        "b",
+    )
+
+    assert result.counters.jobs_inserted == 1
+    with database.session_factory() as db:
+        jobs = {job.watcher_job_id: job for job in db.scalars(select(HostedJob))}
+    assert len(jobs) == 2
+    assert _protected_values(jobs["watcher-job-1"]) == before
+
+
 def _stored_job(database: HostedDatabase) -> HostedJob:
     with database.session_factory() as db:
         jobs = db.scalars(select(HostedJob)).all()
@@ -1343,7 +1364,7 @@ def test_backstop_observation_never_overwrites_a_direct_job(import_service) -> N
     before = _protected_values(direct)
 
     clock.advance(hours=1)
-    result = import_jobs(service, [backstop_job()], "b")
+    result = import_jobs(service, [linking_backstop()], "b")
 
     assert result.counters.jobs_unchanged == 1
     assert result.counters.jobs_updated == result.counters.jobs_inserted == 0
@@ -1371,7 +1392,7 @@ def test_direct_source_outage_keeps_direct_data_until_the_direct_source_returns(
 
     for marker in "bcd":
         clock.advance(hours=1)
-        outage = import_jobs(service, [backstop_job()], marker)
+        outage = import_jobs(service, [linking_backstop()], marker)
         assert outage.counters.jobs_unchanged == 1
         stored = _stored_job(database)
         assert _protected_values(stored) == before
@@ -1379,20 +1400,44 @@ def test_direct_source_outage_keeps_direct_data_until_the_direct_source_returns(
 
     clock.advance(hours=1)
     recovered = final_job(
-        description="Updated responsibilities from the direct source.",
-        extra={**final_job()["extra"], "source_requisition_id": "R-123-B"},
+        description="Updated responsibilities from the direct source."
     )
     result = import_jobs(service, [recovered], "e")
     assert result.counters.jobs_updated == 1
     stored = _stored_job(database)
     assert stored.description == "Updated responsibilities from the direct source."
-    assert stored.source_metadata["requisition_id"] == "R-123-B"
+    assert stored.source_metadata["requisition_id"] == "R-123"
     assert stored.source_metadata["source_type"] == "direct"
+
+
+def test_another_requisition_at_the_same_address_gets_its_own_row(
+    import_service,
+) -> None:
+    service, database, clock = import_service
+    import_jobs(service, [final_job()], "a")
+    before = _protected_values(_stored_job(database))
+
+    clock.advance(hours=1)
+    other = final_job(
+        extra={**final_job()["extra"], "source_requisition_id": "R-123-B"}
+    )
+    result = import_jobs(service, [other], "b")
+
+    assert (result.counters.jobs_inserted, result.counters.jobs_updated) == (1, 0)
+    assert result.ownership.separated == 1
+    with database.session_factory() as db:
+        jobs = {
+            job.source_metadata["requisition_id"]: job
+            for job in db.scalars(select(HostedJob))
+        }
+    assert _protected_values(jobs["R-123"]) == before
+    assert jobs["R-123"].watcher_job_id == "watcher-job-1"
+    assert jobs["R-123-B"].watcher_job_id != "watcher-job-1"
 
 
 def test_backstop_job_is_upgraded_by_direct_source_data(import_service) -> None:
     service, database, clock = import_service
-    import_jobs(service, [backstop_job()], "a")
+    import_jobs(service, [linking_backstop()], "a")
     backstop = _stored_job(database)
     assert backstop.source_metadata == {
         "adapter": "github_listings",
@@ -1417,6 +1462,7 @@ def test_backstop_job_is_upgraded_by_direct_source_data(import_service) -> None:
 
 def test_backstop_only_job_keeps_updating_from_the_backstop(import_service) -> None:
     service, database, clock = import_service
+    service.identity_shadow = True  # records the feed's listing ID, as production does
     import_jobs(service, [backstop_job()], "a")
 
     clock.advance(hours=1)
@@ -1448,7 +1494,7 @@ def test_direct_source_changes_to_a_direct_job_still_apply(import_service) -> No
     changed = final_job(
         location="Remote",
         description="",
-        source_url="https://example.com/jobs/123?v=2",
+        source_url="https://example.com/jobs/123?utm_source=v2",
         deadline="2026-09-15",
         extra={"source": "direct", "source_adapter": "greenhouse"},
     )
@@ -1458,7 +1504,7 @@ def test_direct_source_changes_to_a_direct_job_still_apply(import_service) -> No
     stored = _stored_job(database)
     assert stored.location == "Remote"
     assert stored.description == ""
-    assert stored.application_url == "https://example.com/jobs/123?v=2"
+    assert stored.application_url == "https://example.com/jobs/123?utm_source=v2"
     assert stored.deadline == date(2026, 9, 15)
     assert stored.source_metadata == {"adapter": "greenhouse", "source_type": "direct"}
 
@@ -1504,7 +1550,7 @@ def test_job_without_stored_direct_provenance_is_updated_normally(
     assert _stored_job(database).source_metadata == {"requisition_id": "R-123"}
 
     clock.advance(hours=1)
-    result = import_jobs(service, [backstop_job()], "b")
+    result = import_jobs(service, [linking_backstop()], "b")
 
     assert result.counters.jobs_updated == 1
     stored = _stored_job(database)
@@ -1518,12 +1564,12 @@ def test_repeated_backstop_imports_over_a_direct_job_are_idempotent(
     service, database, clock = import_service
     import_jobs(service, [final_job()], "a")
     clock.advance(hours=1)
-    first = import_jobs(service, [backstop_job()], "b")
+    first = import_jobs(service, [linking_backstop()], "b")
     seen_at = clock()
     before = _protected_values(_stored_job(database))
 
     clock.advance(hours=1)
-    repeated = import_jobs(service, [backstop_job()], "b")
+    repeated = import_jobs(service, [linking_backstop()], "b")
 
     assert repeated.already_imported
     assert repeated.run_id == first.run_id
@@ -1578,6 +1624,27 @@ def _direct_at(url: str | None, **overrides) -> dict:
     return final_job(source_url=url, **overrides)
 
 
+def _assert_direct_row_untouched(database, before, last_seen) -> None:
+    """Another posting's closed listing is stored beside it, closed."""
+
+    with database.session_factory() as db:
+        jobs = {job.watcher_job_id: job for job in db.scalars(select(HostedJob))}
+    stored = jobs.pop("watcher-job-1")
+    assert _protected_values(stored) == before
+    assert stored.is_open is True
+    assert stored.closed_at is None
+    assert stored.last_seen_at == last_seen
+    assert [job.is_open for job in jobs.values()] == [False]
+
+
+def _assert_still_open_and_protected(database, before, observed_at) -> None:
+    stored = _stored_job(database)
+    assert _protected_values(stored) == before
+    assert stored.is_open is True
+    assert stored.closed_at is None
+    assert stored.last_seen_at == observed_at
+
+
 def _assert_still_open_and_protected(database, before, observed_at) -> None:
     stored = _stored_job(database)
     assert _protected_values(stored) == before
@@ -1592,6 +1659,7 @@ def test_old_closed_listing_with_same_title_and_city_cannot_close_a_live_requisi
     service, database, clock = import_service
     import_jobs(service, [_direct_at(_GREENHOUSE_DIRECT_URL)], "a")
     before = _protected_values(_stored_job(database))
+    last_seen = clock()
 
     clock.advance(hours=1)
     # Last season's posting: same company, title, and city, so the same legacy
@@ -1602,9 +1670,9 @@ def test_old_closed_listing_with_same_title_and_city_cannot_close_a_live_requisi
         "b",
     )
 
-    assert result.counters.jobs_unchanged == 1
+    assert result.counters.jobs_inserted == 1
     assert result.counters.jobs_updated == 0
-    _assert_still_open_and_protected(database, before, clock())
+    _assert_direct_row_untouched(database, before, last_seen)
 
 
 @pytest.mark.parametrize(
@@ -1676,6 +1744,31 @@ def test_explicit_closure_with_the_same_posting_url_closes_the_direct_job(
             "https://egug.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/"
             "CX_1/requisitions/preview/25099999",
         ),
+        # Different posting-specific URLs without requisitions.
+        (
+            "https://careers.example.com/jobs/backend-intern-123",
+            "https://careers.example.com/jobs/backend-intern-456",
+        ),
+    ],
+)
+def test_explicit_closure_of_another_posting_never_touches_the_job(
+    import_service, direct_url, listing_url
+) -> None:
+    service, database, clock = import_service
+    import_jobs(service, [_direct_at(direct_url)], "a")
+    before = _protected_values(_stored_job(database))
+    last_seen = clock()
+
+    clock.advance(hours=1)
+    result = import_jobs(service, [closed_listing(source_url=listing_url)], "b")
+
+    assert result.counters.jobs_inserted == 1
+    _assert_direct_row_untouched(database, before, last_seen)
+
+
+@pytest.mark.parametrize(
+    ("direct_url", "listing_url"),
+    [
         # Same requisition number, different Oracle site or Greenhouse board.
         (
             _ORACLE_AMEX_DIRECT_URL,
@@ -1686,11 +1779,6 @@ def test_explicit_closure_with_the_same_posting_url_closes_the_direct_job(
         # Requisition on one side only: the URLs differ, so nothing is verified.
         (_GREENHOUSE_DIRECT_URL, "https://careers.example.com/jobs/backend-intern-4455"),
         ("https://careers.example.com/jobs/backend-intern-123", _GREENHOUSE_DIRECT_URL),
-        # Different posting-specific URLs without requisitions.
-        (
-            "https://careers.example.com/jobs/backend-intern-123",
-            "https://careers.example.com/jobs/backend-intern-456",
-        ),
         # Generic or search URLs are never posting identity.
         ("https://careers.example.com/careers", "https://careers.example.com/careers"),
         (
@@ -1711,11 +1799,21 @@ def test_explicit_closure_without_verified_shared_identity_keeps_the_job_open(
     import_jobs(service, [_direct_at(direct_url)], "a")
     before = _protected_values(_stored_job(database))
 
+    last_seen = clock()
+
     clock.advance(hours=1)
     result = import_jobs(service, [closed_listing(source_url=listing_url)], "b")
 
-    assert result.counters.jobs_unchanged == 1
-    _assert_still_open_and_protected(database, before, clock())
+    assert result.counters.jobs_updated == 0
+    if result.counters.jobs_unchanged:
+        # The same Oracle requisition on another career site, or Greenhouse's
+        # own job ID on another board: seen on the job, which stays open.
+        assert listing_url.rsplit("/", 1)[-1] == direct_url.rsplit("/", 1)[-1]
+        _assert_still_open_and_protected(database, before, clock())
+    else:
+        # Unproven is not the same posting: the listing is stored beside the job.
+        assert result.counters.jobs_inserted == 1
+        _assert_direct_row_untouched(database, before, last_seen)
 
 
 def test_malformed_closed_listing_url_is_skipped_and_cannot_close(import_service) -> None:
@@ -1808,8 +1906,9 @@ def test_direct_source_closures_still_apply_explicitly_and_by_deadline(
 @pytest.mark.parametrize(
     "closing_row",
     [
-        # Explicit closure under a different URL.
-        lambda: closed_listing(source_url="https://simplify.example/listing/other"),
+        # A closed row still linking its posting (a row without a link is
+        # never collected).
+        lambda: closed_listing(source_url=backstop_job()["source_url"]),
         # Deadline-inferred closure.
         lambda: backstop_job(deadline="2026-07-01", deadline_days_left=-32),
     ],
@@ -1834,19 +1933,20 @@ def test_repeated_unverified_closed_listings_stay_idempotent(import_service) -> 
     service, database, clock = import_service
     import_jobs(service, [_direct_at(_GREENHOUSE_DIRECT_URL)], "a")
     before = _protected_values(_stored_job(database))
+    last_seen = clock()
     stale = closed_listing(source_url="https://job-boards.greenhouse.io/acme/jobs/1111")
 
-    for marker in "bcd":
+    for marker, expected in (("b", (1, 0)), ("c", (0, 1)), ("d", (0, 1))):
         clock.advance(hours=1)
         result = import_jobs(service, [stale], marker)
-        assert result.counters.jobs_unchanged == 1
-        _assert_still_open_and_protected(database, before, clock())
-    last_seen = clock()
+        counters = result.counters
+        assert (counters.jobs_inserted, counters.jobs_unchanged) == expected
+        _assert_direct_row_untouched(database, before, last_seen)
 
     clock.advance(hours=1)
     repeated = import_jobs(service, [stale], "d")
     assert repeated.already_imported
-    _assert_still_open_and_protected(database, before, last_seen)
+    _assert_direct_row_untouched(database, before, last_seen)
 
 
 def test_failed_import_rolls_back_a_verified_backstop_closure(import_service) -> None:

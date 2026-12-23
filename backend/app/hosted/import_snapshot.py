@@ -136,6 +136,11 @@ def import_summary_lines(
             for reason, count in sorted(result.skipped_reasons.items())
         )
         lines.append(f"HOSTED-JOB-IMPORT-SKIPS {reasons}")
+    ownership = result.ownership
+    if ownership is not None and (
+        ownership.separated or ownership.rehomed or ownership.unproven
+    ):
+        lines.append(ownership.summary_line())
     if result.identity_shadow is not None:
         lines.extend(result.identity_shadow.lines())
     if result.identity_resolution is not None:

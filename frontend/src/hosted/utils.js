@@ -168,10 +168,12 @@ export function listingFreshnessInfo(value, { now = Date.now() } = {}) {
     note,
   };
   const seen = Date.parse(value.seen_at);
-  if (!["recent", "stale"].includes(value.state) || !Number.isFinite(seen)) {
+  const dated = Number.isFinite(seen);
+  // "Not seen recently" can be known without a date to show; "recent" cannot.
+  if (value.state !== "stale" && !(value.state === "recent" && dated)) {
     return unknown;
   }
-  const when = timeAgo(seen, now);
+  const when = dated ? timeAgo(seen, now) : null;
   const fromList = value.seen_via === "job_list";
   const fromEmployer = value.seen_via === "employer";
   const listOnly =
@@ -179,10 +181,14 @@ export function listingFreshnessInfo(value, { now = Date.now() } = {}) {
 
   if (value.state === "stale" || now - seen > RECENT_LISTING_MS) {
     const summary = fromList
-      ? `Not seen recently · last on a public job list ${when}`
-      : fromEmployer
+      ? dated
+        ? `Not seen recently · last on a public job list ${when}`
+        : "Not seen recently on a public job list"
+      : fromEmployer && dated
         ? `Not seen on the employer’s site recently · last ${when}`
-        : `Not seen recently · last seen ${when}`;
+        : dated
+          ? `Not seen recently · last seen ${when}`
+          : "Not seen recently";
     return {
       tone: "stale",
       summary,

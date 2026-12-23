@@ -60,6 +60,7 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.session import SessionTransaction
 
+from tests.legacy_keying import legacy_keying  # noqa: F401 - pytest fixture
 from tests.test_hosted_identity_shadow import (  # noqa: F401 - helpers
     WORKDAY_URL,
     backstop_row,
@@ -121,12 +122,16 @@ def enforce(monkeypatch) -> None:
     monkeypatch.setenv(ENFORCE_FLAG, "true")
 
 
-def make_service(database, catalog, clock, mode=None) -> JobImportService:
-    """A service with the guard mode, passed only where the service accepts it."""
+def make_service(database, catalog, clock, mode=None, tracked=True) -> JobImportService:
+    """A service with the guard mode, passed only where the service accepts it.
 
-    options = {}
+    Production runs identity tracking, which the guard needs to trust history.
+    """
+
+    mode = env_mode() if mode is None else mode
+    options = {"identity_shadow": tracked}
     if "notification_guard" in inspect.signature(JobImportService.__init__).parameters:
-        options["notification_guard"] = env_mode() if mode is None else mode
+        options["notification_guard"] = mode
     return JobImportService(database, catalog, clock=clock, **options)
 
 ATLASSIAN_URL = (
@@ -150,11 +155,11 @@ def catalog() -> CompanyCatalog:
     )
 
 
-def run(database, catalog, clock, jobs, marker, *, mode=None):
+def run(database, catalog, clock, jobs, marker, *, mode=None, tracked=True):
     """Import ``jobs``. ``mode`` defaults to what the environment flags select."""
 
     clock.advance(hours=1)
-    service = make_service(database, catalog, clock, mode)
+    service = make_service(database, catalog, clock, mode, tracked)
     return service.import_jobs(
         jobs,
         source_fingerprint=marker * 64,
@@ -346,10 +351,15 @@ def ev(
     title="Software Engineer Intern",
     location="Austin, TX",
     namespace="workday",
+    source="",
 ):
     return ng.posting_evidence(
-        requisition, url, title=title, location=location, namespace=namespace
+        requisition, url, title=title, location=location, namespace=namespace, source=source
     )
+
+
+# Two rows seen by one configured direct source share its tenant.
+ONE_SOURCE = "workday:acme:careers"
 
 
 def test_atlassian_26272_direct_and_backstop_rows_are_the_same_posting() -> None:
@@ -385,9 +395,16 @@ def test_only_a_well_formed_icims_url_is_an_icims_identity() -> None:
 
 
 def test_equal_native_requisitions_are_the_same_posting_across_urls() -> None:
-    first = ev("JR-100", "https://a.example/jobs/1000", "Software Engineer Intern")
-    second = ev(" jr-100 ", "https://a.example/jobs/2000", "Totally Different Title")
+    urls = ("https://a.example/jobs/1000", "https://a.example/jobs/2000")
+    titles = ("Software Engineer Intern", "Totally Different Title")
+    first, second = (
+        ev("JR-100", url, title, source=ONE_SOURCE) for url, title in zip(urls, titles)
+    )
     assert ng.compare_postings(first, second) == ("same", "requisition")
+    # Neither page names a tenant: without one common source, the number alone
+    # does not show the two are one posting.
+    unscoped = (ev("JR-100", url, title) for url, title in zip(urls, titles))
+    assert ng.compare_postings(*unscoped) == ("scope_unknown", None)
 
 
 def test_different_native_requisitions_stay_separate_even_on_one_url() -> None:
@@ -2904,10 +2921,14 @@ def native_row(row_id, requisition, url, *, adapter="workday", merged=False, **o
 ID_URL = "https://a.example/careers/job/790318904468"
 
 
-def sent_then_enforced(database, catalog, clock, monkeypatch, first, second):
+def sent_then_enforced(database, catalog, clock, monkeypatch, first, second, then=()):
+    """``first`` and then each row of ``then``, one collection apiece, all sent."""
+
     enforce(monkeypatch)
     add_user(database, clock)
     run(database, catalog, clock, first, "a", mode=MODE_OFF)
+    for marker, row in zip("cdef", then):
+        run(database, catalog, clock, [row], marker, mode=MODE_OFF)
     mark_sent(database, clock)
     return run(database, catalog, clock, second, "b")
 
@@ -2963,11 +2984,9 @@ def test_a_posting_url_held_by_a_native_row_and_backstop_rows_still_proves(
         catalog,
         clock,
         monkeypatch,
-        [
-            native_row("one", "4012345006", GREENHOUSE_POSTING, adapter="greenhouse", title="Backend Engineer Intern"),
-            backstop_row(2, url=GREENHOUSE_POSTING, id="two", listing_id="L2", title="Backend Engineer Intern"),
-        ],
+        [native_row("one", "4012345006", GREENHOUSE_POSTING, adapter="greenhouse", title="Backend Engineer Intern")],
         [backstop_row(3, url=GREENHOUSE_POSTING, id="three", listing_id="L3", title="Backend Engineer Intern")],
+        then=[backstop_row(2, url=GREENHOUSE_POSTING, id="two", listing_id="L2", title="Backend Engineer Intern")],
     )
     assert [row[0] for row in item_rows(database)] == ["one", "two"]
     assert nonzero(result.notification_guard) == {
@@ -3603,9 +3622,9 @@ def test_off_mode_import_matches_the_base_path_and_issues_no_guard_sql(
     _forbid_guard_construction(monkeypatch)
     with capture_statements(database) as statements:
         add_user(database, clock)
-        first = run(database, catalog, clock, [twin_a(), atlassian_backstop()], "a")
+        first = run(database, catalog, clock, [twin_a(), atlassian_backstop()], "a", tracked=False)
         mark_sent(database, clock)
-        second = run(database, catalog, clock, [twin_b(), atlassian_direct()], "b")
+        second = run(database, catalog, clock, [twin_b(), atlassian_direct()], "b", tracked=False)
         audit = format_audit_lines(collect_import_audit(database, second))
 
     assert statements.all
@@ -3862,11 +3881,9 @@ def test_a_url_carrying_conflicting_derived_ids_in_one_scope_is_shared(
         catalog,
         clock,
         monkeypatch,
-        [
-            backstop_row(1, url=GREENHOUSE_POSTING + "#one", id="one", title=title),
-            backstop_row(2, url=GREENHOUSE_POSTING + "#two", id="two", listing_id="L2", title=title),
-        ],
+        [backstop_row(1, url=GREENHOUSE_POSTING + "#one", id="one", title=title)],
         [backstop_row(3, url=GREENHOUSE_POSTING, id="three", listing_id="L3", title=title)],
+        then=[backstop_row(2, url=GREENHOUSE_POSTING + "#two", id="two", listing_id="L2", title=title)],
     )
     report = nonzero(result.notification_guard)
     if conflict:
@@ -4035,18 +4052,6 @@ def test_an_isolated_evaluation_changes_no_stored_row(database, catalog, clock, 
         )
         db.execute(
             text("DELETE FROM hosted_notification_items WHERE status = 'pending'")
-        )
-        job = db.scalar(select(HostedJob).where(HostedJob.watcher_job_id == "twin-a"))
-        db.add(
-            HostedJobIdentity(
-                job_id=job.id,
-                company_id=job.company_id,
-                kind="requisition",
-                identity_key="workday|stripe_stripe|r1",
-                identity_digest=hashlib.sha256(b"workday|stripe_stripe|r1").hexdigest(),
-                first_seen_at=clock(),
-                last_seen_at=clock(),
-            )
         )
     before = _history(database)
     assert all(before[table] for table in HISTORY_TABLES)
@@ -4855,12 +4860,15 @@ def test_a_fragment_id_on_an_unrecognized_site_never_proves_but_still_conflicts(
 
 def test_native_ids_still_prove_on_urls_that_name_no_posting() -> None:
     listing = "https://jobs.ashbyhq.com/acme/openings"
-    first = ev("R100001", listing, namespace="ashby")
-    second = ev("R100001", "https://acme.example/careers?jobId=999999", namespace="ashby")
-    assert ng.compare_postings(first, second) == ("same", "requisition")
+    first = ev("R100001", listing, namespace="ashby", source=ONE_SOURCE)
+    second = ev(
+        "R100001", "https://acme.example/careers?jobId=999999", namespace="ashby", source=ONE_SOURCE
+    )
+    # A board and another site: one source key alone does not place the number.
+    assert ng.compare_postings(first, second) == ("scope_unknown", None)
     # A native ID still proves across two URLs that by themselves prove nothing.
-    third = ev("R100001", F1_REPORTED["team-listing"], namespace="workday")
-    fourth = ev("R100001", F1_REPORTED["street-address"], namespace="workday")
+    third = ev("R100001", F1_REPORTED["team-listing"], namespace="workday", source=ONE_SOURCE)
+    fourth = ev("R100001", F1_REPORTED["street-address"], namespace="workday", source=ONE_SOURCE)
     assert ng.compare_postings(third, fourth) == ("same", "requisition")
 
 
@@ -5122,7 +5130,8 @@ def _import_as_the_watcher(hosted, marker, rows, mode):
 @pytest.mark.parametrize("rewritten", [True, False], ids=["rewritten", "undisturbed"])
 @pytest.mark.parametrize("mode", [MODE_SHADOW, MODE_ENFORCED])
 def test_a_prior_rewritten_during_a_catch_up_does_not_withhold_it(
-    hosted, monkeypatch, caplog, mode, rewritten
+    hosted, monkeypatch, caplog, mode, rewritten,
+    legacy_keying,
 ) -> None:
     # P was emailed and N is its requisition under a new title. Before the guard reads
     # their text, an import gives P's row to another requisition whose text is N's.
@@ -5338,10 +5347,10 @@ def test_the_same_page_is_one_posting_whatever_its_location_text_says() -> None:
 )
 def test_a_shared_generic_url_is_not_one_page(shared_url) -> None:
     # Only a posting-specific URL names one posting; a landing page names many.
-    westlake = ev("2137341-1", shared_url, location="Westlake, TX")
-    covington = ev("2137341-1", shared_url, location="Covington, KY")
+    westlake = ev("2137341-1", shared_url, location="Westlake, TX", source=ONE_SOURCE)
+    covington = ev("2137341-1", shared_url, location="Covington, KY", source=ONE_SOURCE)
     assert ng.compare_postings(westlake, covington) == ("location_conflict", None)
-    same_place = ev("2137341-1", shared_url, location="Westlake, TX")
+    same_place = ev("2137341-1", shared_url, location="Westlake, TX", source=ONE_SOURCE)
     assert ng.compare_postings(westlake, same_place) == ("same", "requisition")
 
 
@@ -5426,7 +5435,8 @@ def test_a_tenant_difference_needs_both_scopes_and_ignores_site_and_locale() -> 
         ev("4012345006", "https://boards.greenhouse.io/acme/jobs/4012345006", namespace="greenhouse"),
         ev("4012345006", "https://job-boards.greenhouse.io/acme/jobs/4012345006", namespace="greenhouse"),
     ) == ("same", "requisition")
-    assert ng.compare_postings(first, ev("R100001", None)) == ("same", "requisition")
+    # A row whose URL names no scope is not thereby in this one.
+    assert ng.compare_postings(first, ev("R100001", None)) == ("scope_unknown", None)
 
 
 def test_conflicting_provider_evidence_is_not_one_posting() -> None:
@@ -5549,10 +5559,13 @@ def _acme(city_slug, location, url=None, **options):
 
 def test_a_custom_url_fragment_names_no_tenant() -> None:
     # A URL whose hiring system is unknown has no tenant to conflict with.
-    workday = _acme("Miami-FL", "Miami, FL")
-    custom = _acme(None, "Miami, FL", url="https://careers.acme.example/board#job_id=R123456")
-    assert ng.compare_postings(workday, custom) == ("same", "requisition")
-    assert ng.compare_postings(custom, workday) == ("same", "requisition")
+    board = "https://careers.acme.example/board#job_id=R123456"
+    for source in (ONE_SOURCE, ""):
+        workday = _acme("Miami-FL", "Miami, FL", source=source)
+        custom = _acme(None, "Miami, FL", url=board, source=source)
+        # No conflict, but no agreement either: a source key names no tenant.
+        assert ng.compare_postings(workday, custom) == ("scope_unknown", None)
+        assert ng.compare_postings(custom, workday) == ("scope_unknown", None)
 
 
 def test_a_place_whose_name_contains_another_is_a_different_place() -> None:
@@ -5744,8 +5757,10 @@ def test_a_hosting_platform_names_no_tenant() -> None:
     kwargs = {"namespace": "greenhouse", "location": "Miami, FL"}
     first = ev("4012345006", board, **kwargs)
     second = ev("4012345006", hostless, **kwargs)
-    assert _both_ways(first, second) == (SAME, SAME)
+    assert _both_ways(first, second) == (("scope_unknown", None),) * 2
     assert second.tenant == "" and first.tenant == "greenhouse|acme"
+    one_source = [ev("4012345006", url, source=ONE_SOURCE, **kwargs) for url in (board, hostless)]
+    assert _both_ways(*one_source) == (("scope_unknown", None),) * 2
     # Two boards that are named in their paths are still different tenants.
     beta = ev("4012345006", board.replace("/acme/", "/beta/"), **kwargs)
     assert _both_ways(first, beta) == (("scope_conflict", None),) * 2
@@ -5890,3 +5905,56 @@ def test_a_line_break_separates_places_however_it_is_spaced() -> None:
     two = _acme("A", "Austin, TX  \r\n  Dallas, TX")
     assert _both_ways(two, _acme("B", "Dallas, TX")) == (SAME, SAME)
     assert _both_ways(two, _acme("C", "Waco, TX")) == (LOCATION, LOCATION)
+
+
+# --- What a sent alert can prove --------------------------------------------------
+
+
+def _alerted_ids(database) -> set[str]:
+    return {watcher_job_id for watcher_job_id, _item, _batch in item_rows(database)}
+
+
+@pytest.mark.parametrize("tracked", [True, False], ids=["tracked", "untracked"])
+def test_an_alert_about_a_row_rewritten_later_does_not_cover_the_new_posting(
+    database, catalog, clock, monkeypatch, legacy_keying, tracked
+) -> None:
+    """An earlier release wrote B over A's row; the email that was sent was about A."""
+
+    enforce(monkeypatch)
+    add_user(database, clock)
+    a = _stripe_posting("Backend Software Engineer Intern", "R100001", RESPONSIBILITIES)
+    b = _stripe_posting("Backend Software Engineer Intern", "R200002", RESPONSIBILITIES)
+
+    def collect(row, watcher_job_id, marker):
+        clock.advance(hours=1)
+        return JobImportService(
+            database,
+            catalog,
+            clock=clock,
+            identity_shadow=tracked,
+            notification_guard=MODE_ENFORCED,
+        ).import_jobs(
+            [dict(row, id=watcher_job_id)],
+            source_fingerprint=marker * 64,
+            source_identifier=f"snapshot-{marker}.json.gz",
+            source_type="collection_snapshot",
+        )
+
+    collect(a, "watcher-1", "a")
+    mark_sent(database, clock)
+    collect(b, "watcher-1", "b")  # B takes over A's row
+    result = collect(b, "watcher-2", "c")  # and later gets a row of its own
+
+    assert "watcher-2" in _alerted_ids(database)
+    assert result.notification_guard.counters["would_suppress"] == 0
+
+
+def test_equal_requisitions_on_pages_that_name_no_tenant_are_not_one_posting() -> None:
+    def seen(url):
+        return ev("R100001", url, location="New York, NY")
+
+    first = seen("https://careers.example.com/jobs/platform-intern-R100001")
+    second = seen("https://university.example.com/jobs/platform-intern-R100001")
+
+    assert ng.compare_postings(first, second).outcome == "scope_unknown"
+    assert ng.compare_postings(first, first).outcome == "same"

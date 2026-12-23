@@ -163,30 +163,43 @@ def test_requisition_identity_still_wins_for_valid_ids():
     assert posting_identity_key(row).startswith("requisition|")
 
 
-def test_same_requisition_at_distinct_urls_still_merges():
-    """The requisition tier must keep outranking the URL tier."""
-
-    first = parse(
+def capital_one(path, locations_text):
+    return parse(
         posting(
             title="Software Engineer Intern",
-            external_path="/job/New-York/Software-Engineer-Intern_R244387",
+            external_path=path,
             bullet="R244387",
-            locations_text="New York, New York",
+            locations_text=locations_text,
         ),
         cfg=company("Capital One"),
     )
-    second = parse(
-        posting(
-            title="Software Engineer Intern",
-            external_path="/job/Richmond/Software-Engineer-Intern_R244387-2",
-            bullet="R244387",
-            locations_text="Richmond, Virginia",
-        ),
-        cfg=company("Capital One"),
+
+
+def test_same_requisition_at_distinct_urls_still_merges():
+    """The requisition tier must keep outranking the URL tier."""
+
+    first = capital_one(
+        "/job/New-York/Software-Engineer-Intern_R244387", "New York, New York"
+    )
+    second = capital_one(
+        "/job/New-York/Software-Engineer-Intern_R244387-2", "New York, NY"
     )
 
     assert posting_identity_key(first) == posting_identity_key(second)
     assert postings_match(first, second)
+
+
+def test_one_requisition_posted_for_two_cities_stays_two_postings():
+    """Different pages and readable places with nothing in common."""
+
+    first = capital_one(
+        "/job/New-York/Software-Engineer-Intern_R244387", "New York, New York"
+    )
+    second = capital_one(
+        "/job/Richmond/Software-Engineer-Intern_R244387-2", "Richmond, Virginia"
+    )
+
+    assert not postings_match(first, second)
 
 
 # 4. A requisition-shaped value that merely repeats the location is display data.

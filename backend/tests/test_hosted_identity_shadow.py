@@ -610,7 +610,7 @@ def test_shadow_telemetry_is_bounded_and_privacy_safe(database, catalog, clock) 
             assert value.isdigit() or value == "ok"
 
 
-def test_title_change_and_collision_suffix_churn_are_reported_not_applied(
+def test_suffix_churn_keeps_the_row_and_a_title_change_is_still_only_reported(
     database, catalog, clock
 ) -> None:
     run_import(database, catalog, clock, [direct_job(1, requisition="R1", id="abc1234567")], "a")
@@ -628,17 +628,16 @@ def test_title_change_and_collision_suffix_churn_are_reported_not_applied(
         "c",
     )
 
-    for result in (churn, retitled):
-        assert result.counters.jobs_inserted == 1
-        assert result.identity_shadow.counters["disagree"] == 1
-        assert result.identity_shadow.counters["ownership_conflicts"] == 2
-    # Legacy behavior is unchanged: three jobs, all open, nothing superseded,
-    # and the identities still name the job that first recorded them.
+    # The same posting under its group ID updates the row it already has.
+    assert churn.counters.jobs_inserted == 0
+    assert churn.identity_shadow.counters["agree"] == 1
+    # A changed title is another ID family: reported, not applied.
+    assert retitled.counters.jobs_inserted == 1
+    assert retitled.identity_shadow.counters["disagree"] == 1
+    assert retitled.identity_shadow.counters["ownership_conflicts"] == 2
     with database.session_factory() as db:
         jobs = db.scalars(select(HostedJob)).all()
-    assert sorted(job.watcher_job_id for job in jobs) == sorted(
-        ["abc1234567", suffix_id, "retitled01"]
-    )
+    assert sorted(job.watcher_job_id for job in jobs) == ["abc1234567", "retitled01"]
     assert all(job.is_open for job in jobs)
     assert set(identities(database).values()) == {"abc1234567"}
     assert {values[3:] for values in job_evidence(database).values()} == {(None, None)}

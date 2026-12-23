@@ -4,7 +4,7 @@ A listing is called recent only on a dated collection of this posting: the
 employer source's own sighting for an employer listing, or the collection time
 of the import that last saw a job-list listing. An import's "last seen" time is
 only an upper bound, so by itself it can show a listing is old, never that it
-is recent.
+is recent, and it is never given as the date of a sighting.
 """
 
 from __future__ import annotations
@@ -74,13 +74,13 @@ def test_without_recorded_attempts_an_old_employer_sighting_proves_nothing() -> 
     )
 
     assert _facts(recent) == ("unknown", None, None)
-    assert _facts(old) == ("stale", None, _ago(days=9))
+    assert _facts(old) == ("stale", None, None)
 
 
 def test_an_employer_listing_never_sighted_directly_is_not_recent() -> None:
     assert _facts(_describe(last_direct_seen_at=None)) == ("unknown", None, None)
     assert _facts(_describe(last_direct_seen_at=None, last_seen_at=_ago(days=5))) == (
-        "stale", None, _ago(days=5),
+        "stale", None, None,
     )
 
 
@@ -100,7 +100,7 @@ def test_a_job_list_listing_without_a_collection_time() -> None:
 
     assert _facts(_describe(**feed)) == ("unknown", None, None)
     assert _facts(_describe(last_seen_at=_ago(days=5), **feed)) == (
-        "stale", "job_list", _ago(days=5),
+        "stale", "job_list", None,
     )
 
 

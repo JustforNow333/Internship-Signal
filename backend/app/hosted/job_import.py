@@ -13,7 +13,14 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
-from backend.app.dedupe import posting_specific_url_key, stable_requisition_key
+from backend.app.dedupe import (
+    icims_linked,
+    icims_posting,
+    posting_specific_url_key,
+    source_number,
+    stable_requisition_key,
+)
+from backend.app.posting_identity import SAME, compare
 
 from .catalog import CompanyCatalog
 from .catch_up import resolve_import_catch_ups
@@ -32,20 +39,34 @@ from .job_mapper import (
     FinalJobsStructureError,
     MappedJob,
     MappedJobs,
+    fits_source_metadata,
     map_final_jobs,
 )
 from .match_service import reconcile_jobs
 from .models import HostedJob, HostedJobImportAttempt, HostedJobImportRun
 from .notification_enqueue import enqueue_import_notifications
 from .notification_guard import MODE_OFF, NotificationGuard, NotificationGuardReport
+from .row_ownership import (
+    Incoming,
+    OwnershipReport,
+    Placement,
+    batch_non_specific_urls,
+    load_postings,
+    load_rows,
+    new_watcher_job_id,
+    plan_placements,
+    unproven_targets,
+    stored_evidence,
+)
 from .services import utc_now
 from .timing import HostedTiming, stage
 
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
 _SOURCE_TYPE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
-# Serializes enforced identity-resolving imports. The wait is bounded so an
-# overlapping run fails cleanly instead of queueing indefinitely.
+# Serializes imports: which row a posting belongs to is decided from the rows of
+# other postings. The wait is bounded so an overlapping run fails cleanly
+# instead of queueing indefinitely.
 IMPORT_LOCK_KEY = "hosted-job-import"
 _IMPORT_LOCK_TIMEOUT = "300s"
 _LOCK_NOT_AVAILABLE = "55P03"
@@ -123,6 +144,11 @@ class JobImportResult:
     # or the import did not run. The IDs are the matches it withheld alerts
     # from, so the post-import audit does not report those alerts as missing.
     notification_guard: NotificationGuardReport | None = field(
+        default=None, compare=False, repr=False
+    )
+    # How often a posting's row differed from the one its ID names; ``None``
+    # when the import did not run.
+    ownership: OwnershipReport | None = field(
         default=None, compare=False, repr=False
     )
     notification_guard_suppressed_match_ids: tuple[uuid.UUID, ...] = field(
@@ -228,8 +254,7 @@ class JobImportService:
             updated = 0
             unchanged = 0
             with self.database.session_factory.begin() as db:
-                if self.identity_resolution:
-                    _acquire_import_lock(db)
+                _acquire_import_lock(db)
                 run = db.scalar(
                     select(HostedJobImportRun)
                     .where(HostedJobImportRun.id == claim.run_id)
@@ -253,13 +278,54 @@ class JobImportService:
                         resolution = plan_identity_resolution(
                             db, final_jobs, mapped.jobs
                         )
-                    for index, mapped_job in enumerate(mapped.jobs):
-                        target_id = (
-                            resolution.targets[index] if resolution is not None else None
+                    non_specific = batch_non_specific_urls(final_jobs)
+                    every_posting = load_postings(
+                        final_jobs, mapped.jobs, non_specific_urls=non_specific
+                    )
+                    if resolution is not None:
+                        resolution = resolution.refusing(
+                            unproven_targets(
+                                db,
+                                every_posting,
+                                resolution.targets,
+                                use_records=self.identity_shadow,
+                                non_specific_urls=non_specific,
+                            )
                         )
+                    targets = (
+                        resolution.targets
+                        if resolution is not None
+                        else (None,) * len(mapped.jobs)
+                    )
+                    unresolved = [
+                        index for index, target in enumerate(targets) if target is None
+                    ]
+                    postings = [every_posting[index] for index in unresolved]
+                    planned, ownership = plan_placements(
+                        postings,
+                        load_rows(
+                            db,
+                            postings,
+                            use_records=self.identity_shadow,
+                            non_specific_urls=non_specific,
+                        ),
+                        reserved={target for target in targets if target is not None},
+                    )
+                    placements = dict(
+                        zip(unresolved, zip(postings, planned), strict=True)
+                    )
+                    for index, mapped_job in enumerate(mapped.jobs):
+                        target_id = targets[index]
                         if target_id is None:
+                            posting, placement = placements[index]
                             outcome, job_id = self._upsert_job(
-                                db, mapped_job, observed_at, backfill=backfill
+                                db,
+                                mapped_job,
+                                observed_at,
+                                backfill=backfill,
+                                posting=posting,
+                                placement=placement,
+                                non_specific_urls=non_specific,
                             )
                         else:
                             outcome, job_id = self._update_resolved(
@@ -344,6 +410,7 @@ class JobImportService:
                 created_match_ids=reconciliation.created_match_ids,
                 new_opening_match_ids=reconciliation.new_opening_match_ids,
                 notification_guard=guard.report() if guard is not None else None,
+                ownership=ownership,
                 notification_guard_suppressed_match_ids=(
                     tuple(guard.suppressed_match_ids) if guard is not None else ()
                 ),
@@ -529,13 +596,63 @@ class JobImportService:
         observed_at: datetime,
         *,
         backfill: bool,
+        posting: Incoming,
+        placement: Placement,
+        non_specific_urls: frozenset[str],
     ) -> tuple[str, uuid.UUID]:
-        values = mapped.business_values()
-        inserted_id = db.scalar(
+        """Update the planned row, or insert under the planned ID.
+
+        The plan is rechecked against the locked row, so a writer without this
+        rule (an older version of the service during a deploy) cannot make one
+        opening take over another's row.
+        """
+
+        if placement.row_id is not None:
+            existing = db.scalar(
+                select(HostedJob)
+                .where(HostedJob.id == placement.row_id)
+                .with_for_update()
+            )
+            if existing is not None:
+                current = _row_evidence(existing, non_specific_urls)
+                # Unchanged since it was chosen, or provably this posting anyway.
+                if current == placement.seen or compare(posting.evidence, current) == SAME:
+                    return self._update_existing(db, existing, mapped, observed_at)
+        watcher_job_id = placement.watcher_job_id
+        taken: set[str] = set()
+        while True:
+            inserted_id = self._insert_job(
+                db, mapped, watcher_job_id, observed_at, backfill=backfill
+            )
+            if inserted_id is not None:
+                return "inserted", inserted_id
+            existing = db.scalar(
+                select(HostedJob)
+                .where(HostedJob.watcher_job_id == watcher_job_id)
+                .with_for_update()
+            )
+            if existing is None:
+                raise JobUpsertFailed()
+            current = _row_evidence(existing, non_specific_urls)
+            if current == posting.stored or compare(posting.evidence, current) == SAME:
+                return self._update_existing(db, existing, mapped, observed_at)
+            taken.add(watcher_job_id)
+            watcher_job_id = new_watcher_job_id(posting, taken)
+
+    @staticmethod
+    def _insert_job(
+        db: Session,
+        mapped: MappedJob,
+        watcher_job_id: str,
+        observed_at: datetime,
+        *,
+        backfill: bool,
+    ) -> uuid.UUID | None:
+        return db.scalar(
             postgresql_insert(HostedJob)
             .values(
-                watcher_job_id=mapped.watcher_job_id,
-                **values,
+                watcher_job_id=watcher_job_id,
+                **mapped.business_values(),
                 first_seen_at=observed_at,
                 last_seen_at=observed_at,
                 closed_at=None if mapped.is_open else observed_at,
@@ -546,16 +663,6 @@ class JobImportService:
             .on_conflict_do_nothing(index_elements=[HostedJob.watcher_job_id])
             .returning(HostedJob.id)
         )
-        if inserted_id is not None:
-            return "inserted", inserted_id
-        existing = db.scalar(
-            select(HostedJob)
-            .where(HostedJob.watcher_job_id == mapped.watcher_job_id)
-            .with_for_update()
-        )
-        if existing is None:
-            raise JobUpsertFailed()
-        return self._update_existing(db, existing, mapped, observed_at)
 
     def _update_resolved(
         self,
@@ -589,6 +696,7 @@ class JobImportService:
             raise InvalidImportSource("observation_before_last_seen")
         if _is_backstop_over_direct(existing, mapped):
             return self._observe_backstop_of_direct(db, existing, mapped, observed_at)
+        _keep_identity(existing, mapped, values)
 
         changed = any(getattr(existing, field) != value for field, value in values.items())
         was_open = existing.is_open
@@ -698,6 +806,95 @@ def _acquire_import_lock(db: Session) -> None:
     db.execute(
         text("SELECT set_config('lock_timeout', :value, true)"), {"value": previous}
     )
+
+
+def _row_evidence(
+    job: HostedJob | MappedJob, non_specific_urls: frozenset[str] = frozenset()
+):
+    return stored_evidence(
+        company_id=job.company_id,
+        company_name=job.company_name,
+        title=job.title,
+        location=job.location,
+        application_url=job.application_url,
+        source_metadata=job.source_metadata,
+        non_specific_urls=non_specific_urls,
+    )
+
+
+def _keep_identity(
+    existing: HostedJob, mapped: MappedJob, values: dict[str, object]
+) -> None:
+    """Never let a sighting that omits identity evidence erase what a row has.
+
+    A later posting could no longer be told apart from this one. What a sighting
+    states replaces what is stored; what it leaves out does not.
+    """
+
+    row, sighting = _row_evidence(existing), _row_evidence(mapped)
+    # A link is replaced by a link to a posting, or else only if none was stored.
+    if not values["application_url"] or (
+        (row.url or row.linked) and not (sighting.url or sighting.linked)
+    ):
+        values["application_url"] = existing.application_url
+    stored = existing.source_metadata
+    if not isinstance(stored, Mapping):
+        return
+    incoming = dict(mapped.source_metadata)
+    metadata = dict(incoming)
+    if stored.get("source_type") == "direct" and stored.get("requisition_id"):
+        number = metadata.get("requisition_id")
+        if not number and metadata.get("adapter") in (None, stored.get("adapter")):
+            # Another adapter is another numbering, not a sighting that lost one.
+            # A source's number means nothing without what it is a number of.
+            metadata.update(
+                (name, stored[name])
+                for name in (
+                    "source_type",
+                    "adapter",
+                    "merged_adapters",
+                    "requisition_id",
+                    "source_scope",
+                )
+                if stored.get(name)
+            )
+        elif (
+            source_number(number) == source_number(stored["requisition_id"])
+            and metadata.get("source_type") == "direct"
+            and metadata.get("adapter") == stored.get("adapter")
+            and not metadata.get("source_scope")
+        ):
+            # The same number from the same adapter is the same numbering, however
+            # it is now written: a sighting that no longer states its scope has
+            # not changed it. The row keeps the number as it first had it.
+            metadata["requisition_id"] = stored["requisition_id"]
+            if stored.get("source_scope"):
+                metadata["source_scope"] = stored["source_scope"]
+    # What was restored takes the room that other places and pages would use.
+    while not fits_source_metadata(metadata) and metadata.get("alternate_postings"):
+        metadata["alternate_postings"] = list(metadata["alternate_postings"])[:-1]
+        if not metadata["alternate_postings"]:
+            del metadata["alternate_postings"]
+    if not fits_source_metadata(metadata):
+        metadata = dict(incoming)
+    _keep_icims_copies(stored, str(values["application_url"] or ""), metadata)
+    values["source_metadata"] = metadata
+
+
+def _keep_icims_copies(
+    stored: Mapping[str, object], application_url: str, metadata: dict[str, object]
+) -> None:
+    """Carry a merged copy's iCIMS number past a sighting that names none."""
+
+    if icims_linked(application_url, metadata):
+        return
+    for item in stored.get("alternate_postings") or ():
+        if not isinstance(item, Mapping) or not icims_posting(str(item.get("url") or "")):
+            continue
+        alternates = [*(metadata.get("alternate_postings") or ()), dict(item)]
+        candidate = {**metadata, "alternate_postings": alternates}
+        if fits_source_metadata(candidate):
+            metadata["alternate_postings"] = alternates
 
 
 def _is_backstop_over_direct(existing: HostedJob, mapped: MappedJob) -> bool:

@@ -49,7 +49,7 @@ import os
 import re
 import uuid
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -60,6 +60,8 @@ from sqlalchemy.orm import Session
 from backend.app.dedupe import (
     non_specific_posting_urls,
     posting_specific_url_key,
+    icims_posting,
+    norm_url,
     stable_requisition_key,
 )
 from watcher.collection_snapshot import CollectionBatch
@@ -166,6 +168,9 @@ RESOLUTION_REASONS = (
     "target_requisition_mismatch",
     "target_requisition_unverified",
     "target_contention",
+    # Enforced mode only: the chosen job fails the importer's own proof that a
+    # posting may be written into it (``row_ownership.verdict``).
+    "target_unproven",
 )
 # Why a row's legacy target owns a requisition the row does not carry, in the
 # row's provider scope. Each is reported as ``legacy_requisition_<name>``, and
@@ -519,9 +524,14 @@ def derive_identities(
     if url_requisition and url_requisition != requisition:
         candidates.append(JobIdentity(KIND_REQUISITION, url_requisition))
         native_url_disagreement = bool(requisition)
+    if not posting_url and icims_posting(row["source_url"]):
+        # Not a "posting-specific" URL to collection, but one posting's own page.
+        page = norm_url(row["source_url"])
+        posting_url = "" if page in non_specific_urls else page
+        url_requisition = ""
     if posting_url:
         candidates.append(JobIdentity(KIND_URL, posting_url))
-    listing = _listing_identity(extra)
+    listing = listing_identity(extra)
     if listing:
         candidates.append(JobIdentity(KIND_LISTING, listing))
 
@@ -559,7 +569,7 @@ def _row(job: Mapping[str, object]) -> dict:
     }
 
 
-def _listing_identity(extra: Mapping[str, object]) -> str:
+def listing_identity(extra: Mapping[str, object]) -> str:
     """A GitHub/Simplify listing ID, scoped to the feed that published it."""
 
     if extra.get("source") != "github":
@@ -669,6 +679,27 @@ class ResolutionPlan:
     targets: tuple[uuid.UUID | None, ...]
     report: IdentityResolutionReport
     mismatches: tuple[str | None, ...] = ()
+
+    def refusing(self, indexes: Collection[int]) -> ResolutionPlan:
+        """This plan without the targets the importer may not write into."""
+
+        if not indexes:
+            return self
+        counters = Counter(self.report.counters)
+        counters["resolved"] -= len(indexes)
+        counters["fallback"] += len(indexes)
+        counters["reject_target_unproven"] += len(indexes)
+        return replace(
+            self,
+            targets=tuple(
+                None if index in indexes else target
+                for index, target in enumerate(self.targets)
+            ),
+            report=replace(
+                self.report,
+                counters={name: counters[name] for name in RESOLVE_COUNTER_NAMES},
+            ),
+        )
 
     def with_outcomes(self, outcomes: Sequence[str]) -> ResolutionPlan:
         """This plan, its report also counting the legacy updates applied."""

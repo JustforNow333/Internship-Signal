@@ -119,6 +119,27 @@ describe("what a listing's freshness says", () => {
     expect(info.summary).toBe("Not seen recently · last on a public job list 3 days ago");
   });
 
+  it("says a listing is old without dating a sighting it cannot date", () => {
+    for (const [seenVia, summary] of [
+      ["job_list", "Not seen recently on a public job list"],
+      [null, "Not seen recently"],
+    ]) {
+      const info = listingFreshnessInfo(
+        freshness({ state: "stale", seen_via: seenVia, seen_at: null }),
+      );
+
+      expect(info.tone).toBe("stale");
+      expect(info.summary).toBe(summary);
+      expect(info.detail).toContain("doesn’t mean it has closed");
+    }
+  });
+
+  it("never calls an undated sighting recent", () => {
+    const info = listingFreshnessInfo(freshness({ seen_at: null }));
+
+    expect(info.tone).toBe("unknown");
+  });
+
   it("admits when freshness cannot be determined", () => {
     for (const value of [
       { state: "unknown" },
