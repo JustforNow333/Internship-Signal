@@ -15,7 +15,9 @@ import hashlib
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from urllib.parse import parse_qsl, quote, unquote, urlsplit
+from collections.abc import Mapping
+from typing import NamedTuple
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 # Re-exported for existing callers; these identity primitives are owned by the
 # neutral domain package that watcher consumers import directly.
@@ -27,6 +29,7 @@ from internship_signal.domain.identity import (
 )
 
 from .normalize import CANONICAL_COLUMNS
+from .places import locations_share_no_place
 
 _ATS_ADAPTERS = frozenset(
     {
@@ -104,6 +107,23 @@ _SEARCH_QUERY_KEYS = frozenset(
 _FRAGMENT_POSTING_ROUTES = frozenset(
     {"job", "jobs", "position", "positions", "role", "roles"}
 )
+# Query parameters that change how a page is shown, never which posting it is.
+_PRESENTATION_QUERY_KEYS = frozenset({"lang", "locale", "mobile", "needsredirect"})
+_APPLY_SEGMENTS = frozenset({"apply", "application"})
+_LOCALE_SEGMENT = re.compile(r"[a-z]{2}-[A-Za-z]{2}")
+# Providers whose requisition numbers repeat between employers or instances.
+_TENANT_SCOPED = frozenset({"workday", "oracle_hcm", "url_fragment"})
+# Some tenants number requisitions without a letter prefix. Five digits or more,
+# so a year in a title is never read as one.
+_WORKDAY_NUMERIC_REQUISITION = re.compile(r"_(\d{5,}(?:-\d+)?)$")
+# Workday marks a repost with a short suffix. A longer one, or one after a year,
+# is the requisition's own serial number ("R2026-1423", "202611-129010").
+_REPOST_SUFFIX = re.compile(r"(?<=\d)-\d{1,2}$")
+_YEAR_STEM = re.compile(r"[a-z]*(?:(?:19|20)\d\d(?:0[1-9]|1[0-2])?|2\d)", re.IGNORECASE)
+_MAX_ALTERNATE_POSTINGS = 10
+# iCIMS posting pages end in ``/job``, which reads as a generic segment.
+_ICIMS_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.icims\.com")
+_ICIMS_PATH = re.compile(r"/jobs/(\d+)(/[^/]+)?/job")
 
 
 def norm_location(loc: str) -> str:
@@ -284,12 +304,48 @@ def analyzed_job_ids(rows) -> list[str]:
             )
             for index in indexes
         ]
-        if not all(identities) or len(set(identities)) != len(identities):
+        if not all(identities):
+            continue
+        shared = Counter(identities)
+        # One requisition posted for two places keeps both openings apart by page.
+        identities = [
+            f"{identity}|page|{page_mark(ordered_rows[index].get('source_url', ''))}"
+            if shared[identity] > 1
+            else identity
+            for index, identity in zip(indexes, identities)
+        ]
+        # Rows dedupe kept apart by source ID, tenant or site differ only there;
+        # failing that, by where they are listed. One shared ID would reject
+        # the whole collection.
+        for mark in (_native_mark, _row_mark):
+            repeated = Counter(identities)
+            identities = [
+                f"{identity}|{mark(ordered_rows[index])}"
+                if repeated[identity] > 1
+                else identity
+                for index, identity in zip(indexes, identities)
+            ]
+        if len(set(identities)) != len(identities):
             continue
         for index, identity in zip(indexes, identities):
             digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()
             resolved[index] = f"{legacy_id}-{digest}"
     return resolved
+
+
+def _native_mark(row: dict) -> str:
+    """Tells apart two source postings that show one page."""
+
+    found = direct_native_ids(row.get("source_url", ""), row.get("extra"))
+    return "native|" + ",".join(
+        sorted(
+            f"{item.adapter}:{item.number}@{item.board}#{item.scope}" for item in found
+        )
+    )
+
+
+def _row_mark(row: dict) -> str:
+    return f"row|{row.get('source_url', '')}|{_fallback_location(row.get('location', ''))}"
 
 
 def stable_requisition_key(row: dict) -> str:
@@ -400,7 +456,7 @@ def non_specific_posting_urls(rows) -> frozenset[str]:
         normalized = _normalized_posting_url(raw_url)
         if not normalized:
             continue
-        if not is_posting_specific_url(raw_url):
+        if not is_posting_specific_url(raw_url) and not icims_posting(raw_url):
             non_specific.add(normalized)
         requisition = stable_requisition_key(row)
         if requisition:
@@ -442,6 +498,368 @@ def posting_identity_key(
     return f"fallback|{fallback}" if fallback.strip("|") else ""
 
 
+def icims_posting(url: str, *, with_slug: bool = False) -> tuple[str, str] | None:
+    """``(portal host, posting number)`` of an iCIMS posting page, else ``None``.
+
+    Feeds link most postings without the title slug. ``with_slug`` accepts only
+    the full ``/jobs/<number>/<slug>/job`` route.
+    """
+
+    try:
+        parts = urlsplit(norm_url(url))
+        host = (parts.hostname or "").casefold()
+    except (TypeError, ValueError):
+        return None
+    match = _ICIMS_PATH.fullmatch(parts.path)
+    if parts.scheme != "https" or not match or not _ICIMS_HOST.fullmatch(host):
+        return None
+    if with_slug and not match.group(2):
+        return None
+    return host, match.group(1)
+
+
+def icims_linked(row_url: object, extra: object = None) -> frozenset[tuple[str, str, str]]:
+    """The iCIMS postings a row links: its own page and its merged copies'.
+
+    An iCIMS page is not compared as a URL, because a career-site front end of
+    the same posting has another address. Posting numbers are what differ.
+    """
+
+    urls = [row_url]
+    if isinstance(extra, Mapping):
+        urls += [
+            item.get("url")
+            for item in extra.get("alternate_postings") or ()
+            if isinstance(item, Mapping)
+        ]
+    found = (icims_posting(url) for url in urls if isinstance(url, str) and url)
+    return frozenset(("icims", *posting) for posting in found if posting)
+
+
+def page_mark(url: str) -> str:
+    """What tells one posting page from another, or ``""``."""
+
+    return comparison_url(url) or ":".join(icims_posting(url) or ())
+
+
+def comparison_url(url: str, *, non_specific_urls: frozenset[str] = frozenset()) -> str:
+    """A posting-specific URL without locale, presentation or apply-page parts."""
+
+    key = posting_specific_url_key(
+        {"source_url": url}, non_specific_urls=non_specific_urls
+    )
+    if not key:
+        return ""
+    try:
+        parts = urlsplit(key)
+    except ValueError:
+        return key
+    segments = [segment for segment in parts.path.split("/") if segment]
+    if (
+        parts.netloc.endswith(".myworkdayjobs.com")
+        and len(segments) > 1
+        and _LOCALE_SEGMENT.fullmatch(segments[0])
+    ):
+        segments = segments[1:]
+    if len(segments) > 1 and segments[-1].casefold() in _APPLY_SEGMENTS:
+        segments = segments[:-1]
+    query = [
+        (name, value)
+        for name, value in parse_qsl(parts.query, keep_blank_values=True)
+        if name.casefold() not in _PRESENTATION_QUERY_KEYS
+    ]
+    return urlunsplit(
+        (
+            parts.scheme,
+            parts.netloc,
+            "/" + "/".join(segments),
+            urlencode(query),
+            parts.fragment,
+        )
+    )
+
+
+def url_requisitions(url: str) -> frozenset[tuple[str, str, str]]:
+    """The requisition or posting IDs a URL itself names, with their tenant.
+
+    For comparison only: stored requisition keys come from
+    ``stable_requisition_key`` and keep their own, narrower scope.
+    """
+
+    found: set[tuple[str, str, str]] = set()
+    icims = icims_posting(url)
+    if icims:
+        found.add(("icims", *icims))
+    parsed = _ats_url_requisition(url) or _fragment_url_requisition(url)
+    if parsed:
+        provider, scope, number = parsed
+        tenant = scope.split(":", 1)[0].casefold() if provider in _TENANT_SCOPED else ""
+        found.add((provider, tenant, number.casefold()))
+    try:
+        parts = urlsplit(str(url or "").strip())
+        host = (parts.hostname or "").casefold()
+        segments = [segment for segment in parts.path.split("/") if segment]
+        if (
+            not parsed
+            and host.endswith(".myworkdayjobs.com")
+            and "job" in segments[:-1]
+        ):
+            numbered = _WORKDAY_NUMERIC_REQUISITION.search(segments[-1])
+            if numbered:
+                number = _without_repost_suffix(numbered.group(1))
+                found.add(("workday", host.split(".", 1)[0], number))
+        for name, value in parse_qsl(parts.query):
+            key, number = name.casefold(), value.strip().casefold()
+            if key == "gh_jid" and number:
+                # Greenhouse's own job ID, on whichever site embeds the board.
+                found.add(("greenhouse", "", number))
+            elif key in _POSTING_ID_QUERY_KEYS and number:
+                # Other sites number their own pages: comparable on one host only.
+                found.add((f"query:{key}@{host}", host, number))
+    except ValueError:
+        pass
+    return frozenset(found)
+
+
+# Subdomain names a site uses interchangeably for its own careers pages.
+_CAREERS_SUBDOMAINS = frozenset({"www", "careers", "career", "jobs", "job", "apply"})
+_BOARD_HOSTS = {
+    "boards.greenhouse.io": "greenhouse",
+    "job-boards.greenhouse.io": "greenhouse",
+    "jobs.lever.co": "lever",
+    "jobs.ashbyhq.com": "ashby",
+    "jobs.smartrecruiters.com": "smartrecruiters",
+    "apply.workable.com": "workable",
+}
+
+
+class NativeId(NamedTuple):
+    """An employer source's own posting number, with what it is a number of."""
+
+    adapter: str
+    number: str
+    # The hiring-system tenant or site the posting's page is on, "" without one.
+    board: str
+    # The scope the source itself states, "" when it states none.
+    scope: str = ""
+
+
+def posting_board(url: str) -> str:
+    """The hiring-system tenant, or else the site, that numbered a page's posting.
+
+    Outside a hiring system a landing or search page is not a posting page: it
+    matches neither one of its site's postings nor a missing link.
+    """
+
+    try:
+        parts = urlsplit(norm_url(url))
+        host = (parts.hostname or "").casefold()
+    except (TypeError, ValueError):
+        return ""
+    if not host:
+        return ""
+    segments = [
+        unquote(segment).strip().casefold()
+        for segment in parts.path.split("/")
+        if segment.strip()
+    ]
+    if host.endswith(".myworkdayjobs.com"):
+        return f"workday:{host.partition('.')[0]}"
+    if host.endswith(".myworkdaysite.com") and "recruiting" in segments[:-1]:
+        return f"workday:{segments[segments.index('recruiting') + 1]}"
+    provider = _BOARD_HOSTS.get(host)
+    if provider and segments:
+        tenant = segments[0]
+        if tenant == "embed":
+            tenant = dict(parse_qsl(parts.query)).get("for", "").casefold()
+        if tenant:
+            return f"{provider}:{tenant}"
+    labels = host.split(".")
+    if len(labels) > 2 and labels[0] in _CAREERS_SUBDOMAINS:
+        labels = labels[1:]
+    kind = "site" if is_posting_specific_url(url) else "landing"
+    return f"{kind}:{'.'.join(labels)}"
+
+
+# Hosts of these domains serve many employers, told apart only inside the link.
+_HIRING_PLATFORM_DOMAINS = (
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "smartrecruiters.com",
+    "workable.com",
+    "myworkdayjobs.com",
+    "myworkdaysite.com",
+)
+
+
+def numbering_site(url: str) -> str:
+    """The hiring-system board or employer's own site a link is on, or ``""``.
+
+    A hiring platform's host with no board in the link is shared by its
+    employers, so it is nobody's site.
+    """
+
+    kind, _, name = posting_board(url).partition(":")
+    if kind not in ("site", "landing"):
+        return f"{kind}:{name}" if name else ""
+    shared = any(
+        name == domain or name.endswith(f".{domain}")
+        for domain in _HIRING_PLATFORM_DOMAINS
+    )
+    return "" if shared else name
+
+
+def source_number(number: object) -> str:
+    """A source's posting number as numbers are compared: spacing and case are
+    how it was written, not part of it."""
+
+    return re.sub(r"\s+", "", str(number or "")).casefold()
+
+
+def native_ids(
+    url: str, *, adapter: str = "", number: str = "", scope: str = ""
+) -> frozenset[NativeId]:
+    """An employer source's posting number in its scope, when it gives one."""
+
+    cleaned = source_number(number)
+    if not cleaned:
+        return frozenset()
+    return frozenset(
+        {
+            NativeId(
+                str(adapter or "").strip().casefold(),
+                cleaned,
+                posting_board(url),
+                str(scope or "").strip().casefold(),
+            )
+        }
+    )
+
+
+def direct_native_ids(url: str, extra: object) -> frozenset[NativeId]:
+    """``native_ids`` of a collected row; a job list's numbers name its listings."""
+
+    if not isinstance(extra, Mapping) or extra.get("source") != "direct":
+        return frozenset()
+    return native_ids(
+        url,
+        adapter=str(extra.get("source_adapter") or ""),
+        number=str(
+            extra.get("source_requisition_id") or extra.get("source_id") or ""
+        ),
+        scope=str(extra.get("source_scope") or ""),
+    )
+
+
+def other_scope(first: frozenset[NativeId], second: frozenset[NativeId]) -> bool:
+    """Both give a source ID, and nothing shows the two are one numbering.
+
+    A company-wide key built from such IDs is no proof: another tenant or site
+    may well have issued the same number.
+    """
+
+    return bool(first and second) and not any(
+        _same_numbering(mine, theirs) for mine in first for theirs in second
+    )
+
+
+def linked_ids(url: str, extra: object = None) -> frozenset[tuple[str, str, str]]:
+    """Every ID the row's page, and its merged copies' iCIMS pages, name."""
+
+    return url_requisitions(url) | icims_linked(url, extra)
+
+
+def _same_numbering(first: NativeId, second: NativeId) -> bool:
+    """Whether the two numbers come from one sequence, as far as both can show."""
+
+    if first.adapter and second.adapter and first.adapter != second.adapter:
+        return False
+    if first.board != second.board:
+        return False
+    if first.scope == second.scope:
+        return True
+    # A scope only one side states adds nothing where a board or posting page
+    # already places the number; where nothing does, it is not agreement.
+    one_sided = not (first.scope and second.scope)
+    return one_sided and bool(first.board) and not first.board.startswith("landing:")
+
+
+def shared_ids(
+    first_linked: frozenset[tuple[str, str, str]],
+    first_native: frozenset[NativeId],
+    second_linked: frozenset[tuple[str, str, str]],
+    second_native: frozenset[NativeId],
+) -> bool | None:
+    """``True`` if an ID agrees, ``False`` if none compare, ``None`` if one differs.
+
+    ``None`` is a positive contradiction: collection, persistence and the
+    notification guard must all treat such a pair as two postings.
+    """
+
+    matched = False
+    for provider in {item[0] for item in first_linked} & {
+        item[0] for item in second_linked
+    }:
+        mine = {(tenant, number) for p, tenant, number in first_linked if p == provider}
+        theirs = {
+            (tenant, number) for p, tenant, number in second_linked if p == provider
+        }
+        if not mine & theirs:
+            return None
+        matched = True
+    comparable = [
+        (first.number, second.number)
+        for first in first_native
+        for second in second_native
+        if _same_numbering(first, second)
+    ]
+    if comparable:
+        if not any(first == second for first, second in comparable):
+            return None
+        matched = True
+    return matched
+
+
+def separated_by_place(
+    first_url: str,
+    second_url: str,
+    first_linked: frozenset[tuple[str, str, str]],
+    second_linked: frozenset[tuple[str, str, str]],
+    first_location: str,
+    second_location: str,
+) -> bool:
+    """Whether one requisition was posted separately for two places.
+
+    Needs different pages and two readable locations with no place in common.
+    A posting ID that both URLs name outside Workday is one posting page, so
+    there the location text is only text.
+    """
+
+    if not first_url or not second_url or first_url == second_url:
+        return False
+    if any(provider != "workday" for provider, _tenant, _number in first_linked & second_linked):
+        return False
+    return locations_share_no_place(first_location, second_location)
+
+
+def _same_workday_requisition(
+    first_linked: frozenset[tuple[str, str, str]],
+    second_linked: frozenset[tuple[str, str, str]],
+    requisition_keys: tuple[str, str],
+) -> bool:
+    """One tenant's requisition behind two career sites, locales or reposts."""
+
+    numbers = {
+        number for provider, _tenant, number in first_linked & second_linked
+        if provider == "workday"
+    }
+    # A source's own ID is taken as written: only a URL's suffix marks a repost.
+    return bool(numbers) and all(
+        not key or key.rsplit("|", 1)[-1] in numbers for key in requisition_keys
+    )
+
+
 def posting_match_reason(
     first: dict,
     second: dict,
@@ -450,13 +868,54 @@ def posting_match_reason(
 ) -> str | None:
     """Return the shared identity tier, or ``None`` for distinct postings."""
 
+    first_raw_url = first.get("source_url", "")
+    second_raw_url = second.get("source_url", "")
+    first_ids = linked_ids(first_raw_url, first.get("extra"))
+    second_ids = linked_ids(second_raw_url, second.get("extra"))
+    first_native = direct_native_ids(first_raw_url, first.get("extra"))
+    second_native = direct_native_ids(second_raw_url, second.get("extra"))
+    if shared_ids(first_ids, first_native, second_ids, second_native) is None:
+        return None
+    # Equal source IDs from two tenants or sites are two openings' numbers.
+    unrelated_ids = other_scope(first_native, second_native) and not (
+        first_ids & second_ids
+    )
+
     first_req = stable_requisition_key(first)
     second_req = stable_requisition_key(second)
-    if first_req and second_req:
-        return "requisition_id" if first_req == second_req else None
+    first_raw = first.get("source_url", "")
+    second_raw = second.get("source_url", "")
+    first_url = comparison_url(first_raw, non_specific_urls=non_specific_urls)
+    second_url = comparison_url(second_raw, non_specific_urls=non_specific_urls)
+    first_linked = url_requisitions(first_raw)
+    second_linked = url_requisitions(second_raw)
 
-    first_url = posting_specific_url_key(first, non_specific_urls=non_specific_urls)
-    second_url = posting_specific_url_key(second, non_specific_urls=non_specific_urls)
+    same_requisition = (
+        bool(first_req)
+        and first_req == second_req
+        # Only one shared posting page can tie unrelated numbers together.
+        and not (unrelated_ids and not (first_url and first_url == second_url))
+    )
+    if same_requisition or _same_workday_requisition(
+        first_linked, second_linked, (first_req, second_req)
+    ):
+        if separated_by_place(
+            first_url,
+            second_url,
+            first_linked,
+            second_linked,
+            first.get("location", ""),
+            second.get("location", ""),
+        ):
+            return None
+        return "requisition_id"
+    if first_req and second_req:
+        return None
+    first_icims = icims_linked(first_raw, first.get("extra"))
+    second_icims = icims_linked(second_raw, second.get("extra"))
+    if first_icims and second_icims:
+        # Two posting numbers are two postings, whatever their titles say.
+        return "source_url" if first_icims & second_icims else None
     if first_req or second_req:
         if first_url and second_url and first_url == second_url:
             return "source_url"
@@ -471,6 +930,7 @@ def posting_match_reason(
         first_fallback.strip("|")
         and first_fallback == second_fallback
         and not (first_url and second_url)
+        and not unrelated_ids
     ):
         return "company+title+location"
     return None
@@ -499,6 +959,7 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
     by_requisition: dict[str, list[dict]] = defaultdict(list)
     by_key: dict[str, list[dict]] = defaultdict(list)
     by_url: dict[str, list[dict]] = defaultdict(list)
+    by_linked: dict[tuple[str, str, str], list[dict]] = defaultdict(list)
     report = []
     ordered_rows = list(rows)
     input_positions = {
@@ -510,13 +971,16 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
     def index_row(row: dict) -> None:
         requisition = stable_requisition_key(row)
         key = fallback_posting_key(row)
-        url = posting_specific_url_key(row, non_specific_urls=non_specific_urls)
+        url = comparison_url(row.get("source_url", ""), non_specific_urls=non_specific_urls)
         if requisition:
             by_requisition[requisition].append(row)
         if key.strip("|"):
             by_key[key].append(row)
         if url:
             by_url[url].append(row)
+        for linked in url_requisitions(row.get("source_url", "")):
+            if linked[0] in ("workday", "icims"):
+                by_linked[linked].append(row)
 
     if any(_has_source_metadata(row) for row in ordered_rows):
         ordered_rows.sort(key=_source_row_sort_key)
@@ -525,7 +989,7 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
         _ensure_source_provenance(row)
         requisition = stable_requisition_key(row)
         key = fallback_posting_key(row)
-        url = posting_specific_url_key(row, non_specific_urls=non_specific_urls)
+        url = comparison_url(row.get("source_url", ""), non_specific_urls=non_specific_urls)
 
         existing = None
         matched_on = None
@@ -540,6 +1004,16 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
                 candidates.extend(by_key.get(key, ()))
         elif key.strip("|"):
             candidates.extend(by_key.get(key, ()))
+        for linked in sorted(url_requisitions(row.get("source_url", ""))):
+            candidates.extend(by_linked.get(linked, ()))
+        if url:
+            # The row showing this very page is preferred over its siblings.
+            candidates.sort(
+                key=lambda item: comparison_url(
+                    item.get("source_url", ""), non_specific_urls=non_specific_urls
+                )
+                != url
+            )
 
         checked: set[int] = set()
         for candidate in candidates:
@@ -566,6 +1040,7 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
             if not existing.get(col) and row.get(col):
                 existing[col] = row[col]
                 merged_fields.append(col)
+        _keep_alternate_posting(existing, row)
         _merge_source_provenance(existing, row)
         if merged_fields:
             index_row(existing)
@@ -596,6 +1071,24 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
     return kept, report
 
 
+def _keep_alternate_posting(existing: dict, duplicate: dict) -> None:
+    """Remember a merged copy's location or application page when it differs."""
+
+    extra = existing.get("extra")
+    if not isinstance(extra, dict) or not _has_source_metadata(existing):
+        return
+    location = str(duplicate.get("location") or "").strip()
+    link = str(duplicate.get("source_url") or "").strip()
+    new_location = location and _squash(location) != _squash(existing.get("location", ""))
+    new_link = page_mark(link) not in ("", page_mark(existing.get("source_url", "")))
+    if not (new_location or new_link):
+        return
+    alternates = list(extra.get("alternate_postings") or ())
+    entry = {"location": location, "url": link}
+    if entry not in alternates and len(alternates) < _MAX_ALTERNATE_POSTINGS:
+        extra["alternate_postings"] = [*alternates, entry]
+
+
 def _requisition_key(provider: str, scope: str, native_id: str) -> str:
     normalized_provider = _squash(provider).replace(" ", "_")
     normalized_scope = _squash(scope).replace(" ", "_") or "global"
@@ -603,6 +1096,18 @@ def _requisition_key(provider: str, scope: str, native_id: str) -> str:
     if not normalized_provider or not normalized_id:
         return ""
     return f"{normalized_provider}|{normalized_scope}|{normalized_id}"
+
+
+def _without_repost_suffix(requisition: str) -> str:
+    stem = _REPOST_SUFFIX.sub("", requisition)
+    return requisition if _YEAR_STEM.fullmatch(stem) else stem
+
+
+def is_truncated_requisition(recorded: str, current: str) -> bool:
+    """Whether ``recorded`` is ``current`` as earlier releases cut it short,
+    reading a requisition's serial number as a repost suffix."""
+
+    return current.startswith(f"{recorded}-") and recorded.count("|") == current.count("|")
 
 
 def _ats_url_requisition(url: str) -> tuple[str, str, str] | None:
@@ -643,7 +1148,7 @@ def _ats_url_requisition(url: str) -> tuple[str, str, str] | None:
         match = re.search(r"_([A-Za-z]+\d[A-Za-z0-9-]*)$", segments[-1])
         if match:
             scope = f"{host.split('.', 1)[0]}:{segments[0] if segments else ''}"
-            native_id = re.sub(r"(?<=\d)-\d+$", "", match.group(1))
+            native_id = _without_repost_suffix(match.group(1))
             return "workday", scope, native_id
     if _ORACLE_HCM_HOST.fullmatch(host) and _has_valid_port(parts):
         lowered = [segment.casefold() for segment in segments]

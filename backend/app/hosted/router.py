@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import asdict
 from datetime import UTC, timedelta
 from urllib.parse import urlencode
 
@@ -23,7 +24,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, undefer
 
 from . import auth_devices, auth_email_limits, auth_throttle
 from .account_deletion import delete_account
@@ -38,6 +39,7 @@ from .dependencies import (
     is_trusted_origin,
     require_trusted_origin,
 )
+from .listing_freshness import describe_jobs
 from .mailer import (
     MailerDeliveryError,
     password_reset_message,
@@ -71,6 +73,7 @@ from .schemas import (
     CompanyResponse,
     CompanyWatchResponse,
     EmailRequest,
+    ListingFreshnessResponse,
     MatchListResponse,
     MatchReason,
     MatchResponse,
@@ -1313,6 +1316,38 @@ def put_watchlist(
     return [_watch_response(watch) for watch in watches]
 
 
+# The evidence columns are deferred; load them with the page, not row by row.
+_FRESHNESS_COLUMNS = (
+    undefer(HostedJob.source_key),
+    undefer(HostedJob.last_direct_seen_at),
+)
+
+
+def _match_responses(db: Session, rows, now) -> list[MatchResponse]:
+    """Build responses; listing freshness costs at most two queries a page.
+
+    It is an extra: if reading it fails, for any reason, the matches and any
+    change already saved are still returned, without it.
+    """
+
+    responses = [_match_response(match, job) for match, job in rows]
+    try:
+        described = describe_jobs(db, [job for _match, job in rows], now=now)
+    except Exception as exc:
+        # The rollback can fail too, on the connection that failed the read.
+        with suppress(Exception):
+            db.rollback()
+        logger.warning(
+            "Listing freshness is unavailable for this response (%s).",
+            type(exc).__name__,
+        )
+        return responses
+    for response, freshness in zip(responses, described):
+        if freshness is not None:
+            response.listing_freshness = ListingFreshnessResponse(**asdict(freshness))
+    return responses
+
+
 def _match_response(match: UserJobMatch, job: HostedJob) -> MatchResponse:
     return MatchResponse(
         id=match.id,
@@ -1368,6 +1403,7 @@ def list_matches(
     offset: int = Query(default=0, ge=0, le=MATCH_MAX_OFFSET),
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
 ) -> MatchListResponse:
     if view not in MATCH_VIEWS:
         raise HTTPException(status_code=400, detail="Unsupported match view.")
@@ -1384,8 +1420,9 @@ def list_matches(
         .order_by(UserJobMatch.matched_at.desc(), UserJobMatch.id.desc())
         .limit(limit)
         .offset(offset)
+        .options(*_FRESHNESS_COLUMNS)
     ).all()
-    items = [_match_response(match, job) for match, job in rows]
+    items = _match_responses(db, rows, services.clock())
     return MatchListResponse(
         items=items,
         limit=limit,
@@ -1402,6 +1439,7 @@ def _owned_match(db: Session, user_id, match_id):
         select(UserJobMatch, HostedJob)
         .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
         .where(UserJobMatch.id == match_id, UserJobMatch.user_id == user_id)
+        .options(*_FRESHNESS_COLUMNS)
     ).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Match not found.")
@@ -1413,9 +1451,10 @@ def get_match(
     match_id: uuid.UUID,
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
 ) -> MatchResponse:
-    match, job = _owned_match(db, identity.user.id, match_id)
-    return _match_response(match, job)
+    row = _owned_match(db, identity.user.id, match_id)
+    return _match_responses(db, [row], services.clock())[0]
 
 
 @router.patch("/matches/{match_id}", response_model=MatchResponse)
@@ -1450,7 +1489,7 @@ def update_match(
             match.applied_at = now
     match.updated_at = now
     db.commit()
-    return _match_response(match, job)
+    return _match_responses(db, [(match, job)], now)[0]
 
 
 @router.post(

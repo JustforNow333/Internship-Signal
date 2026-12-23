@@ -60,6 +60,7 @@ export function normalizeMatch(record) {
     posting_date: record.posting_date || null,
     deadline: record.deadline || null,
     detected_at: record.matched_at,
+    listing_freshness: record.listing_freshness || null,
     last_matched_at: record.last_matched_at,
     no_longer_matches_at: record.no_longer_matches_at || null,
     saved_at: record.saved_at || null,

@@ -37,6 +37,7 @@ from app.hosted.models import (
 )
 from sqlalchemy import event, func, select, text
 
+from tests.legacy_keying import legacy_keying  # noqa: F401 - pytest fixture
 from tests.test_hosted_identity_shadow import (  # noqa: F401 - helpers and fixtures
     FEED_KEY,
     WORKDAY_URL,
@@ -983,7 +984,8 @@ def _collision_steps(database, catalog, clock, *, resolution):
 
 
 def test_collision_overwrite_is_counted_when_written_then_only_observed(
-    database, catalog, clock
+    database, catalog, clock,
+    legacy_keying,
 ) -> None:
     first, again = _collision_steps(database, catalog, clock, resolution=False)
 
@@ -1031,7 +1033,8 @@ def test_enforced_resolution_observes_a_collision_without_writing_it(
 
 @pytest.mark.parametrize("resolution", [False, True])
 def test_stale_url_derived_key_is_a_same_posting_mismatch(
-    database, catalog, clock, resolution
+    database, catalog, clock, resolution,
+    legacy_keying,
 ) -> None:
     # The first sighting's URL named R8 while the native requisition was R7.
     run(
@@ -1056,7 +1059,8 @@ def test_stale_url_derived_key_is_a_same_posting_mismatch(
 
 @pytest.mark.parametrize("resolution", [False, True])
 def test_unowned_replacement_is_counted_when_written_then_only_observed(
-    database, catalog, clock, resolution
+    database, catalog, clock, resolution,
+    legacy_keying,
 ) -> None:
     run(database, catalog, clock, [direct_job(1, requisition="R1", id="x")], "a", resolution=resolution)
     first, again = (
@@ -1083,7 +1087,8 @@ def test_unowned_replacement_is_counted_when_written_then_only_observed(
 
 @pytest.mark.parametrize("resolution", [False, True])
 def test_a_row_naming_its_target_and_another_job_is_uncertain(
-    database, catalog, clock, resolution
+    database, catalog, clock, resolution,
+    legacy_keying,
 ) -> None:
     run(
         database,
@@ -1123,7 +1128,8 @@ def test_a_row_naming_its_target_and_another_job_is_uncertain(
 
 @pytest.mark.parametrize("resolution", [False, True])
 def test_identical_requisition_text_in_another_scope_is_never_a_mismatch(
-    database, catalog, clock, resolution
+    database, catalog, clock, resolution,
+    legacy_keying,
 ) -> None:
     run(
         database,
@@ -1161,7 +1167,8 @@ def test_identical_requisition_text_in_another_scope_is_never_a_mismatch(
 
 @pytest.mark.parametrize("resolution", [False, True])
 def test_mismatch_classification_never_changes_decisions_or_writes(
-    database, catalog, monkeypatch, resolution
+    database, catalog, monkeypatch, resolution,
+    legacy_keying,
 ) -> None:
     def scenario():
         clock = MutableClock()
@@ -1308,7 +1315,7 @@ def test_direct_row_never_resolves_to_a_backstop_job_through_a_url_alone(
 # --- Guards -------------------------------------------------------------------
 
 
-def test_target_contention_and_batch_ambiguity_fall_back(database, catalog, clock) -> None:
+def test_target_contention_and_batch_ambiguity_fall_back(database, catalog, clock, legacy_keying) -> None:
     seed(database, catalog, clock, [direct_job(1, requisition="R1", id="x1"), direct_job(5, requisition="R5", id="x5")], "a")
 
     contended = enforce(
@@ -1509,10 +1516,16 @@ def test_advisory_lock_timeout_fails_cleanly_and_a_retry_succeeds(
         with pytest.raises(ImportLockUnavailable):
             enforce(database, catalog, clock, [direct_job(1, id="B")], "b")
         assert time.monotonic() - started < 10
-        # The legacy and diagnostic paths never take the lock.
-        diagnostic = seed(database, catalog, clock, [direct_job(2, requisition="R2", id="C")], "c")
-        assert diagnostic.identity_resolution.mode == "shadow"
+        # Every import takes the lock: which row a posting belongs to depends
+        # on the other rows, so two imports must not decide at once.
+        with pytest.raises(ImportLockUnavailable):
+            seed(database, catalog, clock, [direct_job(2, requisition="R2", id="C")], "c")
         holder.execute(UNLOCK_SQL)
+
+    diagnostic = seed(
+        database, catalog, clock, [direct_job(2, requisition="R2", id="C")], "c", retry_failed=True
+    )
+    assert diagnostic.identity_resolution.mode == "shadow"
 
     with database.session_factory() as db:
         failed = db.scalar(
@@ -1558,7 +1571,8 @@ def _legacy_scenario(database, catalog, *, shadow: bool, resolution: bool) -> li
 
 
 def test_disabled_resolution_keeps_jobs_matches_and_notifications_identical(
-    database, catalog
+    database, catalog,
+    legacy_keying,
 ) -> None:
     legacy_results = _legacy_scenario(database, catalog, shadow=False, resolution=False)
     legacy = _state(database)
@@ -1592,7 +1606,8 @@ def test_disabled_resolution_keeps_jobs_matches_and_notifications_identical(
 
 
 def test_diagnostic_import_transaction_is_statement_identical_to_legacy(
-    database, catalog
+    database, catalog,
+    legacy_keying,
 ) -> None:
     def capture(*, shadow: bool) -> list[str]:
         statements: list[str] = []
@@ -1622,13 +1637,12 @@ def test_diagnostic_import_transaction_is_statement_identical_to_legacy(
 
     assert diagnostic[: len(legacy)] == legacy
     assert diagnostic[len(legacy)].startswith("SET LOCAL lock_timeout")
-    joined = "\n".join(diagnostic).casefold()
-    assert "pg_advisory" not in joined
     assert "hosted_job_identities" not in "\n".join(legacy).casefold()
 
 
 def test_diagnostic_decisions_match_enforced_decisions_on_equivalent_fixtures(
-    database, catalog
+    database, catalog,
+    legacy_keying,
 ) -> None:
     def build(*, resolution: bool):
         clock = MutableClock()

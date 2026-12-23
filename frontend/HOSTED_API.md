@@ -76,6 +76,13 @@ an `{items, limit, offset, total, has_more}` envelope; `getMatchView(view)`
 loads every page. `view=applied` returns every applied match, including
 dismissed, closed, and no-longer-matching ones.
 
+Match objects also carry `listing_freshness` (`null` for a closed listing):
+`{state: "recent"|"stale"|"unknown", seen_at, seen_via:
+"employer"|"job_list"|null, employer_check_degraded}`. It is display only: the UI shows one line on the
+card and an explanation in the drawer, treats a missing field as nothing to
+show, and never words a sighting as proof a role is open or a gap as proof it
+closed.
+
 `PATCH` accepts strict-boolean `saved`, `dismissed`, and `applied`, with at
 least one present. `applied=true` stamps server time once and keeps the
 original date on repeat; `applied=false` clears it. Undo after unmarking sends

@@ -29,8 +29,9 @@ transactionally.
 Alembic revision `20260802_0002` adds:
 
 - `hosted_jobs`, with a UUID primary key and unique immutable
-  `watcher_job_id`. The watcher-generated ID is the sole hosted job identity;
-  the hosted backend does not recalculate identity or deduplicate postings.
+  `watcher_job_id`. The ID names a company, title and city, so it is a hint and
+  not an opening's identity; see
+  [Which row a posting updates](#which-row-a-posting-updates).
 - `hosted_job_import_runs`, with one unique SHA-256 `source_fingerprint`,
   nonnegative outcome counters, and checked
   `running`/`succeeded`/`failed` completion state.
@@ -40,7 +41,8 @@ Alembic revision `20260802_0002` adds:
 
 Posting text uses PostgreSQL `TEXT`; bounded public provenance uses JSONB.
 Only an allowlist of adapter type, direct/backstop type, public requisition ID,
-and merged public adapter labels is retained. Watcher `extra` objects, source
+the source's own posting scope (tenant or site), merged public adapter labels
+and alternate posting pages is retained. Watcher `extra` objects, source
 URLs, credentials, headers, health data, alumni data, and raw payloads are never
 copied into provenance.
 
@@ -78,6 +80,101 @@ ordinary change detection; job identity, lifecycle, and dedupe are unchanged.
 Structural final-job failures remain a broad `invalid_final_jobs` CLI error.
 Operator failure records append only an allowlisted structural subreason and
 never posting data or source identifiers.
+
+### Which row a posting updates
+
+An import looks among the rows of the posting's ID family
+(`hosted/row_ownership.py`) and writes into one only on **positive proof** that
+it is the same opening:
+
+- an ID both name: a requisition or posting ID in both URLs, or an employer
+  source's own ID within one tenant or site;
+- the same posting page;
+- an identity tracking recorded for that row (requisition or list listing ID)
+  that the row's present content can still be;
+- or, when neither side has any ID or posting page, the same company, title and
+  complete location (there is nothing else to tell them apart by).
+
+A contradiction (two requisition numbers, two posting pages of one site, two
+separately posted places) always wins. The one exception: a list that keeps a
+listing ID may change its link, but never across an ID contradiction or two
+places with none in common.
+
+**What a sighting leaves out stays.** A later sighting of a row replaces what it
+states and keeps what it omits: the source's own ID (with its adapter and scope,
+for a sighting by the same adapter; the scope alone when the same adapter repeats
+the same number without it, however it now spaces or capitalizes the number),
+the posting page, and a merged copy's iCIMS number. What comes back takes the
+room of other places and pages, so a row's provenance still fits its 4,096
+bytes. So a surviving link cannot erase the evidence that would expose a
+different opening next time. Finding neither proof nor contradiction
+is **not** a match: the posting gets its own row, under a suffixed ID, so it
+cannot rewrite another opening, inherit a user's saved, dismissed or applied
+state, or go unannounced. The new row holds that posting's own evidence, so the
+next sighting matches it instead of adding another.
+
+The cost is deliberate: a posting whose evidence changes beyond recognition (a
+move to a new domain or ATS, a job list linking a different site, a sighting that
+lost its link) can appear twice and alert twice. The
+`HOSTED-JOB-OWNERSHIP ... unproven=N` summary counts such inserts.
+
+A limit nothing in the evidence can remove: a row that never held a source
+number is matched by its page alone, so a different opening later reported on
+that same page takes the row over. That is the same event as a job-list copy
+first, then the employer's own number, which must match. It needs a sighting
+whose own number differs from the number its page names, and a numbered row is
+never taken over this way.
+
+A source's own ID is scoped by the tenant or board of its page
+(`workday:<tenant>`, `greenhouse:<board>`), else by the site of its page (the
+host with a leading `www`, `careers` or `jobs` label dropped; a landing or
+search page is not a posting page of that site), and by `source_scope` when the
+source states one. A scope only one side states is ignored only where a board
+or posting page already places the number. Equal numbers in
+two scopes are two openings, in collection dedupe as in the importer.
+
+What stored evidence cannot decide, and what happens then:
+
+- Two openings of one company, title and place, neither with an ID nor a
+  posting page, are one row.
+- Two sightings with the same source ID and adapter and no differing
+  `source_scope`, both without a link or both showing the same site's landing
+  page, are treated as one.
+- A source ID the importer does not store (anything but letters, digits and
+  `_.:-`) on a posting with no page leaves its row looking unidentified.
+- A list that keeps a listing ID while linking somewhere else is believed to
+  mean the same opening, unless IDs or places contradict.
+- A sighting with no ID, on a page that two rows show, updates one of them; the
+  page cannot say which. Neither row's ID changes.
+- A company moved to another adapter numbers its openings anew: a sighting by the
+  new adapter without an ID does not keep the old adapter's number.
+- Greenhouse, Lever, Ashby, SmartRecruiters and Workable posting IDs are taken
+  to be unique across that vendor's boards when two links name the same one.
+- What a row showed before an earlier release overwrote it, and what a sent
+  alert said, are not stored.
+- Collection, before import, still folds a sighting with no ID and no posting
+  page into a same-titled posting at the same place; it carries nothing that
+  could keep it apart.
+
+#### Rolling back to a release without this rule
+
+Releases up to `e153c88f` find a row by `watcher_job_id` alone, so **any import
+they run can overwrite one opening's row, and with it users' saved and applied
+states, with another**. No migration separates the releases and the old web and
+delivery code read the newer rows unchanged, so the order is:
+
+1. Pause every import entry point: the `hosted-collection` cron (change its
+   schedule; never clear it) and any operator run of
+   `python -m app.hosted.import_snapshot` or `collect_and_import`. Nothing else
+   writes job rows.
+2. Wait until no import is running:
+   `SELECT count(*) FROM hosted_job_import_runs WHERE status = 'running';`
+3. Redeploy the earlier release to every service, still with collection paused.
+4. Keep it paused until a fixed release is deployed; then resume.
+
+While paused no new openings arrive; the site and already queued alerts keep
+working. An import that did run under the old release is not undone by rolling
+forward: restore the affected rows from a backup taken before the rollback.
 
 ### Identity and source-evidence shadow tracking
 
@@ -129,8 +226,11 @@ requisition when present, so a URL never overrides one), X is open and not
 superseded, X owns at most one requisition per provider scope and none that
 the row contradicts, X owns no requisition unless the row carries one (a
 backstop sighting of a direct job excepted), and no other row in the batch
-resolves to X or carries X's `watcher_job_id`. Anything else takes the legacy
-path.
+resolves to X or carries X's `watcher_job_id`. An enforced import also requires
+X to pass the importer's own proof that the posting may be written into it
+([Which row a posting updates](#which-row-a-posting-updates)); the resolver
+chooses among proven rows and never writes past that rule
+(`reject_target_unproven`). Anything else takes ordinary placement.
 
 A resolved row goes through the ordinary update branch for X, including
 backstop-over-direct precedence and its verified-closure rule. X keeps its
@@ -158,7 +258,8 @@ legacy_requisition_mismatch_updated=... legacy_requisition_collision_updated=...
 ```
 
 (shown wrapped; it is one line). `mode=enforced` reports applied decisions
-(`resolved` equals `would_resolve`). `legacy_requisition_mismatch` counts rows
+(`resolved` is `would_resolve` less `reject_target_unproven`; shadow mode does
+not apply that last check). `legacy_requisition_mismatch` counts rows
 whose legacy target (the job their `watcher_job_id` names) owns a requisition
 the row does not carry, in a provider scope where the row carries one. It
 counts a state observed in this import, usually one an earlier import left,
@@ -228,6 +329,23 @@ accepted only with `applied=true` and cannot be `null`. Invalid payloads return
 HTTP 422 and change nothing. Alembic revision `20261119_0011` adds the nullable
 `applied_at` column and the partial index
 `ix_hosted_user_job_matches_user_applied`.
+
+**Listing freshness (display only).** Match responses carry
+`listing_freshness`, `null` for a closed listing (or if reading it failed),
+else `state` (`recent`/`stale`/`unknown`), `seen_at`, `seen_via`
+(`employer`/`job_list`/`null`), and `employer_check_degraded`. `recent` means
+this posting was collected within 48 hours (collection runs about every two
+hours). An employer listing is dated only by the employer source's own
+sighting (`last_direct_seen_at`): a job-list row never counts for it, even one
+that moved `last_seen_at`, since the two can share only the legacy ID. A
+job-list listing is dated by the collection time of the run that last saw it,
+so a replayed snapshot keeps its date. `last_seen_at` alone can show a listing
+is old, never that it is recent. Coverage is degraded when every recorded
+attempt on the listing's current employer source in the last 24 hours failed,
+was skipped, or was partial. The evidence is written only while identity
+shadow is enabled; without it the answer is `unknown`. At most two extra
+queries per page; no writes. Nothing in matching, ranking, notifications,
+lifecycle, or import reads it (`app/hosted/listing_freshness.py`).
 
 Saved, Dismissed, and Applied are independent. Applied changes never touch
 `saved_at`, `dismissed_at`, `matched_at`, `last_matched_at`,
@@ -635,6 +753,60 @@ one native namespace. Identifiers in different namespaces are not compared, a
 row's own native and derived identifiers count as one requisition, and rows with
 no identifier do not count. Rule 1 (equal native keys) is unaffected.
 
+**Scope and location (conservative vetoes).** A requisition number is only
+meaningful inside its provider and tenant, and one posting page names one
+location, so equal numbers stop proving a pair, under either rule, when positive
+evidence conflicts. This only ever adds alerts; nothing it decides is a proof.
+
+- `reject_scope_conflict`: both rows' URLs name a hiring-system tenant, and not
+  the same one. The tenant is the provider's account or board in the URL; for
+  Workday it is the first label of a `myworkdayjobs.com` host or the path segment
+  after `/recruiting/` on `myworkdaysite.com` (so a different career site or
+  locale prefix of one tenant is not a conflict, and data-centre labels such as
+  `wd1` and `wd5` are not compared). Rule 1's equal native IDs are then the same
+  number in two ID spaces. A URL whose hiring system is not recognized (a custom
+  careers site, a fragment ID) names no tenant and cannot conflict, and neither
+  does an ID that only a query value supplies (`?gh_jid=`): the scope of such a
+  URL is its host, not a board.
+- `reject_scope_unknown`: equal native numbers with nothing showing one scope.
+  The two rows must show one posting page, or state no differing `source_scope`
+  and either name one tenant in both URLs or come from one configured direct
+  source, stating one scope or none, with both links on one board or one
+  employer site. A hiring platform's host with no board in the link is nobody's
+  site. A source key is a company and an adapter and can cover several tenants
+  and sites (`greenhouse_tokens`, a changed board), so it proves no scope alone.
+- `reject_location_conflict`: the two rows are not on one page, and every entry of
+  both location texts reads as `City, Region` and no place of one is a place of
+  the other. A place is its city (all its words, in their order) plus its
+  region; the same place has the same city and a region that is equal or missing
+  on either side (`Miami, FL`, `Miami` is unreadable, `Miami, USA` and
+  `Miami, FL, United States` match; `North Miami, FL`, `Miami, OH`,
+  `Forest Lake, IL` against `Lake Forest, IL` and `Richmond, Virginia` against
+  `Richmond, West Virginia` do not). A third part is usually a country, so
+  `Toronto, Ontario, Canada` is `Toronto, Ontario` but not `Toronto, Quebec`. One requisition posted for
+  Westlake, TX and Covington, KY is two postings. Entries are separated by `;`,
+  `•`, `|`, a line break, ` / ` or ` & `; ` and ` / ` or ` split an entry only
+  when each piece reads as a place on its own (`Austin, TX and Dallas, TX`), not
+  inside a place name that contains the word (a closed list: `Trinidad and
+  Tobago`, `Brighton and Hove`, `Saint Kitts and Nevis`, `Newfoundland and
+  Labrador` and similar; any other conjunction inside a location, such as the
+  region `WA or OR`, is unreadable). Spacing, including non-breaking spaces, is
+  normalized before any of this. A
+  location that is missing, a placeholder (`2 Locations`, `Remote, US`), carries
+  digits, starts with an abbreviation (`SF, NYC`, `nyc, NY`, `US, NC, Durham`),
+  has a region that is only punctuation (`Miami, ---`), or lists any entry that
+  does not read as a place is no evidence: it neither conflicts nor adds proof, and the
+  pair stays on its requisition proof. `Texas` and `TX` are not matched, so a
+  spelling difference alerts.
+- One page is one posting, whatever its location text says. A URL is one page
+  only when it names the posting itself: a recognized posting route (the table
+  above, including iCIMS), or a posting-specific URL that carries the row's own
+  requisition (in its path, or as its Greenhouse `gh_jid` parameter), and an iCIMS
+  route whose number is the row's own requisition even when it looks like a year.
+  A search or landing URL shared by two rows is not one page, and neither is a
+  route under a search path (`/search/<term>`) whose last segment merely equals
+  the requisition.
+
 Title, location and company never prove anything. A URL contradicted by the row's
 native ID is no evidence, a URL alone is no evidence (`reject_generic_url` counts a
 pair that shares one without rule 2 proof), and a job owning
@@ -668,6 +840,15 @@ absence) and strictly before N's `first_seen_at`. N may be direct or backstop.
 Failed, incomplete, truncated, degraded or unknown-completeness observations,
 backstop-feed observations and observations at either boundary instant are not
 absence. An absence only ever makes a pair notify.
+
+**What was sent must be known.** Job rows are mutable and a sent alert keeps no
+copy of what it said, so a sent prior withholds only when identity tracking shows
+what its row held: every requisition recorded for the row is one the row still
+names, in the same provider and tenant (never the bare number), every recorded
+URL is the row's current page or shares a linked ID, and at least one record was
+made before the send. Anything else notifies (`reject_unverified_history`).
+This is evidence about the row, not proof of the message's content: a sighting
+that left no identity record cannot be ruled out.
 
 **Only a notification already sent withholds an item.** Sent is terminal, so no
 later cancellation can leave the user with neither email. A pending notification
@@ -758,7 +939,9 @@ deferred_pending=... deferred_same_run=...
 reject_requisition_conflict=... reject_derived_conflict=...
 reject_native_url_disagreement=... reject_generic_url=... reject_title_only=...
 reject_shared_url=... reject_ambiguous_requisition=... reject_requisition_reused=...
-reject_retitle_unconfirmed=... ignored_cancelled=... ignored_undeliverable=...
+reject_retitle_unconfirmed=... reject_scope_conflict=... reject_location_conflict=...
+reject_scope_unknown=... reject_unverified_history=...
+ignored_cancelled=... ignored_undeliverable=...
 no_prior=... retitled=...
 ```
 
@@ -779,6 +962,10 @@ change whether an item is created. `retitled` counts suppressions across a chang
 title, the decisions worth sampling. The post-import audit reports enforced
 suppressions as `new_opening_guard_suppressed` (always present, 0 when off), not
 `new_opening_missing_notification`, which still reports every other missing alert.
+The credit comes from the withholding the import itself recorded, so it holds
+even when the user paused alerts, dismissed the match, or the job closed between the
+import's commit and the audit's read; a match that is no longer eligible is
+otherwise still counted as `new_opening_suppressed`, as before.
 
 **Rollout (performed by humans, never by agents).** Deploy with both flags unset (no
 behavior change); set the shadow flag on `hosted-collection` and the web service;
@@ -792,9 +979,12 @@ withheld stays `empty`. There is no data to undo and no migration.
 
 **Known limitations.**
 
-- Evidence is read from each row's current fields; a row a legacy update
-  overwrote compares as its newest posting, so a sent alert for its older posting
-  can cover the newer one.
+- Evidence is read from each row's current fields. A row a legacy update
+  overwrote compares as its newest posting; its sent alert withholds nothing if
+  identity tracking recorded the older posting, and can cover the newer one only
+  if it did not. An immutable copy of what each alert said, captured when it is
+  rendered (a nullable column, unknown meaning notify), would close this; it
+  needs a migration that has not been made.
 - A reused identifier whose two openings keep the same title (modulo added or
   dropped words), or whose changed-title rows still share at least half their text,
   is withheld (the residual false-suppression risk). A substantive retitle without
@@ -1070,6 +1260,23 @@ other options. Runs are recorded in `hosted_job_import_runs` with
 distinguishes scheduled collection from an operator's manual
 `collection_snapshot` replay. The summary line reports `mode=standard` or
 `mode=backfill`.
+
+**Workday hold.** `WATCHER_WORKDAY_ACCESS=hold`, set on the collection service
+only, stops every Workday request from the next run; removing the variable
+restores them. Do not leave it blank: an empty or unknown value fails the run
+with `invalid_workday_setting`. During a hold the summary line reports
+`workday_attempted=0` and `workday_held=N`. Nothing is closed because of the
+hold, and GitHub feeds keep supplying the employers they list. Postings seen only
+through Workday stop being refreshed, so after seven days recent-openings
+catch-up no longer presents them; they remain on the dashboard.
+
+A hold does not change how jobs are matched or imported. With the Workday copy
+absent, a feed listing whose title or location differs from the stored Workday
+posting becomes a second job and a second alert, and lifting the hold can do the
+same. This is an accepted limitation (a missed opening costs more than a
+repeated alert), not a resolved defect. Do not hide the repeats with a silent
+backfill, which would also hide genuine new postings. See `WATCHER_SPEC.md`
+section 4.
 
 **It does not touch legacy watcher state.** Collection in `watcher.collection`
 is network and parsing only: no seen store is opened, no source-health or

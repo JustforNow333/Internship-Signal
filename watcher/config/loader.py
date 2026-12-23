@@ -24,6 +24,7 @@ from .env import (
     analysis_cache_enabled,
     load_collection_concurrency,
     resolve_analysis_cache_path,
+    workday_access_mode,
 )
 from .models import (
     WORKDAY_DETAIL_INTERNSHIP,
@@ -100,6 +101,8 @@ def load_watchlist(path: str | Path = DEFAULT_WATCHLIST_PATH) -> WatcherConfig:
     _validate_github_source_uniqueness(
         (*github_listing_sources, *(_legacy_github_source(url) for url in github_listing_urls))
     )
+    # Validated here so a bad value fails before anything is collected.
+    workday_access_mode()
     target_roles = frozenset(_string_tuple(defaults.get("target_roles", ("swe",))))
     min_score = _validated_min_score(defaults.get("min_score"))
 

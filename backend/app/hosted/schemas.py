@@ -301,6 +301,15 @@ class MatchReason(BaseModel):
     value: str | None = None
 
 
+class ListingFreshnessResponse(BaseModel):
+    """Display-only evidence of how recently an open listing was observed."""
+
+    state: Literal["recent", "stale", "unknown"]
+    seen_at: datetime | None = None
+    seen_via: Literal["employer", "job_list"] | None = None
+    employer_check_degraded: bool = False
+
+
 class MatchResponse(BaseModel):
     id: uuid.UUID
     job_id: uuid.UUID
@@ -323,6 +332,8 @@ class MatchResponse(BaseModel):
     saved_at: datetime | None
     dismissed_at: datetime | None
     applied_at: datetime | None
+    # Additive; null for a closed listing.
+    listing_freshness: ListingFreshnessResponse | None = None
 
 
 class MatchListResponse(BaseModel):

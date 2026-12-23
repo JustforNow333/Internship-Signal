@@ -21,6 +21,15 @@ A URL by itself proves nothing, however specific it looks, and neither does an
 ID on a site whose hiring system is not recognized. A derived requisition that
 is no posting ID still conflicts with a different one, but it never proves.
 
+A requisition number is only meaningful inside its provider and tenant, and a
+posting page names one location. Equal numbers therefore stop proving a pair when
+positive evidence conflicts: the two URLs name different hiring-system tenants or
+providers (``scope_conflict``), or the pair is not on one page and its locations
+are all readable places sharing none (``location_conflict``: one requisition
+posted for Westlake and for Covington). A URL of an unrecognized hiring system
+names no tenant, and missing, placeholder or unreadable location text never
+conflicts and never adds proof either.
+
 A URL, or a requisition derived from URLs, that the company's stored rows show
 naming conflicting requisitions proves nothing for either row of a pair.
 
@@ -30,6 +39,20 @@ a missed one only repeats it. For the same reason a changed title (more than
 added or dropped words) is withheld only with positive continuity: comparable
 posting text with at least half its words shared, and no reliable absence of the
 posting from its complete direct source between the two rows.
+
+A requisition number also needs one scope (``scope_unknown``): one posting page;
+or no differing stated ``source_scope``, and either one tenant named by both URLs
+or one configured direct source showing both on one board or employer site. A
+source key is a company and an adapter and proves no scope alone. And because job
+rows are mutable while a sent alert
+keeps no copy of what it said, a sent row counts only if identity tracking
+recorded that requisition or page on it before the email went out
+(``unverified_history``). The record must be in the same provider and tenant as
+the row's content, and the row's recorded history must name no other posting.
+Without identity tracking nothing is withheld.
+
+Two rows whose URLs name different posting IDs are two postings here as they are
+to collection and to the importer, whatever else agrees.
 
 Only a notification already sent withholds an item. Sent is terminal, so no later
 cancellation can leave the user with neither email. A pending notification may
@@ -57,24 +80,38 @@ from __future__ import annotations
 import logging
 import os
 import re
-import unicodedata
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import cached_property
 from typing import NamedTuple
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 from sqlalchemy import and_, literal_column, select, tuple_
 from sqlalchemy.orm import Session
 
 from ..dedupe import (
+    icims_posting,
+    linked_ids,
     norm_location,
     norm_title,
     norm_url,
+    numbering_site,
     posting_specific_url_key,
+    shared_ids,
     stable_requisition_key,
+    url_requisitions,
+)
+from ..posting_identity import content_requisition_keys
+from ..places import (
+    _fold,
+    _places,
+    _word_list,
+    _words,
+    indexes_share_no_place,
+    place_index,
 )
 from .models import (
     HostedJob,
@@ -104,9 +141,11 @@ PROOF_DERIVED = "derived_requisition"
 _PROOF_ORDER = (PROOF_REQUISITION, PROOF_DERIVED)
 
 # Why compared rows did not prove one posting, each reported as ``reject_<name>``.
-# The last three need facts beyond the compared rows' identifiers.
+# Three need facts beyond the compared rows' identifiers.
 REQUISITION_CONFLICT = "requisition_conflict"
 DERIVED_CONFLICT = "derived_conflict"
+SCOPE_CONFLICT = "scope_conflict"
+LOCATION_CONFLICT = "location_conflict"
 NATIVE_URL_DISAGREEMENT = "native_url_disagreement"
 GENERIC_URL = "generic_url"
 TITLE_ONLY = "title_only"
@@ -115,6 +154,8 @@ AMBIGUOUS_REQUISITION = "ambiguous_requisition"
 REQUISITION_REUSED = "requisition_reused"
 RETITLE_UNCONFIRMED = "retitle_unconfirmed"
 NO_EVIDENCE = "no_evidence"
+SCOPE_UNKNOWN = "scope_unknown"
+UNVERIFIED_HISTORY = "unverified_history"
 _REJECTIONS = (
     REQUISITION_CONFLICT,
     DERIVED_CONFLICT,
@@ -125,6 +166,10 @@ _REJECTIONS = (
     AMBIGUOUS_REQUISITION,
     REQUISITION_REUSED,
     RETITLE_UNCONFIRMED,
+    SCOPE_CONFLICT,
+    LOCATION_CONFLICT,
+    SCOPE_UNKNOWN,
+    UNVERIFIED_HISTORY,
 )
 
 # How an earlier notification counts. Only ``SENT`` withholds an item; a repeat of
@@ -166,12 +211,6 @@ _MIN_TEXT_TOKENS = 25
 # roles at one company share little beyond boilerplate. Across production's
 # same-requisition rows, 91% of pairs share at least 90% and only 2% under half.
 _DIFFERENT_TEXT_OVERLAP = 0.5
-_ICIMS_HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.icims\.com")
-_ICIMS_PATH = re.compile(r"/jobs/(\d+)/[^/]+/job")
-# Letters, combining marks and decimal digits of any script form words in titles
-# and text; other numeric symbols (fractions, numerals, circled numbers) do not.
-_WORD_CATEGORIES = frozenset(("L", "M"))
-_DIGIT_CATEGORY = "Nd"
 _YEAR = re.compile(r"(?:19|20)\d\d")
 _MIN_ID_DIGITS = 3
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -199,6 +238,11 @@ _POSTING_ID_FORMATS = {
 }
 # Workday names one posting only under this path segment.
 _WORKDAY_POSTING_ROUTE = "job"
+# Route words of search and listing pages, never of one posting.
+_SEARCH_ROUTE = re.compile(
+    r"(?:(?:jobs?|careers?|positions?)[-_]?)?(?:search|results?|find|browse|listings?)"
+    r"(?:[-_]?(?:jobs?|results?))?|keywords?|query"
+)
 
 
 def _flag_enabled(name: str) -> bool:
@@ -235,19 +279,49 @@ class PostingEvidence:
     # Compared only to report why rows did not prove one posting: a URL by
     # itself never proves.
     url: str = ""
+    # ``url`` when the URL names the posting itself (a recognized posting route, or
+    # a posting-specific URL that carries the requisition), else empty: only such a
+    # page is one posting, whatever its location text says.
+    page: str = ""
     # The native requisition and the URL name different postings.
     contradicted: bool = False
+    # The hiring-system tenant ``derived`` belongs to; requisition numbers repeat
+    # across tenants. Empty when the URL names none.
+    tenant: str = ""
+    # The places the location text names, each as (city words in their order,
+    # the region words it may be known by), when every entry reads as
+    # ``City, Region``; empty for a missing, placeholder or abbreviated
+    # location, which is no evidence either way.
+    places: tuple[tuple[tuple[str, ...], frozenset[frozenset[str]]], ...] = ()
     title: str = ""
     location: str = ""
     title_tokens: frozenset[str] = frozenset()
     # The whole title, normalized only for Unicode form, case and spacing.
     title_text: str = ""
+    # The health key of the direct source that saw the row (company and adapter).
+    source: str = ""
+    # The posting IDs the row's URL, and merged iCIMS copies, name.
+    linked: frozenset[tuple[str, str, str]] = frozenset()
+    # The board or employer site of the URL, and the scope the source states.
+    site: str = ""
+    scope: str = ""
+
+    @cached_property
+    def place_index(self) -> dict[tuple[str, ...], frozenset[frozenset[str]] | None]:
+        return place_index(self.places)
 
     @property
     def native_key(self) -> tuple[str, str] | None:
         if self.namespace and self.requisition:
             return (self.namespace, self.requisition)
         return None
+
+
+# Adapters whose native requisition number the guard may take as proof. Storing
+# another adapter's name, or registering a new one, adds nothing here.
+PROOF_ADAPTERS = frozenset(
+    {"ashby", "greenhouse", "lever", "smartrecruiters", "workable", "workday"}
+)
 
 
 def native_namespace(metadata: object) -> str:
@@ -262,7 +336,8 @@ def native_namespace(metadata: object) -> str:
     adapter = metadata.get("adapter")
     if not isinstance(adapter, str):
         return ""
-    return adapter.strip().casefold()
+    adapter = adapter.strip().casefold()
+    return adapter if adapter in PROOF_ADAPTERS else ""
 
 
 def posting_evidence(
@@ -272,6 +347,8 @@ def posting_evidence(
     title: str = "",
     location: str = "",
     namespace: str = "",
+    source: str = "",
+    extra: object = None,
 ) -> PostingEvidence:
     """Derive one row's evidence from the fields every hosted job stores."""
 
@@ -280,19 +357,33 @@ def posting_evidence(
     normalized = norm_url(raw_url)
     icims = _icims_requisition(normalized)
     derived = stable_requisition_key({"source_url": raw_url}) or icims
-    url = posting_specific_url_key({"source_url": raw_url}) or normalized
+    specific = posting_specific_url_key({"source_url": raw_url})
+    names_posting = _derived_names_posting(derived, raw_url)
+    url = specific or normalized
     return PostingEvidence(
         requisition=requisition,
         namespace=namespace if requisition else "",
         derived=derived,
-        derived_names_posting=_derived_names_posting(derived, raw_url),
+        derived_names_posting=names_posting,
         url=url,
+        page=_page(url, specific, names_posting, requisition, raw_url),
         contradicted=bool(namespace) and _contradicts(requisition, derived),
+        tenant=_tenant(derived, normalized, names_posting),
+        places=_places(location),
         title=norm_title(title),
         location=norm_location(location),
         title_tokens=_words(title),
         title_text=" ".join(_fold(title).split()),
+        source=source,
+        linked=linked_ids(raw_url, extra),
+        site=numbering_site(raw_url),
+        scope=_source_scope(extra),
     )
+
+
+def _source_scope(metadata: object) -> str:
+    scope = metadata.get("source_scope") if isinstance(metadata, Mapping) else None
+    return scope.strip().casefold() if isinstance(scope, str) else ""
 
 
 def compare_postings(candidate: PostingEvidence, prior: PostingEvidence) -> Comparison:
@@ -307,11 +398,20 @@ def compare_postings(candidate: PostingEvidence, prior: PostingEvidence) -> Comp
     if first and second and first[0] == second[0]:
         if first[1] != second[1]:
             return Comparison(REQUISITION_CONFLICT)
-        if not _derived_differ(candidate, prior):
-            return Comparison(SAME, PROOF_REQUISITION)
-        # Equal native IDs vetoed by differing URL-derived IDs in one scope: the
-        # derived conflict is the reason, whether or not a URL contradicts its row.
-        return Comparison(DERIVED_CONFLICT)
+        if _tenants_differ(candidate, prior):
+            # The same number in another tenant or provider is another number.
+            return Comparison(SCOPE_CONFLICT)
+        if _derived_differ(candidate, prior) or _linked_differ(candidate, prior):
+            # Equal native IDs vetoed by differing URL-derived IDs in one scope: the
+            # derived conflict is the reason, whether or not a URL contradicts its row.
+            return Comparison(DERIVED_CONFLICT)
+        if _locations_conflict(candidate, prior):
+            return Comparison(LOCATION_CONFLICT)
+        if not _scopes_agree(candidate, prior):
+            # A requisition number is only meaningful inside its tenant, and an
+            # unknown tenant is not an agreeing one.
+            return Comparison(SCOPE_UNKNOWN)
+        return Comparison(SAME, PROOF_REQUISITION)
 
     same_url = bool(candidate.url) and candidate.url == prior.url
     same_derived = bool(candidate.derived) and candidate.derived == prior.derived
@@ -324,6 +424,10 @@ def compare_postings(candidate: PostingEvidence, prior: PostingEvidence) -> Comp
         and candidate.derived_names_posting
         and prior.derived_names_posting
     ):
+        if _linked_differ(candidate, prior):
+            return Comparison(DERIVED_CONFLICT)
+        if _locations_conflict(candidate, prior):
+            return Comparison(LOCATION_CONFLICT)
         return Comparison(SAME, PROOF_DERIVED)
     # Reported whether or not a native ID contradicts either row's URL.
     if _derived_differ(candidate, prior):
@@ -350,23 +454,136 @@ def _derived_differ(first: PostingEvidence, second: PostingEvidence) -> bool:
     )
 
 
-def _icims_requisition(normalized_url: str) -> str:
-    """iCIMS URLs end in ``/job``, which dedupe treats as a generic segment.
+def _linked_differ(first: PostingEvidence, second: PostingEvidence) -> bool:
+    """The URL contradiction collection and the importer apply."""
 
-    Identity derivation is out of scope for this guard, so the recognition lives
-    here. It is scoped to the portal host: one posting on two portals proves
-    nothing and simply notifies.
+    return shared_ids(first.linked, frozenset(), second.linked, frozenset()) is None
+
+
+def _tenants_differ(first: PostingEvidence, second: PostingEvidence) -> bool:
+    """Both URLs name a tenant, and not the same one."""
+
+    return bool(first.tenant and second.tenant and first.tenant != second.tenant)
+
+
+def _scopes_agree(first: PostingEvidence, second: PostingEvidence) -> bool:
+    """Both show one posting page; or their sources state no different scope,
+    and both URLs name one tenant, or one configured direct source, stating one
+    scope or none, shows both on one board or employer site.
+
+    A source key names a company and an adapter, which may span several tenants
+    and sites, so by itself it never proves the scope of a number.
     """
+
+    if first.page and first.page == second.page:
+        return True
+    if first.scope and second.scope and first.scope != second.scope:
+        return False
+    if first.tenant and first.tenant == second.tenant:
+        return True
+    return (
+        bool(first.source)
+        and first.source == second.source
+        and first.scope == second.scope
+        and bool(first.site)
+        and first.site == second.site
+    )
+
+
+def _locations_conflict(first: PostingEvidence, second: PostingEvidence) -> bool:
+    """Different pages whose readable places share none.
+
+    One posting-specific page is one posting, whatever its location text says; a
+    URL that names no posting (a search or landing page) is not one page. Anything
+    unreadable on either side is no evidence of a conflict.
+    """
+
+    if not first.places or not second.places:
+        return False
+    if first.page and first.page == second.page:
+        return False
+    return indexes_share_no_place(first.place_index, second.place_index)
+
+
+def _page(url: str, specific: str, names_posting: bool, requisition: str, raw_url: str) -> str:
+    """``url`` when it names the posting itself, else ``""``.
+
+    A recognized posting route does. Otherwise a posting-specific URL does only
+    when it carries the row's own requisition, which a search or listing route
+    never does however specific it looks.
+    """
+
+    if names_posting:
+        return url
+    if not requisition:
+        return ""
+    icims = _icims_requisition(norm_url(raw_url))
+    if icims and icims.rsplit("|", 1)[-1] == requisition:
+        return url  # A posting route even when its number looks like a year.
+    if not specific:
+        return ""
+    try:
+        parts = urlsplit(raw_url if "://" in raw_url else f"https://{raw_url}")
+        path = unquote(parts.path).casefold()
+        query = parse_qs(parts.query)
+    except ValueError:
+        return ""
+    segments = [segment for segment in path.split("/") if segment]
+    if any(_SEARCH_ROUTE.fullmatch(segment) for segment in segments[:-1]):
+        return ""  # A search route: its last segment is a keyword, not a posting.
+    carries = rf"(?<![a-z0-9]){re.escape(requisition)}(?![a-z0-9])"
+    if re.search(carries, path):
+        return url
+    # An embedded Greenhouse board names its posting by the gh_jid parameter.
+    if any(value.strip().casefold() == requisition for value in query.get("gh_jid", ())):
+        return url
+    return ""
+
+
+def _tenant(derived: str, normalized_url: str, names_posting: bool) -> str:
+    """The tenant a URL-derived requisition belongs to, or ``""``.
+
+    Workday names its tenant by the first label of the host; the derived scope
+    also carries a site or locale path segment, which is not part of it.
+    """
+
+    workday = _workday_tenant(normalized_url)
+    if workday:
+        return workday
+    # Only an ID read from a recognized provider's posting route names a tenant.
+    # An unrecognized provider (a fragment ID on a custom site) names none, and
+    # neither does an ID a query value supplies: the scope of such a URL is its
+    # host (a hosting platform or a custom domain), not a board.
+    return _scope(derived) if names_posting else ""
+
+
+def _workday_tenant(normalized_url: str) -> str:
+    """``workday|<tenant>``: the host's first label on ``myworkdayjobs.com``, the
+    path segment after ``/recruiting/`` on ``myworkdaysite.com``."""
 
     try:
         parts = urlsplit(normalized_url)
         host = (parts.hostname or "").casefold()
     except ValueError:
         return ""
-    match = _ICIMS_PATH.fullmatch(parts.path)
-    if parts.scheme != "https" or not match or not _ICIMS_HOST.fullmatch(host):
-        return ""
-    return f"icims|{host}|{match.group(1)}"
+    if host.endswith(".myworkdayjobs.com"):
+        label = host.partition(".")[0]
+        return f"workday|{label}" if label else ""
+    if host.endswith(".myworkdaysite.com"):
+        segments = [segment.casefold() for segment in parts.path.split("/") if segment]
+        if "recruiting" in segments[:-1]:
+            tenant = segments[segments.index("recruiting") + 1]
+            return f"workday|{tenant}"
+    return ""
+
+
+def _icims_requisition(normalized_url: str) -> str:
+    """The guard's iCIMS requisition, scoped to the portal host: one posting on
+    two portals proves nothing and simply notifies. Only the full route counts:
+    telling postings apart takes less than withholding an alert."""
+
+    found = icims_posting(normalized_url, with_slug=True)
+    return f"icims|{found[0]}|{found[1]}" if found else ""
 
 
 def _scope(requisition_key: str) -> str:
@@ -471,35 +688,6 @@ def _text_tokens(text: str | None) -> frozenset[str]:
     return _words(text)
 
 
-def _fold(text: object) -> str:
-    return unicodedata.normalize("NFKC", str(text or "")).casefold()
-
-
-def _words(text: object) -> frozenset[str]:
-    """The distinct words of a title or text, in any script.
-
-    A word is a maximal run of letters, combining marks and decimal digits after Unicode
-    compatibility normalization and case folding, so no letter of any script is
-    discarded. No word segmentation is guessed: scripts written without spaces
-    (Chinese, Japanese, Thai) give one word per unbroken run, so their titles
-    differ whenever those runs differ, and their text compares whole runs
-    verbatim and rarely reaches the comparable-text threshold.
-    """
-
-    words: set[str] = set()
-    current: list[str] = []
-    for character in _fold(text):
-        category = unicodedata.category(character)
-        if category[0] in _WORD_CATEGORIES or category == _DIGIT_CATEGORY:
-            current.append(character)
-        elif current:
-            words.add("".join(current))
-            current = []
-    if current:
-        words.add("".join(current))
-    return frozenset(words)
-
-
 @dataclass(frozen=True)
 class NotificationGuardReport:
     """Bounded, privacy-safe outcome of one guarded path: counts only."""
@@ -531,6 +719,8 @@ class _Job:
     first_seen_at: datetime
     last_direct_seen_at: datetime | None
     version: str
+    # The scoped requisition keys the row's content names now.
+    requisitions: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -545,6 +735,8 @@ class _Candidate:
 class _Prior:
     job: _Job
     status: str
+    # When the alert went out, for a sent one.
+    sent_at: datetime | None = None
 
 
 class NotificationGuard:
@@ -687,6 +879,10 @@ class _Context:
     retitles: Mapping[frozenset[uuid.UUID], str] = field(default_factory=dict)
     # Jobs replaced while the guard was reading, whose facts may mix two versions.
     rewritten: frozenset[uuid.UUID] = frozenset()
+    # Each sent job's recorded requisitions and URLs: ``(kind, key, first seen)``.
+    recorded: Mapping[uuid.UUID, Sequence[tuple[str, str, datetime]]] = field(
+        default_factory=dict
+    )
 
 
 def _verdict(
@@ -713,6 +909,8 @@ def _verdict(
             verdict.reasons.append(f"reject_{AMBIGUOUS_REQUISITION}")
         elif pair in context.retitles:
             verdict.reasons.append(f"reject_{context.retitles[pair]}")
+        elif prior.status == SENT and not _held_when_sent(prior, context):
+            verdict.reasons.append(f"reject_{UNVERIFIED_HISTORY}")
         elif prior.status in _REPEAT_ORDER:
             repeats.append(
                 (
@@ -729,6 +927,32 @@ def _verdict(
         verdict.proof = _PROOF_ORDER[proof_rank]
         verdict.retitled = retitled
     return verdict
+
+
+def _held_when_sent(prior: _Prior, context: _Context) -> bool:
+    """Whether the sent row is known to have shown this posting when it was sent.
+
+    Job rows are mutable and a sent alert keeps no copy of what it said, so the
+    row's present content is evidence only if identity tracking recorded that
+    requisition, in the same provider and tenant, or that page on the row before
+    the email went out. History that also names another posting leaves what was
+    sent unknown. No record, or one made afterwards, proves nothing.
+    """
+
+    if prior.sent_at is None:
+        return False
+    history = context.recorded.get(prior.job.id, ())
+    page = prior.job.evidence.url
+    named = url_requisitions(page)
+
+    def this_posting(kind: str, key: str) -> bool:
+        if kind == "requisition":
+            return key in prior.job.requisitions
+        return key == page or bool(named & url_requisitions(key))
+
+    if not all(this_posting(kind, key) for kind, key, _seen in history):
+        return False
+    return any(first_seen_at <= prior.sent_at for _kind, _key, first_seen_at in history)
 
 
 def _names_conflicting_requisitions(
@@ -769,12 +993,26 @@ def _job(row) -> _Job:
             title=row.title,
             location=row.location,
             namespace=native_namespace(metadata),
+            source=(row.source_key or "") if metadata.get("source_type") == "direct" else "",
+            extra=metadata,
         ),
+        requisitions=_content_keys(row, metadata),
         direct=metadata.get("source_type") == "direct",
         source_key=row.source_key,
         first_seen_at=row.first_seen_at,
         last_direct_seen_at=row.last_direct_seen_at,
         version=row.row_version,
+    )
+
+
+def _content_keys(row, metadata: Mapping[str, object]) -> frozenset[str]:
+    direct = metadata.get("source_type") == "direct"
+    return content_requisition_keys(
+        companies=(row.company_id, row.company_name),
+        url=row.application_url or "",
+        adapter=str(metadata.get("adapter") or ""),
+        native_id=str(metadata.get("requisition_id") or "") if direct else "",
+        source_scope=str(metadata.get("source_scope") or ""),
     )
 
 
@@ -784,6 +1022,7 @@ _ROW_VERSION = literal_column("hosted_jobs.xmin")
 _JOB_COLUMNS = (
     HostedJob.id.label("job_id"),
     HostedJob.company_id,
+    HostedJob.company_name,
     HostedJob.title,
     HostedJob.location,
     HostedJob.application_url,
@@ -839,6 +1078,7 @@ def _load_priors(
                     *_JOB_COLUMNS,
                     HostedJob.is_open,
                     HostedNotificationItem.status.label("item_status"),
+                    HostedNotificationItem.sent_at.label("item_sent_at"),
                     HostedNotificationBatch.status.label("batch_status"),
                     HostedNotificationBatch.kind.label("batch_kind"),
                     HostedNotificationBatch.user_id.label("batch_user_id"),
@@ -869,7 +1109,7 @@ def _load_priors(
     priors: dict[tuple[uuid.UUID, str], list[_Prior]] = defaultdict(list)
     for row in rows:
         priors[(row.user_id, row.company_id)].append(
-            _Prior(_job(row), _prior_status(row, unconfirmed))
+            _Prior(_job(row), _prior_status(row, unconfirmed), row.item_sent_at)
         )
     return priors
 
@@ -936,11 +1176,12 @@ def _load_context(
     retitles = _retitle_rejections(db, jobs, retitled)
     # This must stay the last read: a row that still has the version first read was
     # then unchanged during every read above.
-    ambiguous, versions = _ambiguous_jobs_and_versions(db, set(jobs))
+    ambiguous, recorded, versions = _identities_and_versions(db, set(jobs))
     first_reads = [candidate.job for candidate in candidates]
     first_reads.extend(prior.job for group in priors.values() for prior in group)
     return _Context(
         ambiguous=ambiguous,
+        recorded=recorded,
         shared_urls=shared_urls,
         shared_derived=shared_derived,
         retitles=retitles,
@@ -1050,34 +1291,49 @@ def _reliable_absence(
     return any(after < observed < before for observed in observations.get(source_key, ()))
 
 
-def _ambiguous_jobs_and_versions(
+def _identities_and_versions(
     db: Session, job_ids: set[uuid.UUID]
-) -> tuple[frozenset[uuid.UUID], dict[uuid.UUID, str]]:
-    """Which jobs own two requisitions in one provider scope, and every job's row
-    version now. One statement per chunk answers both; a deleted row has none."""
+) -> tuple[
+    frozenset[uuid.UUID],
+    dict[uuid.UUID, list[tuple[str, str, datetime]]],
+    dict[uuid.UUID, str],
+]:
+    """Which jobs own two requisitions in one provider scope, the requisitions and
+    URLs recorded for each, and every job's row version now. One statement per
+    chunk answers all three; a deleted row has none."""
 
     ordered = sorted(job_ids, key=str)
     scopes: dict[tuple[uuid.UUID, str], int] = Counter()
+    recorded: dict[uuid.UUID, list[tuple[str, str, datetime]]] = defaultdict(list)
     versions: dict[uuid.UUID, str] = {}
     for chunk in _chunks(ordered):
-        for job_id, version, key in db.execute(
-            select(HostedJob.id, _ROW_VERSION, HostedJobIdentity.identity_key)
+        for job_id, version, kind, key, first_seen_at in db.execute(
+            select(
+                HostedJob.id,
+                _ROW_VERSION,
+                HostedJobIdentity.kind,
+                HostedJobIdentity.identity_key,
+                HostedJobIdentity.first_seen_at,
+            )
             .outerjoin(
                 HostedJobIdentity,
                 and_(
                     HostedJobIdentity.job_id == HostedJob.id,
-                    HostedJobIdentity.kind == "requisition",
+                    HostedJobIdentity.kind.in_(("requisition", "url")),
                 ),
             )
             .where(HostedJob.id.in_(chunk))
         ):
             versions[job_id] = version
-            if key is not None:
+            if key is None:
+                continue
+            recorded[job_id].append((kind, key, first_seen_at))
+            if kind == "requisition":
                 scopes[(job_id, _scope(key))] += 1
     ambiguous = frozenset(
         job_id for (job_id, _scope_key), count in scopes.items() if count > 1
     )
-    return ambiguous, versions
+    return ambiguous, recorded, versions
 
 
 def _shared_identifiers(

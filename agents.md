@@ -398,7 +398,26 @@ into a general utility module.
 - Collection dedupe and seen suppression share one posting-identity policy:
   stable source requisition ID, then posting-specific normalized URL, then a
   conservative company/title/location fallback. Generic URLs never collapse
-  distinct stable requisitions.
+  distinct stable requisitions. One requisition on two different pages with
+  readable places in common nowhere stays two openings (`backend/app/places.py`);
+  one Workday requisition behind a locale or career-site path is one opening, and
+  only a one- or two-digit URL suffix marks a repost. iCIMS postings compare by
+  portal posting number (copies included), not URL; only the full slug route
+  may prove anything to the guard.
+- `watcher_job_id` names a company/title/city family, not an opening. Hosted
+  import writes a row only on positive proof (`hosted/row_ownership.py`);
+  anything unproven gets its own row, stored IDs are never rewritten, a sighting
+  never erases identity evidence it omits, and every import takes the lock.
+  Contradiction rules and source-ID scoping live in `dedupe.py` and bind
+  collection, import and the guard alike. Rolling back past this needs every
+  import paused first (`backend/HOSTED_BACKEND.md`).
+- Every registered direct adapter is named in `source_metadata`; only the
+  notification guard's `PROOF_ADAPTERS` prove anything, and only a sent alert
+  may withhold, when its row's recorded identities, compared inside provider and
+  tenant, all name this posting, at least one from before the send. A source key
+  (company and adapter) never proves a number's scope alone.
+- Listing freshness dates a job-list sighting only by that list's own attempt;
+  `last_seen_at` can show "stale" but is never shown as a sighting date.
 - Digest policy: no default score gate; exclude ineligible jobs; sort by fit,
   generic score, role priority, company, and title; send nothing for zero new
   matches.
@@ -457,6 +476,12 @@ into a general utility module.
   config or valid-JSON schema failures.
 - Do not use cookies, proxies, CAPTCHA bypass, browser automation, or other
   anti-bot evasion. Do not reset `watcher-data`, seen rows, or health history.
+- `WATCHER_WORKDAY_ACCESS=hold` sends no Workday request (unset is `normal`;
+  empty or unknown values fail). Held tenants are not attempted
+  (`workday_hold`): stored health is unchanged and nothing is closed, alerted,
+  or resolved for them. A hold does not change job matching: a feed copy titled
+  differently from its Workday posting becomes a second job and alert
+  (accepted). See `WATCHER_SPEC.md` section 4.
 - Transport probes use `scripts/probe_workday_transport.py`, set
   `WATCHER_SEND_EMAIL=0`, use no production state, and never prime seen jobs.
 

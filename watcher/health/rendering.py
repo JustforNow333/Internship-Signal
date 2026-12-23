@@ -137,6 +137,11 @@ def render_daily_summary(
         f"  failed direct sources: {summary.direct_failed}",
         f"  not-configured direct sources: {summary.direct_not_configured}",
         f"  unknown direct sources: {summary.direct_unknown}",
+        *(
+            [f"  held direct sources: {summary.direct_held}"]
+            if summary.direct_held
+            else []
+        ),
         f"  healthy GitHub feeds: {summary.github_feeds_healthy}",
         f"  failing GitHub feeds: {summary.github_feeds_failing}",
         f"  backstop-only companies: {len(backstop)}",

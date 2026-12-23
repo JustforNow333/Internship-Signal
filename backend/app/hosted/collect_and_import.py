@@ -38,6 +38,8 @@ from watcher.collection_snapshot import (
     save_collection_snapshot,
 )
 from watcher.config import DEFAULT_WATCHLIST_PATH, WatcherConfig, load_watchlist
+from watcher.config.env import WorkdaySettingError
+from watcher.health.models import WORKDAY_HOLD_REASON
 
 from . import cache_housekeeping, memory_telemetry
 from .database import database_url_from_env
@@ -82,6 +84,11 @@ def collection_summary_line(batch: CollectionBatch) -> str:
 
     attempted = sum(1 for attempt in batch.source_attempts if attempt.attempted)
     succeeded = sum(1 for attempt in batch.source_attempts if attempt.succeeded)
+    held = sum(
+        1
+        for attempt in batch.source_attempts
+        if attempt.unsupported_reason == WORKDAY_HOLD_REASON
+    )
     return (
         "HOSTED-COLLECTION "
         f"rows={len(batch.rows)} "
@@ -93,6 +100,8 @@ def collection_summary_line(batch: CollectionBatch) -> str:
         f"workday_attempted={batch.workday_attempted} "
         f"workday_succeeded={batch.workday_succeeded} "
         f"workday_failed={batch.workday_failed}"
+        # Present only during a hold, so the normal line is unchanged.
+        + (f" workday_held={held}" if held else "")
     )
 
 
@@ -133,6 +142,13 @@ def _run(
 
     try:
         config = load_watchlist(args.watchlist)
+    except WorkdaySettingError as exc:
+        # Fixed text: the message never contains the supplied value.
+        print(
+            f"Hosted collection failed: invalid_workday_setting: {exc}",
+            file=sys.stderr,
+        )
+        return 1
     except Exception:  # noqa: BLE001 - CLI boundary must not leak configuration
         print(
             "Hosted collection failed: invalid_watcher_configuration",

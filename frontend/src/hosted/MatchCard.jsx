@@ -1,6 +1,10 @@
 import { careerLevelLabel } from "./matchModel.js";
 import { freshnessFor, relativeDetection } from "./ui.jsx";
-import { appliedDateInfo, deadlineInfo } from "./utils.js";
+import {
+  appliedDateInfo,
+  deadlineInfo,
+  listingFreshnessInfo,
+} from "./utils.js";
 
 export default function MatchCard({
   match,
@@ -18,6 +22,7 @@ export default function MatchCard({
   const stage = careerLevelLabel(match.career_level);
   const deadline = deadlineInfo(match.deadline);
   const applied = appliedDateInfo(match.applied_at);
+  const listing = listingFreshnessInfo(match.listing_freshness);
   return (
     <article
       className={`match-card ${compact ? "compact" : ""}`}
@@ -52,6 +57,11 @@ export default function MatchCard({
           {match.location}
           {match.remote && <span className="remote-tag">Remote eligible</span>}
         </p>
+        {listing && (
+          <p className={`listing-seen listing-seen-${listing.tone}`}>
+            {listing.summary}
+          </p>
+        )}
         {deadline && (
           <p className={`match-deadline deadline-${deadline.id}`}>
             Deadline <time dateTime={deadline.dateTime}>{deadline.date}</time>
