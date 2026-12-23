@@ -151,6 +151,7 @@ def print_heartbeat(result: RunResult, *, output: TextIO | None = None) -> None:
     health = getattr(result, "health_summary", None)
     health_alert = getattr(result, "health_alert_result", None)
     comparison = getattr(result, "source_comparison", None)
+    held = _health_value(health, "direct_held")
     print(
         "HEARTBEAT: ran, "
         f"rows_fetched={result.rows_fetched}, "
@@ -178,6 +179,7 @@ def print_heartbeat(result: RunResult, *, output: TextIO | None = None) -> None:
         f"direct_failed={_health_value(health, 'direct_failed')}, "
         f"direct_not_configured={_health_value(health, 'direct_not_configured')}, "
         f"direct_unknown={_health_value(health, 'direct_unknown')}, "
+        + (f"direct_held={held}, " if held else "") +
         f"github_feeds_healthy={_health_value(health, 'github_feeds_healthy')}, "
         f"backstop_only_companies={_health_value(health, 'backstop_only_companies')}, "
         f"uncovered_companies={_health_value(health, 'uncovered_companies')}, "

@@ -7,6 +7,8 @@ notification-enqueue behaviour without touching any legacy watcher state.
 
 from __future__ import annotations
 
+import io
+import json
 import logging
 import os
 import tempfile
@@ -14,6 +16,9 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import OpenerDirector
 
 import psycopg
 import pytest
@@ -42,6 +47,7 @@ from psycopg import sql
 from sqlalchemy import func, inspect, select, text
 from sqlalchemy.engine import make_url
 
+from watcher.collection import collect_batch
 from watcher.collection_snapshot import (
     CollectionBatch,
     collection_config_fingerprint,
@@ -1072,3 +1078,368 @@ def test_chunked_cache_lookups_leave_imports_matches_and_alerts_identical(
 
     assert cold == warm == default_warm == unchunked == failed == recovered == baseline
     assert partial == refill == full == baseline
+
+
+# -- WATCHER_WORKDAY_ACCESS ---------------------------------------------------
+
+WORKDAY_HOLD_WATCHLIST = """
+defaults:
+  terms: ["Summer 2027"]
+  target_roles: ["swe"]
+  min_score:
+
+companies:
+  - name: "Capital One"
+    ats: workday
+    token: "capitalone"
+    workday_shard: "wd12"
+    workday_site: "Capital_One"
+  - name: "Example Board"
+    ats: greenhouse
+    token: "exampleboard"
+"""
+
+
+def test_an_invalid_workday_access_setting_fails_with_a_fixed_diagnostic(
+    database, monkeypatch, capsys, caplog
+) -> None:
+    sentinel = "zz-Sentinel-Value-7731"
+    monkeypatch.setenv("WATCHER_WORKDAY_ACCESS", sentinel)
+    collected: list[object] = []
+
+    result = collect_main([], collector=collected.append)
+
+    captured = capsys.readouterr()
+    assert result == 1
+    assert captured.err == (
+        "Hosted collection failed: invalid_workday_setting: "
+        "WATCHER_WORKDAY_ACCESS must be one of: normal, hold\n"
+    )
+    assert collected == []
+    assert sentinel.casefold() not in (captured.out + captured.err + caplog.text).casefold()
+    assert counts(database)["runs"] == 0
+
+
+def test_a_held_collection_requests_no_workday_tenant_and_closes_nothing(
+    database, monkeypatch, tmp_path, capsys
+) -> None:
+    watchlist = tmp_path / "watchlist.yml"
+    watchlist.write_text(WORKDAY_HOLD_WATCHLIST, encoding="utf-8")
+    config = load_watchlist(watchlist)
+    before = batch_for(config, "Capital One", posting_date=NOW.date().isoformat())
+    argv = ["--watchlist", str(watchlist)]
+    assert collect_main(argv, collector=collector_for(before)) == 0
+    assert "workday_held" not in capsys.readouterr().out
+    with database.session_factory() as db:
+        job = db.scalar(select(HostedJob))
+        stored = (job.id, job.is_open, job.closed_at, job.last_seen_at)
+
+    requested: list[str] = []
+
+    def fake_open(_opener, target, data=None, timeout=None):
+        url = getattr(target, "full_url", target)
+        requested.append(url)
+        if urlsplit(url).hostname != "boards-api.greenhouse.io":
+            raise URLError("unexpected host in test")
+        posting = {
+            "id": 1,
+            "title": "Backend Software Engineer Intern",
+            "absolute_url": "https://boards.greenhouse.io/exampleboard/jobs/1",
+            "location": {"name": "New York, NY"},
+        }
+        return io.BytesIO(json.dumps({"jobs": [posting]}).encode("utf-8"))
+
+    monkeypatch.setattr(OpenerDirector, "open", fake_open)
+    monkeypatch.setenv("WATCHER_WORKDAY_ACCESS", "hold")
+
+    assert collect_main(argv) == 0
+
+    output = capsys.readouterr().out
+    assert not [url for url in requested if "workday" in url]
+    assert requested
+    assert "workday_attempted=0 workday_succeeded=0 workday_failed=0 workday_held=1" in (
+        output
+    )
+    with database.session_factory() as db:
+        job = db.get(HostedJob, stored[0])
+        assert (job.id, job.is_open, job.closed_at, job.last_seen_at) == stored
+        assert db.scalar(select(func.count()).select_from(HostedJob)) == 2
+
+
+WORKDAY_POSTING = (
+    "https://capitalone.wd12.myworkdayjobs.com/Capital_One/job/New-York-NY/"
+    "Backend-Software-Engineer-Intern_R1001"
+)
+
+
+def _capital_one_row(source: str, title: str, url: str) -> dict:
+    direct = source == "direct"
+    return make_row(
+        source=source,
+        source_adapter="workday" if direct else "simplify_json",
+        company="Capital One",
+        title=title,
+        location="New York, NY",
+        source_url=url,
+        date_posted=NOW.date().isoformat(),
+        internship_type="Summer 2027 Internship",
+        extra={"active": True, **({"source_requisition_id": "R1001"} if direct else {})},
+    )
+
+
+def _collected(config, monkeypatch, *, held: bool, rows: list[dict]) -> CollectionBatch:
+    """One batch carrying ``rows``, with held attempts recorded by real collection."""
+
+    attempts: tuple = ()
+    if held:
+
+        def no_requests(_opener, target, data=None, timeout=None):
+            raise URLError("no requests in this test")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(OpenerDirector, "open", no_requests)
+            patched.setenv("WATCHER_WORKDAY_ACCESS", "hold")
+            attempts = collect_batch(config).source_attempts
+    return CollectionBatch.create(
+        captured_at=NOW,
+        collection_config_fingerprint=collection_config_fingerprint(config),
+        rows=rows,
+        errors=[],
+        source_attempts=list(attempts),
+    )
+
+
+def _hold_run(database, monkeypatch, tmp_path, watchlist_text=WORKDAY_HOLD_WATCHLIST):
+    """Subscribe a user to Capital One and return a function importing batches."""
+
+    watchlist = tmp_path / "watchlist.yml"
+    watchlist.write_text(watchlist_text, encoding="utf-8")
+    config = load_watchlist(watchlist)
+    catalog = CompanyCatalog.from_watcher_config(config)
+    create_user(database, next(c.id for c in catalog.companies if c.name == "Capital One"))
+
+    def run(*, held: bool, rows: list[dict]) -> None:
+        batch = _collected(config, monkeypatch, held=held, rows=rows)
+        argv = ["--watchlist", str(watchlist)]
+        assert collect_main(argv, collector=collector_for(batch)) == 0
+
+    return run
+
+
+def _direct(title: str, url: str, requisition: str = "R1001", *, active: bool = True):
+    row = _capital_one_row("direct", title, url)
+    row["extra"]["source_requisition_id"] = requisition
+    row["extra"]["active"] = active
+    return row
+
+
+def _stored(database) -> dict[str, tuple[datetime, bool]]:
+    with database.session_factory() as db:
+        return {
+            job.title: (job.last_seen_at, job.is_open)
+            for job in db.scalars(select(HostedJob))
+        }
+
+
+def _outcome(database, before) -> tuple[int, int, int, list[str]]:
+    """Jobs, alerts, open jobs, and which already stored jobs the import touched."""
+
+    after = _stored(database)
+    touched = sorted(
+        title
+        for title, (seen, _open) in after.items()
+        if title in before and seen > before[title][0]
+    )
+    return (
+        len(after),
+        counts(database)["items"],
+        sum(is_open for _seen, is_open in after.values()),
+        touched,
+    )
+
+
+# A hold changes collection only. Importing a held collection must match jobs
+# exactly as a normal import does, so every case below has one expected result
+# whether the collection was held or not.
+HELD_OR_NOT = pytest.mark.parametrize("held", [False, True], ids=["normal", "held"])
+
+
+@HELD_OR_NOT
+def test_a_retitled_feed_sighting_is_a_second_job_held_or_not(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    """ACCEPTED LIMITATION; this documents it, not a fix.
+
+    A feed copy whose title differs from the stored Workday posting is a second
+    job and a second alert, exactly as it is today whenever a Workday tenant
+    fails. The hold changes no matching; change this test only together with a
+    change to how such a copy is matched.
+    """
+
+    run = _hold_run(database, monkeypatch, tmp_path)
+    run(held=False, rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING)])
+    before = _stored(database)
+
+    run(
+        held=held,
+        rows=[
+            _capital_one_row(
+                "github",
+                "Backend Software Engineer Intern (Summer 2027)",
+                WORKDAY_POSTING + "?utm_source=Simplify",
+            )
+        ],
+    )
+
+    assert _outcome(database, before) == (2, 2, 2, [])
+
+
+@HELD_OR_NOT
+def test_a_new_feed_posting_is_stored_and_alerted_held_or_not(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    run = _hold_run(database, monkeypatch, tmp_path)
+    run(held=False, rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING)])
+    before = _stored(database)
+    other = WORKDAY_POSTING.replace(
+        "Backend-Software-Engineer-Intern_R1001",
+        "Platform-Software-Engineer-Intern_R2002",
+    )
+
+    run(held=held, rows=[_capital_one_row("github", "Platform Software Engineer Intern", other)])
+
+    assert _outcome(database, before) == (2, 2, 2, [])
+
+
+@HELD_OR_NOT
+def test_a_closed_feed_sighting_cannot_close_the_stored_posting(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    run = _hold_run(database, monkeypatch, tmp_path)
+    run(held=False, rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING)])
+    before = _stored(database)
+    closed = _capital_one_row(
+        "github", "Backend Software Engineer Intern (Summer 2027)", WORKDAY_POSTING
+    )
+    closed["extra"]["active"] = False
+
+    run(held=held, rows=[closed])
+
+    stored = _stored(database)["Backend Software Engineer Intern"]
+    assert stored == before["Backend Software Engineer Intern"]
+    assert stored[1] is True
+
+
+# Defects that hold-specific job matching would cause. The hold changes no
+# matching, and none of these may appear.
+
+
+@HELD_OR_NOT
+def test_wd06_a_conflicting_requisition_is_never_merged(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    run = _hold_run(database, monkeypatch, tmp_path)
+    run(
+        held=False,
+        rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING + "-2", "R1001-2")],
+    )
+    before = _stored(database)
+
+    run(
+        held=held,
+        rows=[_capital_one_row("github", "Platform Software Engineer Intern", WORKDAY_POSTING)],
+    )
+
+    assert _outcome(database, before) == (2, 2, 2, [])
+
+
+@HELD_OR_NOT
+def test_wd07_a_shared_url_never_selects_another_posting(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    run = _hold_run(database, monkeypatch, tmp_path)
+    other = WORKDAY_POSTING.replace("/New-York-NY/", "/Remote/") + "-1"
+    run(
+        held=False,
+        rows=[
+            _direct("Backend Software Engineer Intern", WORKDAY_POSTING, "R1001"),
+            _direct("Cloud Software Engineer Intern", WORKDAY_POSTING, "R3003"),
+            _direct("Platform Software Engineer Intern", other, "R1001-1"),
+        ],
+    )
+    before = _stored(database)
+    assert len(before) == 3
+
+    run(
+        held=held,
+        rows=[
+            _capital_one_row(
+                "github",
+                "Infrastructure Software Engineer Intern",
+                WORKDAY_POSTING + "?utm_source=x",
+            )
+        ],
+    )
+
+    assert _outcome(database, before) == (4, 4, 4, [])
+
+
+@HELD_OR_NOT
+def test_wd08_a_closed_job_never_absorbs_a_reopened_posting(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    run = _hold_run(database, monkeypatch, tmp_path)
+    run(held=False, rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING)])
+    run(
+        held=False,
+        rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING, active=False)],
+    )
+    before = _stored(database)
+    assert before["Backend Software Engineer Intern"][1] is False
+
+    run(
+        held=held,
+        rows=[
+            _capital_one_row(
+                "github", "Platform Software Engineer Intern", WORKDAY_POSTING + "-1"
+            )
+        ],
+    )
+
+    assert _outcome(database, before) == (2, 2, 1, [])
+
+
+MOVED_WATCHLIST = WORKDAY_HOLD_WATCHLIST.replace(
+    '''  - name: "Capital One"
+    ats: workday
+    token: "capitalone"
+    workday_shard: "wd12"
+    workday_site: "Capital_One"
+''',
+    '''  - name: "Capital One"
+    ats: greenhouse
+    token: "capitalone"
+  - name: "Other Workday Employer"
+    ats: workday
+    token: "other"
+    workday_shard: "wd1"
+    workday_site: "Careers"
+''',
+)
+
+
+@HELD_OR_NOT
+def test_wd09_one_employers_hold_never_changes_another_employers_import(
+    database, monkeypatch, tmp_path, held
+) -> None:
+    # Capital One moved off Workday but keeps its historical Workday job.
+    run = _hold_run(database, monkeypatch, tmp_path, MOVED_WATCHLIST)
+    run(held=False, rows=[_direct("Backend Software Engineer Intern", WORKDAY_POSTING)])
+    before = _stored(database)
+
+    run(
+        held=held,
+        rows=[_capital_one_row("github", "Platform Software Engineer Intern", WORKDAY_POSTING)],
+    )
+
+    assert _outcome(database, before) == (2, 2, 2, [])

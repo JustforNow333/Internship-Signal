@@ -49,12 +49,15 @@ def write_health_report(
     summary: HealthSummary,
     run_metadata: Mapping[str, object] | None = None,
 ) -> None:
+    summary_counts = asdict(summary)
+    if not summary_counts["direct_held"]:
+        del summary_counts["direct_held"]
     payload = {
         "schema_version": 2,
         "run_id": safe_run_id(run_id),
         "observed_at": iso_utc(observed_at),
         "run": _json_safe(dict(run_metadata or {})),
-        "summary": asdict(summary),
+        "summary": summary_counts,
         "attempts": [_attempt_dict(attempt) for attempt in attempts],
         "states": [_state_dict(state) for state in sorted(states.values(), key=lambda item: item.health_key)],
         "transitions": [_transition_dict(transition) for transition in transitions],
@@ -195,6 +198,8 @@ def render_github_actions_report(
         ("Health recoveries", "health_recoveries"),
     ):
         lines.append(f"| {label} | {int(summary.get(key, 0) or 0)} |")
+    if summary.get("direct_held"):
+        lines.append(f"| Direct held | {int(summary['direct_held'])} |")
     workday = run.get("workday_transport", {})
     if isinstance(workday, Mapping):
         lines.extend(

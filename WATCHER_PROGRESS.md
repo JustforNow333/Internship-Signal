@@ -7,6 +7,14 @@ This file tracks completed watcher steps and the next handoff target.
 
 ## Current Status
 
+- Workday hold (inactive unless set): `WATCHER_WORKDAY_ACCESS=hold` skips
+  Workday task creation; unset is unchanged. Workday has answered many tenants
+  with challenge pages since 2026-11-16. Activation is a separate production
+  decision that must account for Workday's access restrictions and both
+  collectors: the `internal-tool` GitHub Actions watcher is not covered.
+  Accepted limitation: during a hold and when it is lifted, a feed copy titled
+  differently from its Workday posting becomes a second job and alert; there is
+  no silent backfill.
 - The required shared correctness and architecture migration from
   `internal-tool` is complete. Future internal commits are evaluated
   individually rather than treated as a porting queue; internal-only

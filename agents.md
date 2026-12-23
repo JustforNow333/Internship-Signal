@@ -457,6 +457,12 @@ into a general utility module.
   config or valid-JSON schema failures.
 - Do not use cookies, proxies, CAPTCHA bypass, browser automation, or other
   anti-bot evasion. Do not reset `watcher-data`, seen rows, or health history.
+- `WATCHER_WORKDAY_ACCESS=hold` sends no Workday request (unset is `normal`;
+  empty or unknown values fail). Held tenants are not attempted
+  (`workday_hold`): stored health is unchanged and nothing is closed, alerted,
+  or resolved for them. A hold does not change job matching: a feed copy titled
+  differently from its Workday posting becomes a second job and alert
+  (accepted). See `WATCHER_SPEC.md` section 4.
 - Transport probes use `scripts/probe_workday_transport.py`, set
   `WATCHER_SEND_EMAIL=0`, use no production state, and never prime seen jobs.
 
