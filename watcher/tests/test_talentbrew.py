@@ -470,12 +470,10 @@ def test_watchlist_registers_arm_and_premise_health_talentbrew_scopes():
     config = load_watchlist(DEFAULT_WATCHLIST_PATH)
     companies = {item.name: item for item in config.companies}
 
+    # Arm's terms require written permission, so it is not collected directly.
     arm = companies["Arm"]
-    assert arm.ats == "talentbrew"
-    assert arm.talentbrew_host == "careers.arm.com"
-    assert arm.talentbrew_site_id == "33099"
-    assert arm.talentbrew_category_id == "8097056"
-    assert arm.talentbrew_category_name == "Graduate"
+    assert arm.ats == "github_only"
+    assert not arm.talentbrew_host
     assert arm.source_url == "https://careers.arm.com/search-jobs"
 
     premise = companies["Premise Health"]
