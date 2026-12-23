@@ -260,6 +260,12 @@ def collection_config_fingerprint(config: WatcherConfig) -> str:
                 "talentbrew_site_id": company.talentbrew_site_id,
                 "talentbrew_category_id": company.talentbrew_category_id,
                 "talentbrew_category_name": company.talentbrew_category_name,
+                # Only when set, so unaffected configurations keep their hash.
+                **(
+                    {"collection_suspended": company.collection_suspended}
+                    if company.collection_suspended
+                    else {}
+                ),
                 "icims_variant": company.icims_variant,
                 "icims_host": company.icims_host,
                 "icims_portals": list(company.icims_portals),

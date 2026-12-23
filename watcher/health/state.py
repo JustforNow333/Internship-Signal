@@ -29,7 +29,7 @@ from watcher.health.models import (
     STATUS_FAILING,
     STATUS_HEALTHY,
     STATUS_UNKNOWN,
-    WORKDAY_HOLD_REASON,
+    HOLD_REASONS,
     CompanyCoverage,
     HealthSummary,
     HealthTransition,
@@ -93,7 +93,7 @@ def calculate_next_state(
     last_complete = previous.last_complete if previous else None
 
     if not attempt.attempted:
-        if attempt.unsupported_reason == WORKDAY_HOLD_REASON:
+        if attempt.unsupported_reason in HOLD_REASONS:
             # A held tenant was not observed, so its last evidence stands.
             status = previous_status or DIRECT_STATUS_UNKNOWN
         elif attempt.source_kind == SOURCE_KIND_DIRECT:
@@ -239,7 +239,7 @@ def transition_for(
 ) -> HealthTransition | None:
     if previous is None or previous.status == current.status:
         return None
-    if previous.unsupported_reason == WORKDAY_HOLD_REASON and not previous.total_attempts:
+    if previous.unsupported_reason in HOLD_REASONS and not previous.total_attempts:
         # Held since it was first seen: there is nothing to recover from.
         return None
     recovery = previous.status in {
@@ -297,9 +297,9 @@ def summarize_health(
         if direct_health_key(company.name, company.ats) in states
     ]
     # A held tenant keeps its old status but was not observed, so do not count it.
-    held = sum(state.unsupported_reason == WORKDAY_HOLD_REASON for state in direct_states)
+    held = sum(state.unsupported_reason in HOLD_REASONS for state in direct_states)
     direct_states = [
-        state for state in direct_states if state.unsupported_reason != WORKDAY_HOLD_REASON
+        state for state in direct_states if state.unsupported_reason not in HOLD_REASONS
     ]
     github_states = [state for state in states.values() if state.source_kind == SOURCE_KIND_GITHUB_FEED]
     direct_attempts = [

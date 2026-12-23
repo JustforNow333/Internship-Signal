@@ -60,7 +60,7 @@ from watcher.health.models import (
     HealthTransition,
     SourceHealthState,
     SystemicIncidentGroup,
-    WORKDAY_HOLD_REASON,
+    HOLD_REASONS,
 )
 from watcher.health.sanitize import (
     iso_utc,
@@ -285,7 +285,7 @@ def build_alert_candidates(
     )
     candidates: list[HealthAlertCandidate] = []
     for state in states.values():
-        if state.unsupported_reason == WORKDAY_HOLD_REASON:
+        if state.unsupported_reason in HOLD_REASONS:
             # Not observed this run: raise nothing and resolve nothing.
             continue
         transition = transition_by_key.get(state.health_key)
@@ -423,7 +423,7 @@ def build_alert_candidates(
     held_companies = {
         state.company
         for state in states.values()
-        if state.unsupported_reason == WORKDAY_HOLD_REASON
+        if state.unsupported_reason in HOLD_REASONS
     }
     for item in coverage:
         # A held tenant's missing coverage is deliberate. The coverage-regression

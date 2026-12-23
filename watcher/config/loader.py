@@ -28,6 +28,7 @@ from .env import (
 )
 from .models import (
     WORKDAY_DETAIL_INTERNSHIP,
+    SUSPENSION_REASONS,
     WORKDAY_DETAIL_NONE,
     WORKDAY_HOST_JOBS,
     CompanyCfg,
@@ -176,6 +177,14 @@ def _build_company(entry: dict, default_terms: tuple[str, ...]) -> CompanyCfg:
     talentbrew_site_id = str(entry.get("talentbrew_site_id") or "").strip()
     talentbrew_category_id = str(entry.get("talentbrew_category_id") or "").strip()
     talentbrew_category_name = str(entry.get("talentbrew_category_name") or "").strip()
+    collection_suspended = (
+        str(entry.get("collection_suspended") or "").strip().casefold()
+    )
+    if collection_suspended and collection_suspended not in SUSPENSION_REASONS:
+        raise ConfigError(
+            f"{name}: collection_suspended must be one of "
+            f"{', '.join(sorted(SUSPENSION_REASONS))}"
+        )
     if ats == "talentbrew":
         _validate_talentbrew_config(
             name,
@@ -323,6 +332,7 @@ def _build_company(entry: dict, default_terms: tuple[str, ...]) -> CompanyCfg:
         talentbrew_site_id=talentbrew_site_id,
         talentbrew_category_id=talentbrew_category_id,
         talentbrew_category_name=talentbrew_category_name,
+        collection_suspended=collection_suspended,
         icims_variant=icims_variant,
         icims_host=icims_host,
         icims_portals=icims_portals,

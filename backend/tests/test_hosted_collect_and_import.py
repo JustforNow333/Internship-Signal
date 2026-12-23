@@ -1443,3 +1443,42 @@ def test_wd09_one_employers_hold_never_changes_another_employers_import(
     )
 
     assert _outcome(database, before) == (2, 2, 2, [])
+
+
+def test_suspending_a_source_requests_nothing_and_keeps_its_stored_jobs(
+    database, monkeypatch, tmp_path, capsys
+) -> None:
+    watchlist = tmp_path / "watchlist.yml"
+    watchlist.write_text(WORKDAY_HOLD_WATCHLIST, encoding="utf-8")
+    config = load_watchlist(watchlist)
+    before = batch_for(config, "Capital One", posting_date=NOW.date().isoformat())
+    argv = ["--watchlist", str(watchlist)]
+    assert collect_main(argv, collector=collector_for(before)) == 0
+    assert "sources_suspended" not in capsys.readouterr().out
+    with database.session_factory() as db:
+        job = db.scalar(select(HostedJob))
+        stored = (job.id, job.is_open, job.closed_at, job.last_seen_at)
+
+    requested: list[str] = []
+
+    def fake_open(_opener, target, data=None, timeout=None):
+        requested.append(getattr(target, "full_url", target))
+        return io.BytesIO(json.dumps({"jobs": []}).encode("utf-8"))
+
+    monkeypatch.setattr(OpenerDirector, "open", fake_open)
+    watchlist.write_text(
+        WORKDAY_HOLD_WATCHLIST.replace(
+            '    workday_site: "Capital_One"\n',
+            '    workday_site: "Capital_One"\n'
+            "    collection_suspended: terms_prohibit_automation\n",
+        ),
+        encoding="utf-8",
+    )
+
+    assert collect_main(argv) == 0
+
+    assert not [url for url in requested if "workday" in url]
+    assert "sources_suspended=1" in capsys.readouterr().out
+    with database.session_factory() as db:
+        job = db.get(HostedJob, stored[0])
+        assert (job.id, job.is_open, job.closed_at, job.last_seen_at) == stored

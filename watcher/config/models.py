@@ -123,6 +123,18 @@ class CollectionConcurrencyCfg:
         }
 
 
+# Why a source may be suspended: its terms bar automated access, or its terms
+# cannot be read automatically and nobody has read them.
+SUSPENSION_REASONS = frozenset(
+    {
+        "robots_disallow",
+        "terms_prohibit_automation",
+        "terms_require_permission",
+        "terms_unverified",
+    }
+)
+
+
 @dataclass(frozen=True)
 class CompanyCfg:
     """Per-company source configuration used by adapters."""
@@ -167,6 +179,8 @@ class CompanyCfg:
     aliases: Sequence[str] = field(default_factory=tuple)
     alumni_match: Sequence[str] = field(default_factory=tuple)
     terms: Sequence[str] = field(default_factory=tuple)
+    # Why this source must not be requested; empty collects it.
+    collection_suspended: str = ""
 
     def match_names(self) -> tuple[str, ...]:
         return (self.name, *tuple(self.aliases))

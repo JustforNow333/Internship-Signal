@@ -145,6 +145,19 @@ def test_backstop_only_companies_are_unselectable_without_a_feed(ats: str) -> No
     assert catalog.companies[0].selectable is False
 
 
+def test_a_suspended_source_is_reported_as_backstop_coverage() -> None:
+    catalog = _catalog(
+        CompanyCfg(
+            name="Example Co",
+            ats="greenhouse",
+            collection_suspended="terms_prohibit_automation",
+        )
+    )
+
+    assert catalog.companies[0].coverage == "backstop"
+    assert catalog.companies[0].selectable is True
+
+
 def test_direct_coverage_tracks_the_canonical_source_registry() -> None:
     companies = tuple(
         CompanyCfg(name=f"Company {ats}", ats=ats)
