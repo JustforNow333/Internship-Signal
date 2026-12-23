@@ -796,6 +796,10 @@ change whether an item is created. `retitled` counts suppressions across a chang
 title, the decisions worth sampling. The post-import audit reports enforced
 suppressions as `new_opening_guard_suppressed` (always present, 0 when off), not
 `new_opening_missing_notification`, which still reports every other missing alert.
+The credit comes from the withholding the import itself recorded, so it holds
+even when the user paused alerts, dismissed the match, or the job closed between the
+import's commit and the audit's read; a match that is no longer eligible is
+otherwise still counted as `new_opening_suppressed`, as before.
 
 **Rollout (performed by humans, never by agents).** Deploy with both flags unset (no
 behavior change); set the shadow flag on `hosted-collection` and the web service;

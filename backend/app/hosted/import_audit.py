@@ -317,15 +317,19 @@ def _audit_matches(
 
             if row.id in new_openings:
                 audit.new_opening_matches += 1
-                if _notification_eligible(row):
+                eligible = _notification_eligible(row)
+                if eligible:
                     audit.notification_eligible_matches += 1
-                    if item is None:
-                        if row.id in guard_suppressed:
-                            audit.new_opening_guard_suppressed += 1
-                        else:
-                            audit.new_opening_missing_notification += 1
-                else:
+                if item is None and row.id in guard_suppressed:
+                    # The import recorded this withholding. A pause, dismissal or
+                    # closure since the commit changes today's eligibility, not
+                    # what the guard did, so it is classified before the
+                    # eligibility filter.
+                    audit.new_opening_guard_suppressed += 1
+                elif not eligible:
                     audit.new_opening_suppressed += 1
+                elif item is None:
+                    audit.new_opening_missing_notification += 1
             else:
                 if audit.backfill:
                     audit.backfill_silent_matches += 1
