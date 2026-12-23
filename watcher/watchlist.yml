@@ -44,6 +44,7 @@ companies:
 
   - name: "Synopsys"
     ats: talentbrew
+    collection_suspended: robots_disallow
     talentbrew_host: "careers.synopsys.com"
     talentbrew_site_id: "44408"
     talentbrew_category_id: "8675664"
@@ -1784,6 +1785,7 @@ companies:
 
   - name: "Ansys"
     ats: ansys
+    collection_suspended: robots_disallow
     talentbrew_host: "careers.synopsys.com"
     talentbrew_site_id: "44408"
     aliases: ["ANSYS, Inc."]

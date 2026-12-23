@@ -117,7 +117,7 @@ def test_practical_partial_adapter_is_not_reported_as_complete_direct_coverage()
         assert catalog.companies[0].selectable is True
 
 
-@pytest.mark.parametrize("name", ["Barclays", "Synopsys"])
+@pytest.mark.parametrize("name", ["Barclays", "Premise Health"])
 def test_talentbrew_reports_direct_coverage(name: str) -> None:
     catalog = CompanyCatalog.from_watcher_config()
     talentbrew = next(

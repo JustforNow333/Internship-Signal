@@ -164,7 +164,9 @@ def test_the_reviewed_employers_are_configured_as_decided():
         "L3Harris": "terms_prohibit_automation",
         "Moody's": "terms_prohibit_automation",
         "UnitedHealth Group": "terms_prohibit_automation",
+        "Ansys": "robots_disallow",
         "Arm": "terms_require_permission",
         "Chevron": "terms_unverified",
         "Ford": "terms_unverified",
+        "Synopsys": "robots_disallow",
     }
