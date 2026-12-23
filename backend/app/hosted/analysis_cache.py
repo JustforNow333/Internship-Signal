@@ -184,8 +184,19 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
                 chunk_rows,
             )
         chunk_stats = chunked_cache.ChunkStats(chunk_rows=chunk_rows)
+        touch_days, touch_reason = chunked_cache.touch_days_setting()
+        if touch_reason:
+            LOGGER.warning(
+                "Hosted analysis cache touch setting ignored (%s); using %d days.",
+                touch_reason,
+                touch_days,
+            )
         factory_kwargs = (
-            {"cache_factory": chunked_cache.chunked_cache_factory(chunk_rows, chunk_stats)}
+            {
+                "cache_factory": chunked_cache.chunked_cache_factory(
+                    chunk_rows, chunk_stats, touch_days
+                )
+            }
             if chunk_rows
             else {}
         )

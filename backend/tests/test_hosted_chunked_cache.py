@@ -45,6 +45,7 @@ REPO = Path(__file__).resolve().parents[2]
 @pytest.fixture(autouse=True)
 def clean_environment(monkeypatch):
     monkeypatch.delenv(chunked_cache.CHUNK_ENV, raising=False)
+    monkeypatch.delenv(chunked_cache.TOUCH_ENV, raising=False)
     monkeypatch.delenv(hosted_cache.CACHE_PATH_ENV, raising=False)
 
 
@@ -555,14 +556,25 @@ def test_invalid_setting_uses_the_default_and_names_only_a_reason(tmp_path, monk
     assert "lots-of-rows" not in caplog.text
 
 
-def test_failing_lookup_chunk_falls_back_to_identical_jobs_then_recovers(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("touch_days", "owner", "method"),
+    [
+        ("0", AnalysisCache, "lookup_many"),
+        ("", ChunkedAnalysisCache, "_lookup_stale_only"),
+    ],
+    ids=["every-hit-refresh", "stale-only-refresh"],
+)
+def test_failing_lookup_chunk_falls_back_to_identical_jobs_then_recovers(
+    tmp_path, monkeypatch, touch_days, owner, method
+):
     path = tmp_path / "volume" / "cache.sqlite"
     monkeypatch.setenv(hosted_cache.CACHE_PATH_ENV, str(path))
     monkeypatch.setenv(chunked_cache.CHUNK_ENV, "2")
+    monkeypatch.setenv(chunked_cache.TOUCH_ENV, touch_days)
     expected = uncached()
     assert analyze() == expected  # cold: fills the cache
 
-    real = AnalysisCache.lookup_many
+    real = getattr(owner, method)
     calls = {"n": 0}
 
     def second_chunk_fails(self, fingerprints, **kwargs):
@@ -571,14 +583,14 @@ def test_failing_lookup_chunk_falls_back_to_identical_jobs_then_recovers(tmp_pat
             return CacheLookupResult({}, failed=True)
         return real(self, fingerprints, **kwargs)
 
-    monkeypatch.setattr(AnalysisCache, "lookup_many", second_chunk_fails)
+    monkeypatch.setattr(owner, method, second_chunk_fails)
     failed_timing = HostedTiming()
     assert analyze(failed_timing) == expected
     fields = cache_fields(failed_timing)
     assert (fields["hits"], fields["misses"], fields["chunk_failure"]) == ("0", "5", "lookup")
     assert integrity(path) == "ok"
 
-    monkeypatch.setattr(AnalysisCache, "lookup_many", real)
+    monkeypatch.setattr(owner, method, real)
     retry_timing = HostedTiming()
     assert analyze(retry_timing) == expected
     retry = cache_fields(retry_timing)
@@ -598,3 +610,107 @@ def test_chunk_telemetry_never_raises_on_malformed_values():
     lines = [line for line in timing.lines(exit_code=0) if " kind=cache " in f" {line} "]
     assert len(lines) == 1 and LINE_RE.fullmatch(lines[0])
     assert os.sep not in lines[0]
+
+
+# --- refreshing only stale stamps ---------------------------------------------
+
+
+def stale_lookup(path: Path, keys, when, days=5, chunk_rows=7):
+    with ChunkedAnalysisCache(
+        path, cache_version=VERSION, chunk_rows=chunk_rows, touch_days=days
+    ) as cache:
+        return cache.lookup_many(keys, accessed_at=when)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, (5, "")),
+        ("", (5, "")),
+        ("0", (0, "")),
+        ("off", (0, "")),
+        ("10", (10, "")),
+        ("11", (5, "invalid_touch_days")),
+        ("-1", (5, "invalid_touch_days")),
+        ("²", (5, "invalid_touch_days")),
+        ("9" * 5000, (5, "invalid_touch_days")),
+    ],
+    ids=["unset", "blank", "zero", "off", "max", "over", "negative", "superscript", "huge"],
+)
+def test_touch_setting_is_bounded(raw, expected):
+    assert chunked_cache.touch_days_setting(raw) == expected
+
+
+def test_a_fresh_stamp_is_not_rewritten_and_results_match(tmp_path, pool):
+    deployed_path = build(tmp_path / "deployed.sqlite", pool)
+    lazy_path = twin(deployed_path, "lazy.sqlite")
+    before = dump(lazy_path)
+
+    expected = deployed_lookup(deployed_path, lookup_keys(), when=WRITTEN + timedelta(days=4))
+    result = stale_lookup(lazy_path, lookup_keys(), WRITTEN + timedelta(days=4))
+
+    assert (result.artifacts, result.invalid, result.failed) == (
+        expected.artifacts,
+        expected.invalid,
+        expected.failed,
+    )
+    assert dump(lazy_path) == before
+
+
+def test_stale_stamps_are_refreshed_and_spread_by_key(tmp_path, pool):
+    base = build(tmp_path / "cache.sqlite", pool)
+    partly, fully = twin(base, "partly.sqlite"), twin(base, "fully.sqlite")
+    hits = set(deployed_lookup(twin(base, "d.sqlite"), lookup_keys()).artifacts)
+
+    stale_lookup(partly, lookup_keys(), WRITTEN + timedelta(days=8))
+    stale_lookup(fully, lookup_keys(), WRITTEN + timedelta(days=11))
+
+    refreshed = {k for k, v in accessed(partly).items() if v != accessed(base)[k]}
+    assert refreshed and refreshed < hits
+    assert {k for k, v in accessed(fully).items() if v != accessed(base)[k]} == hits
+    assert integrity(fully) == "ok"
+
+
+def test_an_entry_used_every_day_never_expires(tmp_path, pool):
+    path = build(tmp_path / "cache.sqlite", pool)
+    keys = [fp(i) for i in range(10, 20)]
+
+    for day in range(1, 101):
+        when = WRITTEN + timedelta(days=day)
+        with ChunkedAnalysisCache(
+            path, cache_version=VERSION, chunk_rows=4, touch_days=10
+        ) as cache:
+            assert len(cache.lookup_many(keys, accessed_at=when).artifacts) == 10
+            cache.cleanup_expired(accessed_at=when)
+
+
+def test_a_failed_refresh_reports_the_lookup_as_failed(tmp_path, pool):
+    path = build(tmp_path / "cache.sqlite", pool)
+    with ChunkedAnalysisCache(
+        path, cache_version=VERSION, chunk_rows=10, touch_days=5
+    ) as cache:
+        cache._conn.execute("pragma query_only = 1")
+        result = cache.lookup_many(
+            [fp(i) for i in range(10, 20)], accessed_at=WRITTEN + timedelta(days=30)
+        )
+
+    assert result.failed and result.artifacts == {}
+
+
+def test_the_hosted_analyzer_refreshes_lazily_by_default(tmp_path, monkeypatch):
+    path = tmp_path / "volume" / "cache.sqlite"
+    monkeypatch.setenv(hosted_cache.CACHE_PATH_ENV, str(path))
+    seen = {}
+    real = hosted_cache.analyze_rows_with_cache
+
+    def spy(rows, **kwargs):
+        seen.update(kwargs)
+        return real(rows, **kwargs)
+
+    monkeypatch.setattr(hosted_cache, "analyze_rows_with_cache", spy)
+    analyze(HostedTiming())
+    cache = seen["cache_factory"](path, cache_version=VERSION)
+    try:
+        assert cache.touch_days == 5
+    finally:
+        cache.close()
