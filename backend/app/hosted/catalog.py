@@ -103,10 +103,11 @@ def _company_lookup_keys(value: str) -> tuple[str, ...]:
 
 
 def _public_company(company: CompanyCfg, has_backstop: bool) -> PublicCompany:
-    direct = company.ats in DIRECT_ATS
+    # A suspended source is never requested, so only the feeds cover it.
+    direct = company.ats in DIRECT_ATS and not company.collection_suspended
     coverage = (
         "direct_practical_partial"
-        if company.ats in DIRECT_PRACTICAL_PARTIAL_ATS
+        if direct and company.ats in DIRECT_PRACTICAL_PARTIAL_ATS
         else "direct" if direct else "backstop"
     )
     selectable = direct or has_backstop

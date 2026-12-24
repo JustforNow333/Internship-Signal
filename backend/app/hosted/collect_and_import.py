@@ -39,7 +39,7 @@ from watcher.collection_snapshot import (
 )
 from watcher.config import DEFAULT_WATCHLIST_PATH, WatcherConfig, load_watchlist
 from watcher.config.env import WorkdaySettingError
-from watcher.health.models import WORKDAY_HOLD_REASON
+from watcher.health.models import SOURCE_SUSPENDED_REASON, WORKDAY_HOLD_REASON
 
 from . import cache_housekeeping, memory_telemetry
 from .database import database_url_from_env
@@ -89,6 +89,11 @@ def collection_summary_line(batch: CollectionBatch) -> str:
         for attempt in batch.source_attempts
         if attempt.unsupported_reason == WORKDAY_HOLD_REASON
     )
+    suspended = sum(
+        1
+        for attempt in batch.source_attempts
+        if attempt.unsupported_reason == SOURCE_SUSPENDED_REASON
+    )
     return (
         "HOSTED-COLLECTION "
         f"rows={len(batch.rows)} "
@@ -102,6 +107,7 @@ def collection_summary_line(batch: CollectionBatch) -> str:
         f"workday_failed={batch.workday_failed}"
         # Present only during a hold, so the normal line is unchanged.
         + (f" workday_held={held}" if held else "")
+        + (f" sources_suspended={suspended}" if suspended else "")
     )
 
 

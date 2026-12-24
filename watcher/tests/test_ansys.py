@@ -202,5 +202,6 @@ def test_registry_origin_and_catalog_keep_partial_distinct_from_complete():
     assert "ansys" not in DIRECT_COMPLETE_ATS
     assert direct_origin_key("ansys") == "https://careers.synopsys.com"
     assert ansys is not None
-    assert ansys.coverage == "direct_practical_partial"
+    # Suspended: its search path is disallowed by robots.txt, so feeds cover it.
+    assert ansys.coverage == "backstop"
     assert ansys.selectable is True

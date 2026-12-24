@@ -303,7 +303,8 @@ def test_catalog_coverage_and_replay_use_canonical_registry():
     config = load_watchlist()
     public = CompanyCatalog.from_watcher_config(config).resolve('Atlassian Corporation')
     assert public.name == 'Atlassian'
-    assert public.coverage == 'direct' and public.selectable
+    # Its collection is suspended, so only the job-list feeds cover it.
+    assert public.coverage == 'backstop' and public.selectable
     report = build_coverage_audit(config, {}, state_database_present=False)
     entry = next(c for c in report.companies if c.company == 'Atlassian')
     assert entry.state == COVERAGE_AUDIT_DIRECT_UNVERIFIED

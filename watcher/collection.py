@@ -38,6 +38,7 @@ from watcher.source_health import (
     ERROR_UNEXPECTED,
     SOURCE_KIND_DIRECT,
     SOURCE_KIND_GITHUB_FEED,
+    SOURCE_SUSPENDED_REASON,
     WORKDAY_HOLD_REASON,
     SourceAttempt,
     direct_health_key,
@@ -434,6 +435,9 @@ def _collect_rows(
             if company.ats in {"bespoke", "github_only"}:
                 planned.append(("unsupported", company, None))
                 continue
+            if company.collection_suspended:
+                planned.append(("suspended", company, None))
+                continue
             if workday_held and company.ats == "workday":
                 # No task is scheduled, so no listing or detail request is sent.
                 planned.append(("held", company, None))
@@ -446,9 +450,12 @@ def _collect_rows(
         held_count = sum(1 for kind, _company, _index in planned if kind == "held")
         if held_count:
             LOGGER.warning("WORKDAY ACCESS HOLD: held_tenants=%d", held_count)
+        suspended_count = sum(1 for kind, _company, _index in planned if kind == "suspended")
+        if suspended_count:
+            LOGGER.warning("SOURCE SUSPENSION: suspended_sources=%d", suspended_count)
         direct_results = scheduler.run(direct_tasks)
         for kind, company, index in planned:
-            if kind in {"unsupported", "held"}:
+            if kind in {"unsupported", "held", "suspended"}:
                 if kind == "unsupported":
                     LOGGER.info(
                         "Skipping direct fetch for %s (%s).", company.name, company.ats
@@ -464,9 +471,10 @@ def _collect_rows(
                         attempted=False,
                         succeeded=None,
                         rows_returned=None,
-                        unsupported_reason=(
-                            WORKDAY_HOLD_REASON if kind == "held" else company.ats
-                        ),
+                        unsupported_reason={
+                            "held": WORKDAY_HOLD_REASON,
+                            "suspended": SOURCE_SUSPENDED_REASON,
+                        }.get(kind, company.ats),
                     )
                 )
                 continue

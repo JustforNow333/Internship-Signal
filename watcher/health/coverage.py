@@ -36,7 +36,7 @@ from watcher.health.models import (
     STATUS_FAILING,
     STATUS_HEALTHY,
     STATUS_UNKNOWN,
-    WORKDAY_HOLD_REASON,
+    HOLD_REASONS,
     CompanyCoverage,
     SourceAttempt,
     SourceHealthState,
@@ -171,7 +171,7 @@ def calculate_company_coverage(
         direct_status = state.status if state else STATUS_UNKNOWN
         succeeded = attempt.succeeded if attempt else None
         rows = attempt.rows_returned if attempt else None
-        if attempt and attempt.unsupported_reason == WORKDAY_HOLD_REASON:
+        if attempt and attempt.unsupported_reason in HOLD_REASONS:
             # No direct collection ran, whatever the preserved status says.
             coverage_state = (
                 COVERAGE_BACKSTOP_ONLY if github_available else COVERAGE_UNCOVERED

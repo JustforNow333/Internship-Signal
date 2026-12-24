@@ -314,6 +314,9 @@ into a general utility module.
 - Adapter tests use saved fixtures and never the network. Verify live endpoints
   manually before adding or changing an adapter, then save a safe fixture.
 - `watcher.detect` is manual-only and must never fabricate ATS settings.
+- Read a site's terms as well as robots.txt before adding or restoring a source.
+  Where they bar automated access, or nobody can read them, set
+  `collection_suspended` (nothing is requested; stored jobs are kept).
 
 ## Watcher run, scoring, and state
 

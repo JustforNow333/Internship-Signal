@@ -64,6 +64,7 @@ EXPECTED_FIELDS = {
         ("aliases", "<factory:tuple>"),
         ("alumni_match", "<factory:tuple>"),
         ("terms", "<factory:tuple>"),
+        ("collection_suspended", ""),
     ],
     "GitHubListingSourceCfg": [
         ("name", "<required>"),

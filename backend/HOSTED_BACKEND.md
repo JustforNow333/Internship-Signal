@@ -207,6 +207,19 @@ shadow transaction and prints `HOSTED-IDENTITY-SHADOW status=failed`; the
 committed import still succeeds. Shadow work locks job rows with `SKIP LOCKED`,
 so it never waits for a concurrent import.
 
+### Suspending a source
+
+`collection_suspended` in `watcher/watchlist.yml` stops every request to one
+employer's own source. The value records why: `terms_prohibit_automation`,
+`terms_require_permission`, `terms_unverified` (nobody has read the site's
+terms) or `robots_disallow`. The source is recorded
+as unattempted, so its stored jobs are neither closed nor called recovered, and
+they age into "stale". Job-list feeds still cover the employer. The run line
+reports `sources_suspended=N`. Lift it by deleting the line.
+
+robots.txt permission is not permission to reuse content. Read a site's terms
+before adding or restoring a source.
+
 ### Guarded identity resolution
 
 `HOSTED_IDENTITY_RESOLUTION_ENABLED` (off unless explicitly true, parsed like

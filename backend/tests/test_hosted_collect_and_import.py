@@ -11,6 +11,7 @@ import io
 import json
 import logging
 import os
+import socket
 import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -29,12 +30,14 @@ from app.hosted import collect_and_import
 from app.hosted.catalog import CompanyCatalog
 from app.hosted.collect_and_import import main as collect_main
 from app.hosted.database import HostedDatabase, normalize_database_url
+from app.hosted.listing_freshness import recent_source_health
 from app.hosted.match_service import reconcile_user
 from app.hosted.models import (
     HostedJob,
     HostedJobImportRun,
     HostedNotificationBatch,
     HostedNotificationItem,
+    HostedSourceObservation,
     User,
     UserCompanyWatch,
     UserJobMatch,
@@ -52,7 +55,7 @@ from watcher.collection_snapshot import (
     CollectionBatch,
     collection_config_fingerprint,
 )
-from watcher.config import load_watchlist
+from watcher.config import DEFAULT_WATCHLIST_PATH, load_watchlist
 from watcher.sources.base import make_row
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -1443,3 +1446,241 @@ def test_wd09_one_employers_hold_never_changes_another_employers_import(
     )
 
     assert _outcome(database, before) == (2, 2, 2, [])
+
+
+def test_suspending_a_source_requests_nothing_and_keeps_its_stored_jobs(
+    database, monkeypatch, tmp_path, capsys
+) -> None:
+    watchlist = tmp_path / "watchlist.yml"
+    watchlist.write_text(WORKDAY_HOLD_WATCHLIST, encoding="utf-8")
+    config = load_watchlist(watchlist)
+    before = batch_for(config, "Capital One", posting_date=NOW.date().isoformat())
+    argv = ["--watchlist", str(watchlist)]
+    assert collect_main(argv, collector=collector_for(before)) == 0
+    assert "sources_suspended" not in capsys.readouterr().out
+    with database.session_factory() as db:
+        job = db.scalar(select(HostedJob))
+        stored = (job.id, job.is_open, job.closed_at, job.last_seen_at)
+
+    requested: list[str] = []
+
+    def fake_open(_opener, target, data=None, timeout=None):
+        requested.append(getattr(target, "full_url", target))
+        return io.BytesIO(json.dumps({"jobs": []}).encode("utf-8"))
+
+    monkeypatch.setattr(OpenerDirector, "open", fake_open)
+    watchlist.write_text(
+        WORKDAY_HOLD_WATCHLIST.replace(
+            '    workday_site: "Capital_One"\n',
+            '    workday_site: "Capital_One"\n'
+            "    collection_suspended: terms_prohibit_automation\n",
+        ),
+        encoding="utf-8",
+    )
+
+    assert collect_main(argv) == 0
+
+    assert not [url for url in requested if "workday" in url]
+    assert "sources_suspended=1" in capsys.readouterr().out
+    with database.session_factory() as db:
+        job = db.get(HostedJob, stored[0])
+        assert (job.id, job.is_open, job.closed_at, job.last_seen_at) == stored
+
+
+def test_suspended_employers_keep_jobs_and_marks_and_stay_covered_by_feeds(
+    database, monkeypatch, tmp_path, capsys
+) -> None:
+    """Every employer the shipped watchlist suspends, through the real collector."""
+
+    # The shipped entries, verbatim (the project does not depend on PyYAML).
+    blocks = [
+        "  - name: " + block.rstrip() + "\n"
+        for block in DEFAULT_WATCHLIST_PATH.read_text(encoding="utf-8")
+        .split("\ncompanies:\n", 1)[1]
+        .split("  - name: ")[1:]
+    ]
+    suspended = [block for block in blocks if "collection_suspended:" in block]
+    feed_url = next(
+        source.url
+        for source in load_watchlist().github_listing_sources
+        if source.format == "simplify_json"
+    )
+    defaults = f'''defaults:
+  terms: ["Summer 2027"]
+  github_listing_sources:
+    - name: simplify
+      format: simplify_json
+      url: "{feed_url}"
+  target_roles: ["swe"]
+  min_score:
+
+companies:
+'''
+    open_board = '  - name: "Example Board"\n    ats: greenhouse\n    token: "exampleboard"\n'
+
+    def write(name: str, entries: list[str]) -> Path:
+        path = tmp_path / name
+        path.write_text(defaults + "".join([*entries, open_board]), encoding="utf-8")
+        return path
+
+    # First, what production holds: each employer's own postings.
+    before_path = write(
+        "before.yml",
+        [
+            "".join(
+                line
+                for line in block.splitlines(keepends=True)
+                if "collection_suspended:" not in line
+            )
+            for block in suspended
+        ],
+    )
+    before_config = load_watchlist(before_path)
+    companies = [c for c in before_config.companies if c.name != "Example Board"]
+    names = [company.name for company in companies]
+    assert len(names) == 13
+    rows = [
+        make_row(
+            source="direct",
+            source_adapter=company.ats,
+            company=company.name,
+            title="Backend Software Engineer Intern",
+            location="New York, NY",
+            description="Build backend APIs and production services.",
+            requirements="Python and SQL",
+            source_url=f"https://example.com/jobs/{index}",
+            date_posted=NOW.date().isoformat(),
+            internship_type="Summer 2027 Internship",
+            extra={"source_requisition_id": f"SUSPEND-{index}", "active": True},
+        )
+        for index, company in enumerate(companies)
+    ]
+    catalog = CompanyCatalog.from_watcher_config(before_config)
+    ids = [catalog.resolve(name).id for name in names]
+    user_id = create_user(database, ids[0])
+    with database.session_factory.begin() as db:
+        for company_id in ids[1:]:
+            db.add(
+                UserCompanyWatch(
+                    user_id=user_id,
+                    company_id=company_id,
+                    paused=False,
+                    created_at=NOW - timedelta(days=2),
+                    updated_at=NOW - timedelta(days=2),
+                )
+            )
+    first = CollectionBatch.create(
+        captured_at=NOW,
+        collection_config_fingerprint=collection_config_fingerprint(before_config),
+        rows=rows,
+        errors=[],
+        source_attempts=[],
+    )
+    assert collect_main(["--watchlist", str(before_path)], collector=collector_for(first)) == 0
+    capsys.readouterr()
+    with database.session_factory.begin() as db:
+        matches = db.scalars(select(UserJobMatch).order_by(UserJobMatch.job_id)).all()
+        assert len(matches) == 13
+        matches[0].saved_at = NOW
+        matches[1].dismissed_at = NOW
+        matches[2].applied_at = NOW
+
+    def stored_jobs() -> dict[str, tuple]:
+        with database.session_factory() as db:
+            return {
+                job.company_id: (
+                    job.id,
+                    job.title,
+                    job.application_url,
+                    job.is_open,
+                    job.closed_at,
+                    job.last_seen_at,
+                )
+                for job in db.scalars(
+                    select(HostedJob).where(
+                        HostedJob.application_url.like("https://example.com/%")
+                    )
+                )
+            }
+
+    def marks() -> set[tuple]:
+        with database.session_factory() as db:
+            return {
+                (m.job_id, m.saved_at, m.dismissed_at, m.applied_at, m.no_longer_matches_at)
+                for m in db.scalars(select(UserJobMatch))
+            }
+
+    jobs_before, marks_before, counts_before = stored_jobs(), marks(), counts(database)
+    assert len(jobs_before) == 13
+
+    # Then the suspended watchlist, collected for real against a fake network.
+    requested: list[str] = []
+    new_posting = {
+        "id": "feed-1",
+        "company_name": "Apple",
+        "title": "Machine Learning Software Engineer Intern",
+        "url": "https://jobs.apple.com/en-us/details/200000001",
+        "locations": ["New York, NY"],
+        "terms": ["Summer 2027"],
+        "active": True,
+        "date_posted": int(NOW.timestamp()),
+    }
+
+    def fake_open(_opener, target, data=None, timeout=None):
+        url = getattr(target, "full_url", target)
+        requested.append(url)
+        payload = [new_posting] if url == feed_url else {"jobs": []}
+        response = io.BytesIO(json.dumps(payload).encode("utf-8"))
+        response.status = 200
+        response.headers = {}
+        response.getcode = lambda: 200
+        response.geturl = lambda: url
+        return response
+
+    def no_lookup(host, *_args, **_kwargs):
+        raise AssertionError(f"unexpected name lookup: {host}")
+
+    monkeypatch.setattr(OpenerDirector, "open", fake_open)
+    monkeypatch.setattr(socket, "getaddrinfo", no_lookup)
+    monkeypatch.setenv("HOSTED_IDENTITY_SHADOW_ENABLED", "true")
+    after_path = write("after.yml", suspended)
+
+    assert collect_main(["--watchlist", str(after_path)]) == 0
+
+    out = capsys.readouterr().out
+    assert "sources_suspended=13" in out and " source_errors=0 " in out
+    assert {urlsplit(url).netloc for url in requested} == {
+        "raw.githubusercontent.com",
+        "boards-api.greenhouse.io",
+    }
+    # Nothing stored was closed, edited or re-sighted, and no mark moved.
+    assert stored_jobs() == jobs_before
+    assert marks() >= marks_before
+    # The feed still delivers a posting for a suspended employer.
+    with database.session_factory() as db:
+        delivered = db.scalars(
+            select(HostedJob).where(
+                HostedJob.application_url.not_like("https://example.com/%")
+            )
+        ).all()
+        assert [(job.company_id, job.title) for job in delivered] == [
+            (catalog.resolve("Apple").id, new_posting["title"])
+        ]
+        assert counts(database)["items"] == counts_before["items"] + 1
+        # No attempt is recorded as made, succeeded or complete.
+        observations = db.scalars(
+            select(HostedSourceObservation).where(
+                HostedSourceObservation.company_name.in_(names),
+                HostedSourceObservation.source_kind == "direct",
+            )
+        ).all()
+        assert sorted(item.company_name for item in observations) == sorted(names)
+        assert {
+            (item.attempted, item.succeeded, item.complete, item.rows_returned)
+            for item in observations
+        } == {(False, None, None, None)}
+        # So their listings read as not recently collected, never as healthy.
+        health = recent_source_health(
+            db, [item.source_key for item in observations], now=datetime.now(UTC)
+        )
+        assert set(health.values()) == {True} and len(health) == 13

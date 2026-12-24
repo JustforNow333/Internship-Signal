@@ -223,6 +223,8 @@
   `evaluation/private/`.
 - Workday: log safe metadata only; retry only transient failures; never treat
   HTML as empty or use anti-bot evasion; never reset persistent state.
+- Read a site's terms as well as robots.txt; suspend (`collection_suspended`)
+  a source whose terms bar automated access or have not been read.
 - Sanitizers are total: `sanitize_error`, `sanitize_feed_label`, and `_safe_url`
   run over arbitrary failure text and must never raise on a malformed URL.
 - Tests and benchmark evaluation stay offline. Benchmarking must not alter

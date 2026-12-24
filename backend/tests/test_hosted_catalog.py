@@ -117,7 +117,7 @@ def test_practical_partial_adapter_is_not_reported_as_complete_direct_coverage()
         assert catalog.companies[0].selectable is True
 
 
-@pytest.mark.parametrize("name", ["Barclays", "Synopsys"])
+@pytest.mark.parametrize("name", ["Barclays", "Premise Health"])
 def test_talentbrew_reports_direct_coverage(name: str) -> None:
     catalog = CompanyCatalog.from_watcher_config()
     talentbrew = next(
@@ -143,6 +143,19 @@ def test_backstop_only_companies_are_unselectable_without_a_feed(ats: str) -> No
     catalog = _catalog(CompanyCfg(name="Example Co", ats=ats), backstop=False)
 
     assert catalog.companies[0].selectable is False
+
+
+def test_a_suspended_source_is_reported_as_backstop_coverage() -> None:
+    catalog = _catalog(
+        CompanyCfg(
+            name="Example Co",
+            ats="greenhouse",
+            collection_suspended="terms_prohibit_automation",
+        )
+    )
+
+    assert catalog.companies[0].coverage == "backstop"
+    assert catalog.companies[0].selectable is True
 
 
 def test_direct_coverage_tracks_the_canonical_source_registry() -> None:

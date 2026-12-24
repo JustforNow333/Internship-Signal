@@ -33,6 +33,7 @@ companies:
 
   - name: "Arm"
     ats: talentbrew
+    collection_suspended: terms_require_permission
     talentbrew_host: "careers.arm.com"
     talentbrew_site_id: "33099"
     talentbrew_category_id: "8097056"
@@ -43,6 +44,7 @@ companies:
 
   - name: "Synopsys"
     ats: talentbrew
+    collection_suspended: robots_disallow
     talentbrew_host: "careers.synopsys.com"
     talentbrew_site_id: "44408"
     talentbrew_category_id: "8675664"
@@ -92,6 +94,7 @@ companies:
 
   - name: "Apple"
     ats: apple
+    collection_suspended: terms_prohibit_automation
     aliases: ["Apple Inc."]
     alumni_match: ["apple", "apple inc"]
     source_url: "https://jobs.apple.com/en-us/search"
@@ -1580,6 +1583,7 @@ companies:
 
   - name: "Atlassian"
     ats: atlassian
+    collection_suspended: terms_prohibit_automation
     aliases: ["Atlassian Corporation"]
     source_url: "https://www.atlassian.com/company/careers/all-jobs"
 
@@ -1783,6 +1787,7 @@ companies:
 
   - name: "Ansys"
     ats: ansys
+    collection_suspended: robots_disallow
     talentbrew_host: "careers.synopsys.com"
     talentbrew_site_id: "44408"
     aliases: ["ANSYS, Inc."]
@@ -2123,6 +2128,7 @@ companies:
 
   - name: "Citi"
     ats: talentbrew
+    collection_suspended: terms_prohibit_automation
     talentbrew_host: "jobs.citi.com"
     talentbrew_site_id: "287"
     talentbrew_category_id: "9378912"
@@ -2194,6 +2200,7 @@ companies:
 
   - name: "Moody's"
     ats: talentbrew
+    collection_suspended: terms_prohibit_automation
     talentbrew_host: "careers.moodys.com"
     talentbrew_site_id: "49841"
     talentbrew_category_id: "9383648"
@@ -2250,6 +2257,7 @@ companies:
 
   - name: "Disney"
     ats: talentbrew
+    collection_suspended: terms_prohibit_automation
     talentbrew_host: "www.disneycareers.com"
     talentbrew_site_id: "391"
     talentbrew_category_id: "26715"
@@ -2318,6 +2326,7 @@ companies:
 
   - name: "Ford"
     ats: talentbrew
+    collection_suspended: terms_unverified
     talentbrew_host: "www.careers.ford.com"
     talentbrew_site_id: "48560"
     talentbrew_category_id: "9255664"
@@ -2409,6 +2418,7 @@ companies:
 
   - name: "Boeing"
     ats: talentbrew
+    collection_suspended: terms_prohibit_automation
     talentbrew_host: "jobs.boeing.com"
     talentbrew_site_id: "185"
     talentbrew_category_id: "9287"
@@ -2420,6 +2430,7 @@ companies:
 
   - name: "L3Harris"
     ats: talentbrew
+    collection_suspended: terms_prohibit_automation
     talentbrew_host: "careers.l3harris.com"
     talentbrew_site_id: "4832"
     talentbrew_category_id: "62394"
@@ -2476,6 +2487,7 @@ companies:
 
   - name: "UnitedHealth Group"
     ats: talentbrew
+    collection_suspended: terms_prohibit_automation
     talentbrew_host: "careers.unitedhealthgroup.com"
     talentbrew_site_id: "34088"
     talentbrew_category_id: "81405"
@@ -2507,6 +2519,7 @@ companies:
 
   - name: "Chevron"
     ats: talentbrew
+    collection_suspended: terms_unverified
     talentbrew_host: "careers.chevron.com"
     talentbrew_site_id: "38138"
     talentbrew_category_id: "8271696"
