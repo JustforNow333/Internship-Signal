@@ -104,15 +104,6 @@ CONFIRMED_DIRECT_SOURCE_ADDITIONS = {
         "workday_site": "Carlyle",
         "source_url": "https://carlyle.wd1.myworkdayjobs.com/Carlyle",
     },
-    "American Express": {
-        "ats": "oracle_hcm",
-        "oracle_hcm_host": "egug.fa.us2.oraclecloud.com",
-        "oracle_hcm_site": "CX_1",
-        "source_url": (
-            "https://egug.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/"
-            "sites/CX_1/jobs"
-        ),
-    },
     "Goldman Sachs": {
         "ats": "oracle_hcm",
         "oracle_hcm_host": "hdpc.fa.us2.oraclecloud.com",

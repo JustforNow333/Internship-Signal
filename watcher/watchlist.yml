@@ -130,11 +130,10 @@ companies:
     note: "known company-hosted careers portal"
 
   - name: "American Express"
-    ats: oracle_hcm
-    oracle_hcm_host: "egug.fa.us2.oraclecloud.com"
-    oracle_hcm_site: "CX_1"
+    ats: github_only
     alumni_match: ["american express"]
     source_url: "https://egug.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs"
+    note: "Direct collection stopped 2026-12-24: American Express's site terms bar automated data collection. GitHub lists only."
 
   - name: "Anduril Industries"
     ats: greenhouse
