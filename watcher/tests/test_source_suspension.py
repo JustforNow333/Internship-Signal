@@ -52,10 +52,21 @@ SUSPENDED_EMPLOYERS = {
     "Shopify": "robots_disallow",
     "Synopsys": "robots_disallow",
     "UnitedHealth Group": "terms_prohibit_automation",
+    "Bosch": "robots_disallow",
+    "LinkedIn": "robots_disallow",
+    "ASML": "robots_disallow",
+    "Vitol": "robots_disallow",
+    "WTW": "robots_disallow",
+    "ServiceNow": "robots_disallow",
+    "Palantir": "robots_disallow",
+    "Grab": "robots_disallow",
+    "Ubisoft": "robots_disallow",
+    "Western Digital": "robots_disallow",
 }
 # Every site those employers' own adapters read.
 SUSPENDED_HOSTS = frozenset(
     {
+        "api.smartrecruiters.com",
         "careers.arm.com",
         "careers.chevron.com",
         "careers.l3harris.com",

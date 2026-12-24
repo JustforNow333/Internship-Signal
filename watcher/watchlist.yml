@@ -210,6 +210,7 @@ companies:
 
   - name: "Bosch"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "BoschGroup"
     aliases: ["Bosch Group", "Robert Bosch"]
     alumni_match: ["bosch", "bosch group", "robert bosch", "boschgroup"]
@@ -327,6 +328,7 @@ companies:
 
   - name: "LinkedIn"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "LinkedIn3"
     alumni_match: ["linkedin"]
     source_url: "https://jobs.smartrecruiters.com/LinkedIn3/744000095054345"
@@ -495,6 +497,7 @@ companies:
 
   - name: "ASML"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "ASML1"
     aliases: ["ASML US", "ASML Holding"]
     alumni_match: ["asml", "asml us"]
@@ -773,6 +776,7 @@ companies:
 
   - name: "Vitol"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "Vitol"
     aliases: ["Vitol Group"]
     alumni_match: ["vitol", "vitol group"]
@@ -825,6 +829,7 @@ companies:
 
   - name: "WTW"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "WTW"
     aliases: ["Willis Towers Watson"]
     alumni_match: ["wtw", "willis towers watson"]
@@ -1267,12 +1272,14 @@ companies:
 
   - name: "ServiceNow"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "servicenow"
     alumni_match: ["servicenow"]
     source_url: "https://careers.smartrecruiters.com/servicenow"
 
   - name: "Palantir"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "palantir"
     aliases: ["Palantir Technologies"]
     alumni_match: ["palantir"]
@@ -1280,6 +1287,7 @@ companies:
 
   - name: "Grab"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "grab"
     aliases: ["Grab Holdings"]
     alumni_match: ["grab"]
@@ -1662,6 +1670,7 @@ companies:
 
   - name: "Ubisoft"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "Ubisoft2"
     aliases: ["Ubisoft Entertainment"]
     alumni_match: ["ubisoft"]
@@ -1670,6 +1679,7 @@ companies:
 
   - name: "Western Digital"
     ats: smartrecruiters
+    collection_suspended: robots_disallow
     token: "WesternDigital"
     aliases: ["Western Digital Corporation", "WDC", "SanDisk"]
     alumni_match: ["western digital", "westerndigital"]
