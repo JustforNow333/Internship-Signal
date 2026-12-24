@@ -161,11 +161,11 @@ companies:
     source_url: "https://blackline.wd108.myworkdayjobs.com/BlackLineCareers"
 
   - name: "Bosch"
-    ats: smartrecruiters
-    token: "BoschGroup"
+    ats: github_only
     aliases: ["Bosch Group", "Robert Bosch"]
     alumni_match: ["bosch", "bosch group", "robert bosch", "boschgroup"]
     source_url: "https://jobs.smartrecruiters.com/BoschGroup/744000092298605"
+    note: "Direct collection stopped 2026-12-24: SmartRecruiters' API robots.txt disallows every agent but LinkedInBot. GitHub lists only."
 
   - name: "Canary Technologies"
     ats: lever
@@ -282,10 +282,10 @@ companies:
     source_url: "https://launchpotato.com/careers-list?gh_jid=6099315004"
 
   - name: "LinkedIn"
-    ats: smartrecruiters
-    token: "LinkedIn3"
+    ats: github_only
     alumni_match: ["linkedin"]
     source_url: "https://jobs.smartrecruiters.com/LinkedIn3/744000095054345"
+    note: "Direct collection stopped 2026-12-24: SmartRecruiters' API robots.txt disallows every agent but LinkedInBot. GitHub lists only."
 
   - name: "Maximal"
     ats: github_only
@@ -455,11 +455,11 @@ companies:
     note: "company-hosted careers portal; unsupported by current watcher adapters"
 
   - name: "ASML"
-    ats: smartrecruiters
-    token: "ASML1"
+    ats: github_only
     aliases: ["ASML US", "ASML Holding"]
     alumni_match: ["asml", "asml us"]
     source_url: "https://careers.smartrecruiters.com/ASML1"
+    note: "Direct collection stopped 2026-12-24: SmartRecruiters' API robots.txt disallows every agent but LinkedInBot. GitHub lists only."
 
   - name: "HP"
     ats: workday
@@ -732,11 +732,11 @@ companies:
     source_url: "https://job-boards.greenhouse.io/sixthstreet"
 
   - name: "Vitol"
-    ats: smartrecruiters
-    token: "Vitol"
+    ats: github_only
     aliases: ["Vitol Group"]
     alumni_match: ["vitol", "vitol group"]
     source_url: "https://jobs.smartrecruiters.com/Vitol"
+    note: "Direct collection stopped 2026-12-24: SmartRecruiters' API robots.txt disallows every agent but LinkedInBot. GitHub lists only."
 
   - name: "Analysis Group"
     ats: icims
@@ -784,11 +784,11 @@ companies:
     source_url: "https://jobs.aon.com/"
 
   - name: "WTW"
-    ats: smartrecruiters
-    token: "WTW"
+    ats: github_only
     aliases: ["Willis Towers Watson"]
     alumni_match: ["wtw", "willis towers watson"]
     source_url: "https://careers.smartrecruiters.com/WTW"
+    note: "Direct collection stopped 2026-12-24: SmartRecruiters' API robots.txt disallows every agent but LinkedInBot. GitHub lists only."
 
   - name: "Arup"
     ats: bespoke

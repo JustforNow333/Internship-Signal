@@ -59,7 +59,6 @@ RECENT_DIRECT_ADAPTER_METADATA = {
     "Cornerstone Research": ("workday", "cornerstone", "wd501", "CornerstoneResearch_Careers"),
     "Charles River Associates": ("greenhouse", "charlesriverassociates", "", ""),
     "FTI Delta": ("workday", "fticonsulting", "wd108", "FTIConsultingCareers"),
-    "WTW": ("smartrecruiters", "WTW", "", ""),
     "Thornton Tomasetti": ("workday", "tt", "wd503", "ThorntonTomasetti"),
     "Air Products": ("workday", "airproducts", "wd5", "AP0001"),
     "LevelTen Energy": ("greenhouse", "leveltenenergy", "", ""),
