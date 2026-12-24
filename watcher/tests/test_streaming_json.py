@@ -105,7 +105,7 @@ def test_truncations_and_edits_never_disagree_with_json_load():
         except json.JSONDecodeError:
             expected = ("invalid", "")
         try:
-            actual = ("value", repr(load_json_document(io.StringIO(text), chunk_chars=rng.choice((1, 5, 97)))))
+            actual = ("value", repr(load_json_document(io.StringIO(text), chunk_chars=rng.choice((1, 5, 40, 97, 200)))))
         except json.JSONDecodeError:
             actual = ("invalid", "")
         assert actual == expected, text
@@ -144,3 +144,56 @@ def test_one_value_larger_than_many_chunks_stays_linear():
     load_json_document(stream, chunk_chars=16)
 
     assert stream.calls < 40
+
+
+LONG_TAIL = ',{"title":"later row","description":"' + "d" * 200 + '"}'
+
+# Each is wrong within its first few hundred characters.
+BROKEN_EARLY = {
+    "missing-colon": '{"rows":[{"a" 1}',
+    "missing-comma": '{"rows":[{"a":1 "b":2}',
+    "wrong-bracket": '{"rows":[{"a":[1}}',
+    "value-then-garbage": '{"rows":[{}],"count":1 x',
+    "bad-literal": '{"rows":[{"a":tru3}',
+    "bad-escape": '{"rows":[{"a":"\\q"}',
+    "control-character": '{"rows":[{"a":"\x01"}',
+    "unbalanced-quote": '{"rows":[{"a":"x}',
+    "comma-for-colon": '{"rows",[1',
+}
+
+
+@pytest.mark.parametrize("head", BROKEN_EARLY.values(), ids=BROKEN_EARLY)
+def test_an_error_near_the_start_does_not_buffer_the_rest(head):
+    text = head + LONG_TAIL * 2_000 + "]}"
+
+    class Recording(io.StringIO):
+        total = 0
+
+        def read(self, size=-1):
+            chunk = super().read(size)
+            self.total += len(chunk)
+            return chunk
+
+    stream = Recording(text)
+
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(text)
+    with pytest.raises(json.JSONDecodeError):
+        load_json_document(stream, chunk_chars=4_096)
+
+    assert stream.total <= 4 * 4_096 < len(text) // 20
+
+
+@pytest.mark.parametrize("chunk", (40, 64, 97, 200, 1_000))
+def test_values_cut_anywhere_by_the_window_still_decode(chunk):
+    """Windows longer than the look-back, ending inside every kind of token."""
+
+    tokens = [
+        "true", "false", "null", "NaN", "Infinity", "-Infinity", "-12.5e+10",
+        '"\\ud83e\\ude7a"', '"\\u00e9"', '"' + "s" * 300 + '"', "1234567890123",
+    ]
+    for offset in range(0, chunk, max(1, chunk // 40)):
+        for token in tokens:
+            text = '{"pad":"' + "p" * offset + '","rows":[' + token + ", " + token + '],"last":' + token + "}"
+            decoded = load_json_document(io.StringIO(text), chunk_chars=chunk)
+            assert repr(decoded) == repr(json.loads(text)), (offset, token)

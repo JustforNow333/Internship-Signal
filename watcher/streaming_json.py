@@ -20,6 +20,19 @@ _WHITESPACE = " \t\n\r"
 # What may follow a complete value inside an object or array. A number cut off
 # by the window ("12" of "123", or "1" of "1.5") is not followed by one.
 _DELIMITERS = ",]}:"
+# A value cut off by the window fails, or stops short, within this many
+# characters of the window's end: longer than any literal or escape. The one
+# exception is an unterminated string, which is reported where it starts.
+_LOOK_BACK = 32
+
+
+def _may_be_cut_off(error: json.JSONDecodeError, text: str) -> bool:
+    """Whether reading further could turn this error into a value."""
+
+    return (
+        error.msg.startswith("Unterminated string")
+        or error.pos >= len(text) - _LOOK_BACK
+    )
 
 
 class _Window:
@@ -76,16 +89,21 @@ class _Window:
         while True:
             try:
                 value, end = self._decoder.raw_decode(self.text, self.pos)
-            except json.JSONDecodeError:
-                if self._extend():
+            except json.JSONDecodeError as error:
+                # An error well inside the window is final. Reading on would
+                # only buffer the rest of the document before raising it.
+                if _may_be_cut_off(error, self.text) and self._extend():
                     continue
                 raise
             following = end
             while following < len(self.text) and self.text[following] in _WHITESPACE:
                 following += 1
             complete = following < len(self.text) and self.text[following] in _DELIMITERS
-            if not complete and self._extend():
-                continue
+            # Likewise a value followed well inside the window by something
+            # else is whole, and the caller rejects what follows it.
+            if not complete and following >= len(self.text) - _LOOK_BACK:
+                if self._extend():
+                    continue
             self.pos = end
             return value
 
