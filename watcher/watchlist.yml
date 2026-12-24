@@ -65,6 +65,7 @@ companies:
 
   - name: "Bloomberg"
     ats: bloomberg
+    collection_suspended: terms_prohibit_automation
     aliases: ["Bloomberg L.P."]
     alumni_match: ["bloomberg"]
     source_url: "https://bloomberg.avature.net/careers/SearchJobs"
@@ -180,6 +181,7 @@ companies:
 
   - name: "American Express"
     ats: oracle_hcm
+    collection_suspended: terms_prohibit_automation
     oracle_hcm_host: "egug.fa.us2.oraclecloud.com"
     oracle_hcm_site: "CX_1"
     alumni_match: ["american express"]

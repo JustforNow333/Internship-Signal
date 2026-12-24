@@ -14,7 +14,6 @@ from watcher.sources.registry import (
 
 
 WAVE_ONE_DIRECT_COMPANIES = {
-    "American Express",
     "BlackLine",
     "Brookfield",
     "Compass",
@@ -72,7 +71,6 @@ SUCCESSFACTORS_DIRECT_COMPANIES = {
 
 BAIN_IBM_EPIC_DIRECT_COMPANIES = {
     "Bain & Company",
-    "Bloomberg",
     "Epic",
     "IBM",
 }

@@ -62,11 +62,15 @@ SUSPENDED_EMPLOYERS = {
     "Grab": "robots_disallow",
     "Ubisoft": "robots_disallow",
     "Western Digital": "robots_disallow",
+    "American Express": "terms_prohibit_automation",
+    "Bloomberg": "terms_prohibit_automation",
 }
 # Every site those employers' own adapters read.
 SUSPENDED_HOSTS = frozenset(
     {
         "api.smartrecruiters.com",
+        "egug.fa.us2.oraclecloud.com",
+        "bloomberg.avature.net",
         "careers.arm.com",
         "careers.chevron.com",
         "careers.l3harris.com",
