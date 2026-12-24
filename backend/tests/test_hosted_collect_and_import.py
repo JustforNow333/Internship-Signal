@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import logging
 import os
 import socket
@@ -1538,7 +1539,10 @@ companies:
     before_config = load_watchlist(before_path)
     companies = [c for c in before_config.companies if c.name != "Example Board"]
     names = [company.name for company in companies]
-    assert len(names) == 16
+    # Every suspended entry of the shipped watchlist is exercised, however many
+    # there are; which employers those are is pinned in test_source_suspension.
+    shipped = [c.name for c in load_watchlist().companies if c.collection_suspended]
+    assert names == shipped and len(names) >= 13
     rows = [
         make_row(
             source="direct",
@@ -1648,7 +1652,7 @@ companies:
     assert collect_main(["--watchlist", str(after_path)]) == 0
 
     out = capsys.readouterr().out
-    assert "sources_suspended=16" in out and " source_errors=0 " in out
+    assert re.search(rf"\bsources_suspended={len(names)}\b", out) and " source_errors=0 " in out
     assert {urlsplit(url).netloc for url in requested} == {
         "raw.githubusercontent.com",
         "boards-api.greenhouse.io",
