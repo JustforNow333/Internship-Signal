@@ -94,6 +94,7 @@ companies:
 
   - name: "Apple"
     ats: apple
+    collection_suspended: terms_prohibit_automation
     aliases: ["Apple Inc."]
     alumni_match: ["apple", "apple inc"]
     source_url: "https://jobs.apple.com/en-us/search"
@@ -1582,6 +1583,7 @@ companies:
 
   - name: "Atlassian"
     ats: atlassian
+    collection_suspended: terms_prohibit_automation
     aliases: ["Atlassian Corporation"]
     source_url: "https://www.atlassian.com/company/careers/all-jobs"
 
