@@ -677,6 +677,7 @@ companies:
 
   - name: "Proterra"
     ats: ukg
+    collection_suspended: robots_disallow
     ukg_host: "recruiting2.ultipro.com"
     ukg_tenant: "PRO1047PROTI"
     ukg_board_id: "e33a1c2e-8d7a-4008-851e-f7bd1d7bf788"
@@ -1541,6 +1542,7 @@ companies:
 
   - name: "Shopify"
     ats: shopify
+    collection_suspended: robots_disallow
     aliases: ["Shopify Inc."]
     alumni_match: ["shopify"]
     source_url: "https://www.shopify.com/careers"
@@ -1595,6 +1597,7 @@ companies:
 
   - name: "SAP"
     ats: successfactors
+    collection_suspended: robots_disallow
     successfactors_host: "jobs.sap.com"
     successfactors_locale: "en_US"
     aliases: ["SAP SE", "SAP America"]
