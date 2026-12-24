@@ -210,8 +210,9 @@ so it never waits for a concurrent import.
 ### Suspending a source
 
 `collection_suspended` in `watcher/watchlist.yml` stops every request to one
-employer's own source. The value records why: `terms_prohibit_automation`, or
-`terms_unverified` when nobody has read the site's terms. The source is recorded
+employer's own source. The value records why: `terms_prohibit_automation`,
+`terms_require_permission`, `terms_unverified` (nobody has read the site's
+terms) or `robots_disallow`. The source is recorded
 as unattempted, so its stored jobs are neither closed nor called recovered, and
 they age into "stale". Job-list feeds still cover the employer. The run line
 reports `sources_suspended=N`. Lift it by deleting the line.
