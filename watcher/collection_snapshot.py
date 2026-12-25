@@ -23,6 +23,7 @@ from watcher.source_health import (
     iso_utc,
     utc_datetime,
 )
+from watcher.streaming_json import load_json_document
 
 # Increment whenever the persisted snapshot structure changes. Explicitly
 # listed older versions receive deterministic compatibility handling; all
@@ -359,7 +360,7 @@ def load_collection_snapshot(path: str | Path) -> CollectionBatch:
     source = _validated_snapshot_path(path)
     try:
         with gzip.open(source, "rt", encoding="utf-8") as stream:
-            payload = json.load(stream)
+            payload = load_json_document(stream)
     except FileNotFoundError as exc:
         raise CollectionSnapshotError(
             f"Collection snapshot not found: {source}"
@@ -523,8 +524,15 @@ def _validate_batch(batch: CollectionBatch) -> None:
     for code, count in batch.workday_failure_codes:
         _require_string(code, "workday_failure_codes key")
         _require_count(count, f"workday_failure_codes[{code!r}]")
+    # One row at a time: a single string for the whole batch takes gigabytes.
+    encoder = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
     try:
-        json.dumps(batch.as_dict(), ensure_ascii=False, allow_nan=False)
+        for row in batch.rows:
+            encoder.encode(_mutable_json_value(row))
+        encoder.encode(list(batch.errors))
+        encoder.encode(
+            [_source_attempt_to_dict(item) for item in batch.source_attempts]
+        )
     except (TypeError, ValueError) as exc:
         raise CollectionSnapshotError(
             "Collection snapshot contains a non-JSON value"

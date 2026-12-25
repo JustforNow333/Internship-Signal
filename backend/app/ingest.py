@@ -8,7 +8,7 @@ import csv
 import io
 from collections import Counter
 from datetime import date
-from typing import Mapping
+from typing import Callable, Mapping
 
 from . import config
 from .classify import TECHNICAL_ROLES, classify_company, classify_role
@@ -382,6 +382,55 @@ def assemble_scored_job(
     }
 
 
+def unanalyzed_job(row: dict, *, analyzed_job_id: str | None = None) -> dict:
+    """A job holding only what the collected row says, for a row whose caller
+    needs no analysis of it. Every value matches the analyzed job's.
+    """
+
+    return {
+        "id": analyzed_job_id or job_id(row),
+        "company": row.get("company", ""),
+        "title": row.get("title", ""),
+        "location": row.get("location", ""),
+        "remote_status": row.get("remote_status", ""),
+        "internship_type": row.get("internship_type", ""),
+        "source_url": row.get("source_url", ""),
+        "date_posted": row.get("date_posted", ""),
+        "deadline": row.get("deadline", ""),
+        "description": row.get("description", ""),
+        "requirements": row.get("requirements", ""),
+        "inferred_fields": row.get("_inferred", []),
+        "extra": row.get("extra", {}),
+    }
+
+
+# Whether a row needs analysis, asked with its unanalyzed job.
+NeedsAnalysis = Callable[[dict], bool]
+
+
+def split_rows_needing_analysis(
+    rows: list[dict],
+    job_ids: list[str],
+    needs_analysis: NeedsAnalysis | None,
+) -> tuple[list[dict], list[str], list[dict]]:
+    """Split deduplicated rows into those to analyze and unanalyzed jobs.
+
+    IDs are assigned over every row before the split, so they are unchanged.
+    """
+
+    if needs_analysis is None:
+        return rows, job_ids, []
+    analyzed_rows, analyzed_ids, skipped = [], [], []
+    for row, resolved_job_id in zip(rows, job_ids):
+        job = unanalyzed_job(row, analyzed_job_id=resolved_job_id)
+        if needs_analysis(job):
+            analyzed_rows.append(row)
+            analyzed_ids.append(resolved_job_id)
+        else:
+            skipped.append(job)
+    return analyzed_rows, analyzed_ids, skipped
+
+
 def sort_scored_jobs(jobs: list[dict]) -> list[dict]:
     """Apply the existing stable descending-total ordering in place."""
 
@@ -395,6 +444,7 @@ def _analyze_rows_with_report(
     *,
     include_audit_diagnostics: bool = False,
     use_analysis_context: bool = True,
+    needs_analysis: NeedsAnalysis | None = None,
 ) -> tuple[list[dict], list]:
     """Shared analysis engine plus dedupe report for CSV cleaning metadata."""
     today = today or date.today()
@@ -412,8 +462,10 @@ def _analyze_rows_with_report(
     )
 
     jobs = []
-    resolved_job_ids = analyzed_job_ids(unique_rows)
-    for row, resolved_job_id in zip(unique_rows, resolved_job_ids):
+    rows_to_analyze, resolved_job_ids, skipped = split_rows_needing_analysis(
+        unique_rows, analyzed_job_ids(unique_rows), needs_analysis
+    )
+    for row, resolved_job_id in zip(rows_to_analyze, resolved_job_ids):
         artifact = analyze_static_row(
             row,
             profile=profile,
@@ -433,6 +485,7 @@ def _analyze_rows_with_report(
         )
 
     sort_scored_jobs(jobs)
+    jobs.extend(skipped)
     return jobs, dup_report
 
 
@@ -442,16 +495,20 @@ def analyze_rows(
     *,
     include_dedupe_report: bool = False,
     include_audit_diagnostics: bool = False,
+    needs_analysis: NeedsAnalysis | None = None,
 ):
     """Dedupe, analyze, and score already-built canonical rows.
 
     By default this returns only the scored jobs. `process_csv` asks for the
     dedupe report too so its cleaning report can keep the existing shape.
+    With ``needs_analysis``, a row it declines is returned unanalyzed, after
+    the scored jobs.
     """
     jobs, dup_report = _analyze_rows_with_report(
         rows,
         today=today,
         include_audit_diagnostics=include_audit_diagnostics,
+        needs_analysis=needs_analysis,
     )
     if include_dedupe_report:
         return jobs, dup_report

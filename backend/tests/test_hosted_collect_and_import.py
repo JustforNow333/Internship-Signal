@@ -1004,6 +1004,8 @@ def test_chunked_cache_lookups_leave_imports_matches_and_alerts_identical(
     batch = _two_posting_batch(watcher_config, watched_company.name)
     cache_path = tmp_path / "volume" / "analysis-cache.sqlite"
     real_lookup = AnalysisCache.lookup_many
+    # The default reads through this instead, to skip needless stamp writes.
+    real_stale_lookup = chunked_cache.ChunkedAnalysisCache._lookup_stale_only
     real_store = AnalysisCache.store_many
 
     def run(chunk_rows, *, failing=False, cache=True, failing_store_chunk=None):
@@ -1023,8 +1025,16 @@ def test_chunked_cache_lookups_leave_imports_matches_and_alerts_identical(
                 return CacheLookupResult({}, failed=True)
 
             monkeypatch.setattr(AnalysisCache, "lookup_many", fails)
+            monkeypatch.setattr(
+                chunked_cache.ChunkedAnalysisCache, "_lookup_stale_only", fails
+            )
         else:
             monkeypatch.setattr(AnalysisCache, "lookup_many", real_lookup)
+            monkeypatch.setattr(
+                chunked_cache.ChunkedAnalysisCache,
+                "_lookup_stale_only",
+                real_stale_lookup,
+            )
         store_calls = {"n": 0}
 
         def store(self, artifacts, **kwargs):

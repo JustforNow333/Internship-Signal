@@ -16,10 +16,12 @@ from typing import Any
 from backend.app import config as backend_config
 from backend.app.dedupe import analyzed_job_ids
 from backend.app.ingest import (
+    NeedsAnalysis,
     analyze_static_row,
     assemble_scored_job,
     deduplicate_rows,
     sort_scored_jobs,
+    split_rows_needing_analysis,
     static_analysis_artifact_is_valid,
 )
 from backend.app.eligibility import student_eligibility_fingerprint_inputs
@@ -65,6 +67,8 @@ class AnalysisCacheStats:
     lookup_seconds: float
     static_analysis_seconds: float
     scoring_seconds: float
+    # Rows the caller declined, which were never fingerprinted or analyzed.
+    prefiltered: int = 0
 
     @property
     def hit_rate(self) -> float:
@@ -333,8 +337,13 @@ def analyze_rows_with_cache(
     cache_version: int = STATIC_ANALYSIS_CACHE_VERSION,
     cache_factory: Callable[..., AnalysisCache] = AnalysisCache,
     accessed_at: datetime | None = None,
+    needs_analysis: NeedsAnalysis | None = None,
 ) -> CachedAnalysisResult:
-    """Run dedupe → cache/static analysis → current scoring → sort."""
+    """Run dedupe → cache/static analysis → current scoring → sort.
+
+    A row ``needs_analysis`` declines is returned unanalyzed, after the scored
+    jobs, and never touches the cache.
+    """
 
     effective_profile = profile if profile is not None else load_profile()
     effective_known = (
@@ -348,6 +357,10 @@ def analyze_rows_with_cache(
     unique_rows, duplicate_report = deduplicate_rows(
         rows,
         include_audit_diagnostics=include_audit_diagnostics,
+    )
+    # IDs depend on every row, so they are assigned before any is left out.
+    unique_rows, resolved_job_ids, skipped = split_rows_needing_analysis(
+        unique_rows, analyzed_job_ids(unique_rows), needs_analysis
     )
 
     fingerprint_failures = 0
@@ -468,7 +481,6 @@ def analyze_rows_with_cache(
                 _warn_cache_failure("close", exc)
 
     scoring_started = time.perf_counter()
-    resolved_job_ids = analyzed_job_ids(unique_rows)
     jobs = [
         assemble_scored_job(
             row,
@@ -484,6 +496,7 @@ def analyze_rows_with_cache(
         )
     ]
     sort_scored_jobs(jobs)
+    jobs.extend(skipped)
     scoring_seconds = time.perf_counter() - scoring_started
 
     stats = AnalysisCacheStats(
@@ -496,11 +509,12 @@ def analyze_rows_with_cache(
         lookup_seconds=lookup_seconds,
         static_analysis_seconds=static_analysis_seconds,
         scoring_seconds=scoring_seconds,
+        prefiltered=len(skipped),
     )
     LOGGER.info(
         "ANALYSIS-CACHE enabled=%s rows=%d hits=%d misses=%d invalid=%d "
         "writes=%d hit_rate=%.3f lookup_seconds=%.3f "
-        "static_analysis_seconds=%.3f scoring_seconds=%.3f",
+        "static_analysis_seconds=%.3f scoring_seconds=%.3f prefiltered=%d",
         "true" if stats.enabled else "false",
         stats.rows,
         stats.hits,
@@ -511,6 +525,7 @@ def analyze_rows_with_cache(
         stats.lookup_seconds,
         stats.static_analysis_seconds,
         stats.scoring_seconds,
+        stats.prefiltered,
     )
     return CachedAnalysisResult(
         jobs=jobs,

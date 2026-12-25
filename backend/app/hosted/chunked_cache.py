@@ -29,15 +29,25 @@ Results and fallback are the deployed ones:
 ``HOSTED_ANALYSIS_CACHE_CHUNK_ROWS`` sets the chunk size: blank means the
 10,000-row default, ``0`` or ``off`` restores the exact deployed call, and an
 unparseable value uses the default and logs only a fixed reason.
+
+Refreshing every hit's ``last_accessed_at`` rewrote one page per hit, plus its
+index entry and journal, on every run. A hit is now refreshed only once its
+stamp is between ``HOSTED_ANALYSIS_CACHE_TOUCH_DAYS`` and twice that old
+(spread by key, so one day's entries are not all rewritten together). The
+default of 5 keeps every entry in use far inside the 30-day retention. ``0``
+refreshes every hit, as before.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
+import sqlite3
+import zlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from backend.app.ingest import static_analysis_artifact_is_valid
@@ -46,11 +56,19 @@ from watcher.analysis_cache import (
     AnalysisCache,
     CacheLookupResult,
 )
+from watcher.source_health import iso_utc
+
+LOGGER = logging.getLogger(__name__)
 
 CHUNK_ENV = "HOSTED_ANALYSIS_CACHE_CHUNK_ROWS"
 # ~40 MB of rollback journal per lookup chunk on the production-shaped cache,
 # with the same lookup time as one transaction.
 DEFAULT_CHUNK_ROWS = 10_000
+TOUCH_ENV = "HOSTED_ANALYSIS_CACHE_TOUCH_DAYS"
+DEFAULT_TOUCH_DAYS = 5
+# Twice this must stay well inside the cache's 30-day retention.
+MAX_TOUCH_DAYS = 10
+_LOOKUP_BATCH = 500
 
 AfterChunk = Callable[[str, int, "ChunkedAnalysisCache"], None]
 
@@ -84,6 +102,20 @@ def chunk_rows_setting(value: str | None = None) -> tuple[int, str]:
     return DEFAULT_CHUNK_ROWS, "invalid_chunk_rows"
 
 
+def touch_days_setting(value: str | None = None) -> tuple[int, str]:
+    """Return ``(days, reason)``; ``0`` refreshes every hit."""
+
+    raw = os.getenv(TOUCH_ENV, "") if value is None else value
+    text = raw.strip().lower()
+    if not text:
+        return DEFAULT_TOUCH_DAYS, ""
+    if text == "off":
+        return 0, ""
+    if text.isascii() and text.isdigit() and len(text) <= 3 and int(text) <= MAX_TOUCH_DAYS:
+        return int(text), ""
+    return DEFAULT_TOUCH_DAYS, "invalid_touch_days"
+
+
 class ChunkedAnalysisCache(AnalysisCache):
     """``AnalysisCache`` whose bulk methods commit at most one chunk at a time."""
 
@@ -95,9 +127,13 @@ class ChunkedAnalysisCache(AnalysisCache):
         chunk_rows: int = DEFAULT_CHUNK_ROWS,
         stats: ChunkStats | None = None,
         after_chunk: AfterChunk | None = None,
+        touch_days: int = 0,
     ) -> None:
         if chunk_rows < 1:
             raise ValueError("chunk_rows must be positive")
+        if not 0 <= touch_days <= MAX_TOUCH_DAYS:
+            raise ValueError("touch_days is outside the supported range")
+        self.touch_days = touch_days
         self.chunk_rows = int(chunk_rows)
         self.stats = stats
         self._after_chunk = after_chunk
@@ -114,19 +150,88 @@ class ChunkedAnalysisCache(AnalysisCache):
         keys = list(dict.fromkeys(str(value) for value in fingerprints))
         if not keys:
             return super().lookup_many(keys, accessed_at=accessed_at)
+        lookup = self._lookup_stale_only if self.touch_days else super().lookup_many
         # One timestamp for every chunk, as one deployed call would use.
         when = accessed_at or datetime.now(timezone.utc)
         artifacts: dict[str, dict] = {}
         invalid = 0
         for index, start in enumerate(range(0, len(keys), self.chunk_rows), start=1):
             self._count("lookup")
-            part = super().lookup_many(keys[start:start + self.chunk_rows], accessed_at=when)
+            part = lookup(keys[start:start + self.chunk_rows], accessed_at=when)
             if part.failed:
                 self._fail("lookup")
                 return CacheLookupResult({}, failed=True)
             artifacts.update(part.artifacts)
             invalid += part.invalid
             self._notify("lookup", index)
+        return CacheLookupResult(artifacts, invalid=invalid)
+
+    def _lookup_stale_only(
+        self, keys: Sequence[str], *, accessed_at: datetime
+    ) -> CacheLookupResult:
+        """The deployed lookup, writing only stamps older than their refresh age."""
+
+        days = self.touch_days
+        cutoffs = [
+            iso_utc(accessed_at - timedelta(days=days + offset))
+            for offset in range(days + 1)
+        ]
+        artifacts: dict[str, dict] = {}
+        stale: list[str] = []
+        invalid = 0
+        try:
+            for start in range(0, len(keys), _LOOKUP_BATCH):
+                batch = keys[start:start + _LOOKUP_BATCH]
+                placeholders = ",".join("?" for _ in batch)
+                rows = self._conn.execute(
+                    f"""
+                    select fingerprint, artifact_json, last_accessed_at
+                    from analysis_cache
+                    where cache_version = ?
+                      and fingerprint in ({placeholders})
+                    """,
+                    (self.cache_version, *batch),
+                ).fetchall()
+                for row in rows:
+                    try:
+                        artifact = json.loads(row["artifact_json"])
+                    except (json.JSONDecodeError, TypeError, ValueError):
+                        invalid += 1
+                        continue
+                    if not static_analysis_artifact_is_valid(artifact):
+                        invalid += 1
+                        continue
+                    fingerprint = row["fingerprint"]
+                    artifacts[fingerprint] = artifact
+                    offset = zlib.crc32(fingerprint.encode("utf-8")) % (days + 1)
+                    if row["last_accessed_at"] < cutoffs[offset]:
+                        stale.append(fingerprint)
+            if stale:
+                timestamp = iso_utc(accessed_at)
+                with self._conn:
+                    self._conn.executemany(
+                        """
+                        update analysis_cache
+                        set last_accessed_at = ?
+                        where fingerprint = ? and cache_version = ?
+                        """,
+                        (
+                            (timestamp, fingerprint, self.cache_version)
+                            for fingerprint in stale
+                        ),
+                    )
+        except sqlite3.Error as exc:
+            LOGGER.warning(
+                "Hosted analysis cache lookup failed (%s); using fresh analysis.",
+                type(exc).__name__,
+            )
+            return CacheLookupResult({}, failed=True)
+        if invalid:
+            LOGGER.warning(
+                "Analysis cache ignored %d invalid artifact(s); "
+                "fresh analysis will replace them.",
+                invalid,
+            )
         return CacheLookupResult(artifacts, invalid=invalid)
 
     def store_many(
@@ -194,6 +299,7 @@ def _has_storable(chunk: Mapping[str, Mapping[str, object]]) -> bool:
 def chunked_cache_factory(
     chunk_rows: int,
     stats: ChunkStats | None = None,
+    touch_days: int = 0,
 ) -> Callable[..., ChunkedAnalysisCache]:
     """A ``cache_factory`` for ``analyze_rows_with_cache``."""
 
@@ -203,6 +309,7 @@ def chunked_cache_factory(
             cache_version=cache_version,
             chunk_rows=chunk_rows,
             stats=stats,
+            touch_days=touch_days,
         )
 
     return factory
