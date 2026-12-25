@@ -23,19 +23,28 @@ import hashlib
 import importlib
 import logging
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
 
-from backend.app.ingest import STATIC_ANALYSIS_ARTIFACT_SCHEMA_VERSION, analyze_rows
+from backend.app.ingest import (
+    STATIC_ANALYSIS_ARTIFACT_SCHEMA_VERSION,
+    NeedsAnalysis,
+    analyze_rows,
+)
 from watcher.analysis_cache import STATIC_ANALYSIS_CACHE_VERSION, analyze_rows_with_cache
+from watcher.config import WatcherConfig
 
 from . import chunked_cache
+from .catalog import CompanyCatalog
+from .job_mapper import requires_analysis
 from .timing import HostedTiming
 
 LOGGER = logging.getLogger(__name__)
 
 CACHE_PATH_ENV = "HOSTED_ANALYSIS_CACHE_PATH"
+# Only an explicit "off" analyzes every row again.
+PREFILTER_ENV = "HOSTED_ANALYSIS_PREFILTER"
 # Every module whose source can change a cached static artifact or its key:
 # the static analyzers and the configuration/profile they load, the domain
 # eligibility and canonical-column definitions they import, and the watcher
@@ -104,6 +113,21 @@ def _module_source(name: str) -> bytes:
     return Path(filename).read_bytes()
 
 
+def hosted_prefilter(config: WatcherConfig | None) -> NeedsAnalysis | None:
+    """Skip analysis for rows the job mapper drops on the collected row alone.
+
+    Most collected rows are full-time postings whose title gives no stored
+    career stage. They keep their IDs and every collected field, so identity
+    and dedupe evidence and the mapper's skip counts are unchanged. ``None``
+    analyzes every row.
+    """
+
+    if config is None or os.getenv(PREFILTER_ENV, "").strip().lower() == "off":
+        return None
+    catalog = CompanyCatalog.from_watcher_config(config)
+    return lambda job: requires_analysis(job, catalog)
+
+
 def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
     """Return a ``replay_snapshot_jobs`` analyzer honoring the hosted cache.
 
@@ -119,10 +143,14 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
         *,
         today: date | None = None,
         fresh_rows: RowsFactory | None = None,
+        config: WatcherConfig | None = None,
     ) -> list[dict]:
+        needs_analysis = hosted_prefilter(config)
+        # Named only when filtering, so the unfiltered calls are unchanged.
+        filtering = {"needs_analysis": needs_analysis} if needs_analysis else {}
         path = hosted_analysis_cache_path()
         if path is None:
-            return analyze_rows(rows, today=today)
+            return analyze_rows(rows, today=today, **filtering)
         version = hosted_static_cache_version()
         if version is None:
             return _uncached(
@@ -130,6 +158,7 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
                 today=today,
                 timing=timing,
                 reason="fingerprint_unavailable",
+                filtering=filtering,
             )
         if fresh_rows is None:
             try:
@@ -137,7 +166,13 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
                 # uncached fallback should the cached path fail part-way.
                 pristine = copy.deepcopy(rows)
             except Exception:  # noqa: BLE001
-                return _uncached(rows, today=today, timing=timing, reason="copy_failed")
+                return _uncached(
+                    rows,
+                    today=today,
+                    timing=timing,
+                    reason="copy_failed",
+                    filtering=filtering,
+                )
             fresh_rows = _constant_rows(pristine)
         # Bounded transactions keep each rollback journal to one chunk; a
         # chunk size of 0 makes exactly the deployed single-transaction call.
@@ -149,8 +184,19 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
                 chunk_rows,
             )
         chunk_stats = chunked_cache.ChunkStats(chunk_rows=chunk_rows)
+        touch_days, touch_reason = chunked_cache.touch_days_setting()
+        if touch_reason:
+            LOGGER.warning(
+                "Hosted analysis cache touch setting ignored (%s); using %d days.",
+                touch_reason,
+                touch_days,
+            )
         factory_kwargs = (
-            {"cache_factory": chunked_cache.chunked_cache_factory(chunk_rows, chunk_stats)}
+            {
+                "cache_factory": chunked_cache.chunked_cache_factory(
+                    chunk_rows, chunk_stats, touch_days
+                )
+            }
             if chunk_rows
             else {}
         )
@@ -161,6 +207,7 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
                 today=today,
                 cache_version=version,
                 **factory_kwargs,
+                **filtering,
             )
         except Exception as exc:  # noqa: BLE001 - caching must never fail the import
             error_type = type(exc).__name__
@@ -176,10 +223,13 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
             timing=timing,
             reason="cache_failed",
             error_type=error_type,
+            filtering=filtering,
         )
 
     # Tells ``replay_snapshot_jobs`` this analyzer accepts ``fresh_rows``.
     analyze.accepts_fresh_rows = True
+    # Tells it to pass the configuration the prefilter is built from.
+    analyze.accepts_config = True
     return analyze
 
 
@@ -197,6 +247,7 @@ def _uncached(
     timing: HostedTiming | None,
     reason: str,
     error_type: str | None = None,
+    filtering: Mapping[str, object] | None = None,
 ) -> list[dict]:
     LOGGER.warning(
         "Hosted analysis cache unavailable (%s%s); using uncached analysis.",
@@ -204,7 +255,7 @@ def _uncached(
         f": {error_type}" if error_type is not None else "",
     )
     _record(timing, reason=reason)
-    return analyze_rows(rows, today=today)
+    return analyze_rows(rows, today=today, **(filtering or {}))
 
 
 def _record(

@@ -69,7 +69,7 @@ def replay_snapshot_jobs(
         jobs = analyzer(
             batch.mutable_rows(),
             today=batch.captured_at.date(),
-            **_fresh_rows_option(analyzer, batch),
+            **_analyzer_options(analyzer, batch, config),
         )
     if not isinstance(jobs, list) or any(not isinstance(job, Mapping) for job in jobs):
         raise SnapshotReplayError("snapshot_analysis_invalid")
@@ -80,6 +80,23 @@ def replay_snapshot_jobs(
         batch=batch,
         jobs=tuple(jobs),
     )
+
+
+def _analyzer_options(
+    analyzer: Callable[..., list[dict]],
+    batch: CollectionBatch,
+    config: WatcherConfig,
+) -> dict[str, object]:
+    """What an opted-in analyzer receives besides the rows and the date.
+
+    An analyzer that filters by the hosted catalog gets the validated
+    configuration it is built from.
+    """
+
+    options: dict[str, object] = dict(_fresh_rows_option(analyzer, batch))
+    if getattr(analyzer, "accepts_config", False) is True:
+        options["config"] = config
+    return options
 
 
 def _fresh_rows_option(

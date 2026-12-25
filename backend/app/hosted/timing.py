@@ -335,6 +335,12 @@ def _analysis_cache_fields(stats: object | None, *, reason: str) -> dict[str, ob
         "lookup_seconds": _seconds(getattr(stats, "lookup_seconds", 0.0)),
         "static_seconds": _seconds(getattr(stats, "static_analysis_seconds", 0.0)),
         "scoring_seconds": _seconds(getattr(stats, "scoring_seconds", 0.0)),
+        # Rows never analyzed because the mapper drops them; not in ``rows``.
+        **(
+            {"prefiltered": _count(stats.prefiltered)}
+            if getattr(stats, "prefiltered", 0)
+            else {}
+        ),
     }
 
 

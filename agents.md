@@ -314,6 +314,9 @@ into a general utility module.
 - Adapter tests use saved fixtures and never the network. Verify live endpoints
   manually before adding or changing an adapter, then save a safe fixture.
 - `watcher.detect` is manual-only and must never fabricate ATS settings.
+- The hosted importer analyzes only rows `job_mapper.requires_analysis`
+  accepts, after dedupe and ID assignment. Any new mapper rule that reads
+  analysis output before skipping a row belongs after that check.
 - Read a site's terms as well as robots.txt before adding or restoring a source.
   Where they bar automated access, or nobody can read them, set
   `collection_suspended` (nothing is requested; stored jobs are kept).
@@ -588,6 +591,8 @@ git status --short --ignored
 - Collection snapshots are immutable, versioned gzip JSON batches produced by
   live collection and consumed by the same post-collection pipeline as live
   runs; writes are atomic and loaded structures are validated before analysis.
+  Save, validate and load work a row or a chunk at a time, never on one string
+  for the whole batch (`watcher/streaming_json.py`).
 - Snapshot fingerprints include only collection-affecting watchlist/source
   configuration. Scoring, profile, filtering, alumni, email, and analysis-cache
   changes remain replay-compatible.

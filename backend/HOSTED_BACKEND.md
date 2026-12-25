@@ -207,6 +207,18 @@ shadow transaction and prints `HOSTED-IDENTITY-SHADOW status=failed`; the
 committed import still succeeds. Shadow work locks job rows with `SKIP LOCKED`,
 so it never waits for a concurrent import.
 
+### Analysis only where the mapper needs it
+
+Most collected rows are full-time postings the hosted catalog never stores
+because their title gives no stored career stage. The importer dedupes and
+assigns IDs over every row, then analyzes and caches only the rows the job
+mapper could store: `job_mapper.requires_analysis` runs the mapper's own
+row-level checks, so the rule cannot drift from it. Skipped rows stay in the
+collection with every collected field, and are counted and skipped for the
+same reason as before. Industry and role are decided after analysis, never by
+this filter. The `HOSTED-TIMING kind=cache` line adds `prefiltered=N`; `rows`
+counts analyzed rows only. `HOSTED_ANALYSIS_PREFILTER=off` analyzes every row.
+
 ### Suspending a source
 
 `collection_suspended` in `watcher/watchlist.yml` stops every request to one
@@ -1362,6 +1374,13 @@ because every artifact in it was invalid is not a failure. `0` or `off`
 restores the exact single-transaction call; any other value that is not plain
 ASCII digits uses the default and logs only `invalid_chunk_rows`.
 
+**Refreshing only stale stamps.** Rewriting `last_accessed_at` for every hit
+dirtied one page per hit on every run, which dominated the lookup on the hosted
+volume. A hit is now rewritten only once its stamp is 5 to 10 days old (spread
+by key); retention is 30 days, so an entry in use is never expired.
+`HOSTED_ANALYSIS_CACHE_TOUCH_DAYS` sets the lower bound (at most 10); `0`
+rewrites every hit, as before. It has no effect when chunking is off.
+
 **Analysis-cache housekeeping (off by default).** Each code-version change
 orphans every existing cache row: lookups never read another version, and the
 30-day retention only removes those rows a month later.
@@ -1652,6 +1671,10 @@ runs the full suite on the new set before Railway deploys it.
   analysis cache, which is the default; see "Analysis cache" above)
 - `HOSTED_ANALYSIS_CACHE_CHUNK_ROWS` (optional; 10,000 by default, `0` or
   `off` for one transaction; see "Chunked cache transactions" above)
+- `HOSTED_ANALYSIS_CACHE_TOUCH_DAYS` (optional; 5 by default, `0` rewrites
+  every hit's access stamp; see "Refreshing only stale stamps")
+- `HOSTED_ANALYSIS_PREFILTER` (optional; on unless `off`; see "Analysis only
+  where the mapper needs it")
 - `HOSTED_ANALYSIS_CACHE_PRUNE` (optional; `off` by default, `report`, or
   `on`; see "Analysis-cache housekeeping" above)
 - `HOSTED_IDENTITY_SHADOW_ENABLED` (optional; off unless `1`, `true`, `yes`,

@@ -237,9 +237,9 @@ def test_the_fallback_never_sees_rows_mutated_by_the_failed_attempt(
         seen.append(rows)
         _mutating_failure(rows)
 
-    def recording_uncached(rows, *, today=None):
+    def recording_uncached(rows, *, today=None, **options):
         seen.append(rows)
-        return analyze_rows(rows, today=today)
+        return analyze_rows(rows, today=today, **options)
 
     monkeypatch.setattr(hosted_cache, "analyze_rows_with_cache", failing)
     monkeypatch.setattr(hosted_cache, "analyze_rows", recording_uncached)
