@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import logging
 import os
 import socket
@@ -1548,7 +1549,10 @@ companies:
     before_config = load_watchlist(before_path)
     companies = [c for c in before_config.companies if c.name != "Example Board"]
     names = [company.name for company in companies]
-    assert len(names) == 13
+    # Every suspended entry of the shipped watchlist is exercised, however many
+    # there are; which employers those are is pinned in test_source_suspension.
+    shipped = [c.name for c in load_watchlist().companies if c.collection_suspended]
+    assert names == shipped and len(names) >= 13
     rows = [
         make_row(
             source="direct",
@@ -1590,7 +1594,7 @@ companies:
     capsys.readouterr()
     with database.session_factory.begin() as db:
         matches = db.scalars(select(UserJobMatch).order_by(UserJobMatch.job_id)).all()
-        assert len(matches) == 13
+        assert len(matches) == len(names)
         matches[0].saved_at = NOW
         matches[1].dismissed_at = NOW
         matches[2].applied_at = NOW
@@ -1621,7 +1625,7 @@ companies:
             }
 
     jobs_before, marks_before, counts_before = stored_jobs(), marks(), counts(database)
-    assert len(jobs_before) == 13
+    assert len(jobs_before) == len(names)
 
     # Then the suspended watchlist, collected for real against a fake network.
     requested: list[str] = []
@@ -1658,7 +1662,7 @@ companies:
     assert collect_main(["--watchlist", str(after_path)]) == 0
 
     out = capsys.readouterr().out
-    assert "sources_suspended=13" in out and " source_errors=0 " in out
+    assert re.search(rf"\bsources_suspended={len(names)}\b", out) and " source_errors=0 " in out
     assert {urlsplit(url).netloc for url in requested} == {
         "raw.githubusercontent.com",
         "boards-api.greenhouse.io",
@@ -1693,4 +1697,4 @@ companies:
         health = recent_source_health(
             db, [item.source_key for item in observations], now=datetime.now(UTC)
         )
-        assert set(health.values()) == {True} and len(health) == 13
+        assert set(health.values()) == {True} and len(health) == len(names)

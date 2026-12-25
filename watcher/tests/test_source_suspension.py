@@ -47,12 +47,30 @@ SUSPENDED_EMPLOYERS = {
     "Ford": "terms_unverified",
     "L3Harris": "terms_prohibit_automation",
     "Moody's": "terms_prohibit_automation",
+    "Proterra": "robots_disallow",
+    "SAP": "robots_disallow",
+    "Shopify": "robots_disallow",
     "Synopsys": "robots_disallow",
     "UnitedHealth Group": "terms_prohibit_automation",
+    "Bosch": "robots_disallow",
+    "LinkedIn": "robots_disallow",
+    "ASML": "robots_disallow",
+    "Vitol": "robots_disallow",
+    "WTW": "robots_disallow",
+    "ServiceNow": "robots_disallow",
+    "Palantir": "robots_disallow",
+    "Grab": "robots_disallow",
+    "Ubisoft": "robots_disallow",
+    "Western Digital": "robots_disallow",
+    "American Express": "terms_prohibit_automation",
+    "Bloomberg": "terms_prohibit_automation",
 }
 # Every site those employers' own adapters read.
 SUSPENDED_HOSTS = frozenset(
     {
+        "api.smartrecruiters.com",
+        "egug.fa.us2.oraclecloud.com",
+        "bloomberg.avature.net",
         "careers.arm.com",
         "careers.chevron.com",
         "careers.l3harris.com",
@@ -62,6 +80,9 @@ SUSPENDED_HOSTS = frozenset(
         "jobs.apple.com",
         "jobs.boeing.com",
         "jobs.citi.com",
+        "jobs.sap.com",
+        "recruiting2.ultipro.com",
+        "www.shopify.com",
         "www.atlassian.com",
         "www.careers.ford.com",
         "www.disneycareers.com",
@@ -257,7 +278,17 @@ def test_each_suspended_employer_causes_no_network_activity(
 
 @pytest.mark.parametrize(
     "name, host",
-    [("Boeing", "jobs.boeing.com"), ("Apple", "jobs.apple.com"), ("Atlassian", "www.atlassian.com")],
+    [
+        ("Boeing", "jobs.boeing.com"),
+        ("Apple", "jobs.apple.com"),
+        ("Atlassian", "www.atlassian.com"),
+        ("American Express", "egug.fa.us2.oraclecloud.com"),
+        ("Bloomberg", "bloomberg.avature.net"),
+        ("Bosch", "api.smartrecruiters.com"),
+        ("Proterra", "recruiting2.ultipro.com"),
+        ("SAP", "jobs.sap.com"),
+        ("Shopify", "www.shopify.com"),
+    ],
 )
 def test_the_network_guard_sees_the_request_a_suspension_prevents(
     network_attempts, name, host
