@@ -133,7 +133,7 @@ companies:
     ats: github_only
     alumni_match: ["american express"]
     source_url: "https://egug.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs"
-    note: "Direct collection stopped 2026-12-24: American Express's site terms bar automated data collection. GitHub lists only."
+    note: "Direct collection paused 2026-12-24 as a precaution: American Express's website terms bar automated collection; whether they cover this board is unconfirmed. GitHub lists only."
 
   - name: "Anduril Industries"
     ats: greenhouse

@@ -1,4 +1,7 @@
-"""American Express's site terms bar automated data collection, so it is never requested."""
+"""American Express's website terms bar automated collection.
+
+Whether they cover its Oracle-hosted board is unconfirmed, so this is a precaution: it is never requested.
+"""
 
 from __future__ import annotations
 
