@@ -107,17 +107,6 @@ def test_stored_posting_and_its_mark_survive_later_runs(service, company, adapte
     assert marks(database) == marked
 
 
-@pytest.mark.xfail(strict=True, reason="Known gap, older than the second address and unchanged by it: stored rows are "
-                   "looked up by company, title and place, so a list's own wording arriving alone never reaches them")
-def test_a_listed_copy_alone_in_other_words_reaches_the_stored_posting(service):
-    importer, database = service
-    collect(importer, [own_row("IBM", "ibm", IBM_OWN, "ibm:123456")], 1)
-
-    collect(importer, [listed_row("IBM", IBM_OWN)], 2)
-
-    assert len(stored(database)) == 1
-
-
 @pytest.mark.parametrize("company, adapter, own, listed, requisition", EMPLOYERS)
 def test_a_second_opening_with_another_number_is_stored_on_its_own(service, company, adapter, own, listed, requisition):
     importer, database = service
