@@ -979,6 +979,42 @@ def test_incident_is_announced_once_and_recovers(
     assert set(keys) <= {item["key"] for item in monitor.state()["closed"]}
 
 
+def test_a_rested_source_is_not_reported_as_recovered(database, monitor) -> None:
+    """Resting records no attempt; that must never read as delivering again."""
+
+    failing = "company:acme:direct:lever"
+    others = {f"company:o{index}:direct:lever": 5 for index in range(20)}
+    good = {**others, failing: 40}
+    history(database, [good] * 4 + [{**others, failing: None}] * 14)
+    monitor()
+    assert monitor.open() == [f"coverage.source.{failing}"]
+
+    with database.session_factory.begin() as db:
+        for step in range(1, 7):
+            at = LATEST + timedelta(hours=2 * step)
+            run_id = add_run(db, at)
+            observe(db, run_id, at, others)
+            db.add(
+                HostedSourceObservation(
+                    import_run_id=run_id,
+                    source_key=failing,
+                    source_kind="direct",
+                    adapter="lever",
+                    observed_at=at,
+                    created_at=at,
+                    updated_at=at,
+                    attempted=False,
+                )
+            )
+    for step in (5, 6):
+        monitor(at=NOW + timedelta(hours=2 * step))
+
+    assert [key for key in monitor.open() if key.startswith("coverage.")] == [
+        f"coverage.source.{failing}"
+    ]
+    assert not any(failing in body and "RESOLVED" in body for _subject, body in monitor.sent)
+
+
 def test_a_sudden_flood_of_rows_and_new_openings_is_said(database, monitor) -> None:
     for index in range(10):
         at = LATEST - timedelta(hours=2 * (9 - index))

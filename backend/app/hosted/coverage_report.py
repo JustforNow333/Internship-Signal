@@ -48,6 +48,8 @@ FAILING_AFTER = timedelta(hours=24)
 STABLE_AFTER = timedelta(hours=72)
 # All that a source's state depends on.
 HISTORY_WINDOW = STABLE_AFTER + FAILING_AFTER
+# How far back a source's last success is looked for. None within it: failing.
+PROVEN_LOOKBACK = timedelta(days=30)
 # How long the manual listing keeps naming a source that is no longer collected.
 MISSING_LISTED_FOR = timedelta(days=30)
 MAX_CHANGE_LINES = 25
@@ -77,13 +79,18 @@ class SourceState:
 def replay(observations, at: datetime) -> SourceState | None:
     """The state at ``at`` of one source's observations, oldest first.
 
-    Depends only on the ``HISTORY_WINDOW`` before ``at``, so the state a run
-    reports is exactly the "previous" state the next run compares against.
+    Depends only on the ``HISTORY_WINDOW`` before the latest success, so the
+    state a run reports is exactly the "previous" state the next run compares
+    against. Time alone does not forget an outage: recovery needs a success.
     ``None`` for a source not yet seen at ``at``.
     """
 
     seen = [item for item in observations if item.observed_at <= at]
-    window = [item for item in seen if at - HISTORY_WINDOW < item.observed_at]
+    proven = next(
+        (item.observed_at for item in reversed(seen) if item.attempted and item.succeeded),
+        at,
+    )
+    window = [item for item in seen if proven - HISTORY_WINDOW < item.observed_at]
     if not window:
         return SourceState("unattempted", seen[-1].observed_at, None) if seen else None
     attempts = [item for item in window if item.attempted]
@@ -100,7 +107,10 @@ def replay(observations, at: datetime) -> SourceState | None:
     for item in attempts:
         if item.succeeded:
             last_success = item.observed_at
-        elif item.observed_at > at - STABLE_AFTER and item.observed_at - last_success > FAILING_AFTER:
+        elif (
+            item.observed_at > proven - STABLE_AFTER
+            and item.observed_at - last_success > FAILING_AFTER
+        ):
             outage = outage or item.observed_at
     if outage or not successes:
         return SourceState("failing", outage or attempts[0].observed_at, rows)
@@ -148,9 +158,25 @@ def standing(history, at: datetime, collections) -> SourceState | None:
 
 
 def _histories(db, since: datetime, at: datetime) -> dict[str, list]:
-    """Observations needed to replay every collection from ``since`` to ``at``."""
+    """Observations needed to replay every collection from ``since`` to ``at``.
+
+    ``replay`` looks back from each source's latest success, which may be long
+    before ``since``, so the history kept for a source is cut from there.
+    """
 
     observation = HostedSourceObservation
+    proven = (
+        select(observation.source_key, func.max(observation.observed_at).label("at"))
+        .where(
+            observation.attempted.is_(True),
+            observation.succeeded.is_(True),
+            observation.observed_at <= since,
+            observation.observed_at > since - PROVEN_LOOKBACK,
+        )
+        .group_by(observation.source_key)
+        .subquery()
+    )
+    kept = HISTORY_WINDOW + FAILING_AFTER
     rows = db.execute(
         select(
             observation.source_key,
@@ -162,8 +188,10 @@ def _histories(db, since: datetime, at: datetime) -> dict[str, list]:
             func.coalesce(full_result(observation), False).label("full"),
             suspect_result(observation).label("suspect"),
         )
+        .outerjoin(proven, proven.c.source_key == observation.source_key)
         .where(
-            observation.observed_at > since - HISTORY_WINDOW - FAILING_AFTER,
+            observation.observed_at > func.coalesce(proven.c.at, since) - kept,
+            observation.observed_at > since - PROVEN_LOOKBACK - kept,
             observation.observed_at <= at,
         )
         .order_by(observation.source_key, observation.observed_at)
