@@ -65,6 +65,8 @@ companies:
 
   - name: "Bloomberg"
     ats: bloomberg
+    # Precautionary: Bloomberg's website terms bar automated collection. Whether they
+    # reach this vendor-hosted board is unconfirmed.
     collection_suspended: terms_prohibit_automation
     aliases: ["Bloomberg L.P."]
     alumni_match: ["bloomberg"]
@@ -181,6 +183,8 @@ companies:
 
   - name: "American Express"
     ats: oracle_hcm
+    # Precautionary: American Express's website terms bar automated collection. Whether they
+    # reach this vendor-hosted board is unconfirmed.
     collection_suspended: terms_prohibit_automation
     oracle_hcm_host: "egug.fa.us2.oraclecloud.com"
     oracle_hcm_site: "CX_1"

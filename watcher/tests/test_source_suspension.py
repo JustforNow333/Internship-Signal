@@ -278,7 +278,17 @@ def test_each_suspended_employer_causes_no_network_activity(
 
 @pytest.mark.parametrize(
     "name, host",
-    [("Boeing", "jobs.boeing.com"), ("Apple", "jobs.apple.com"), ("Atlassian", "www.atlassian.com")],
+    [
+        ("Boeing", "jobs.boeing.com"),
+        ("Apple", "jobs.apple.com"),
+        ("Atlassian", "www.atlassian.com"),
+        ("American Express", "egug.fa.us2.oraclecloud.com"),
+        ("Bloomberg", "bloomberg.avature.net"),
+        ("Bosch", "api.smartrecruiters.com"),
+        ("Proterra", "recruiting2.ultipro.com"),
+        ("SAP", "jobs.sap.com"),
+        ("Shopify", "www.shopify.com"),
+    ],
 )
 def test_the_network_guard_sees_the_request_a_suspension_prevents(
     network_attempts, name, host
