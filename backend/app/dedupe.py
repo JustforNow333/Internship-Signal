@@ -22,6 +22,7 @@ from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsp
 # Re-exported for existing callers; these identity primitives are owned by the
 # neutral domain package that watcher consumers import directly.
 from internship_signal.domain.identity import (
+    _TRACKING_QUERY_KEYS,
     _squash,
     norm_company,
     norm_title,
@@ -542,7 +543,42 @@ def page_mark(url: str) -> str:
     return comparison_url(url) or ":".join(icims_posting(url) or ())
 
 
-def comparison_url(url: str, *, non_specific_urls: frozenset[str] = frozenset()) -> str:
+# One employer's posting pages under a second address, which job lists link. Only comparisons use this; stored links
+# and IDs keep the address they were collected with. It counts only for a link that names one posting the way that
+# employer's own adapter writes it. A link without one clear posting number is compared exactly as before, so two
+# openings can never become one page.
+_POSTING_NUMBER = re.compile(r"[1-9][0-9]*")
+_IBM_LISTED_PATH, _IBM_OWN_PATH = "/en_US/careers/JobDetail", "/careers/JobDetail"
+_SIEMENS_LISTED_PATH = re.compile(r"/en_US/externaljobs/JobDetail/[1-9][0-9]{0,17}")
+
+
+def _employer_page(url: str, netloc: str, path: str) -> tuple[str, str]:
+    """``(host, path)`` of the employer's own page when ``url`` is the listed address of one posting."""
+
+    try:
+        raw = urlsplit(str(url or "").strip())
+    except ValueError:
+        return netloc, path
+    if raw.scheme.casefold() != "https" or raw.netloc.casefold() != netloc or raw.fragment:
+        return netloc, path
+    # What the link itself says: blank and repeated values count, tracking and presentation parameters do not.
+    query = [
+        (name, value)
+        for name, value in parse_qsl(raw.query, keep_blank_values=True)
+        if not name.casefold().startswith("utm_")
+        and name.casefold() not in _TRACKING_QUERY_KEYS | _PRESENTATION_QUERY_KEYS
+    ]
+    if netloc == "careers.ibm.com" and path == _IBM_LISTED_PATH:
+        if len(query) == 1 and query[0][0] == "jobId" and _POSTING_NUMBER.fullmatch(query[0][1]):
+            return netloc, _IBM_OWN_PATH
+    elif netloc == "siemens.avature.net" and not query and _SIEMENS_LISTED_PATH.fullmatch(path):
+        return "jobs.siemens.com", path
+    return netloc, path
+
+
+def comparison_url(
+    url: str, *, non_specific_urls: frozenset[str] = frozenset(), aliases: bool = True
+) -> str:
     """A posting-specific URL without locale, presentation or apply-page parts."""
 
     key = posting_specific_url_key(
@@ -568,11 +604,14 @@ def comparison_url(url: str, *, non_specific_urls: frozenset[str] = frozenset())
         for name, value in parse_qsl(parts.query, keep_blank_values=True)
         if name.casefold() not in _PRESENTATION_QUERY_KEYS
     ]
+    netloc, path = parts.netloc, "/" + "/".join(segments)
+    if aliases:
+        netloc, path = _employer_page(url, netloc, path)
     return urlunsplit(
         (
             parts.scheme,
-            parts.netloc,
-            "/" + "/".join(segments),
+            netloc,
+            path,
             urlencode(query),
             parts.fragment,
         )
@@ -1036,7 +1075,18 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
             continue
 
         merged_fields = []
+        # Copies joined only by a second address never change the kept row's
+        # identity: a filled title or location would give it a new ID.
+        first_page, second_page = (
+            comparison_url(item.get("source_url", ""), non_specific_urls=non_specific_urls, aliases=False)
+            for item in (existing, row)
+        )
+        by_alias = first_page != second_page and url and url == comparison_url(
+            existing.get("source_url", ""), non_specific_urls=non_specific_urls
+        )
         for col in CANONICAL_COLUMNS:
+            if by_alias and col in ("company", "title", "location"):
+                continue
             if not existing.get(col) and row.get(col):
                 existing[col] = row[col]
                 merged_fields.append(col)

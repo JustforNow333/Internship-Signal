@@ -407,7 +407,9 @@ into a general utility module.
   distinct stable requisitions. One requisition on two different pages with
   readable places in common nowhere stays two openings (`backend/app/places.py`);
   one Workday requisition behind a locale or career-site path is one opening, and
-  only a one- or two-digit URL suffix marks a repost. iCIMS postings compare by
+  only a one- or two-digit URL suffix marks a repost. IBM's `en_US` page and
+  Siemens' Avature host count as the employer's own page only for a link that
+  names one posting as that adapter writes it. iCIMS postings compare by
   portal posting number (copies included), not URL; only the full slug route
   may prove anything to the guard.
 - `watcher_job_id` names a company/title/city family, not an opening. Hosted
