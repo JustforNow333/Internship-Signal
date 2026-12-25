@@ -668,3 +668,7 @@ git status --short --ignored
   (for Greenhouse, the board `name`) against the entry's alumni/watchlist
   evidence, and leave the entry unchanged when the evidence names no single
   company rather than redefining the entity to fit an available board.
+- `app.hosted.monitoring` (see `backend/HOSTED_MONITORING.md`) is read-only, not
+  scheduled, and emails only with `--deliver email`. Activation needs approval.
+- The monitor claims recovery only for what it saw recover: not for regrouped,
+  unchecked or suspended sources. Undelivered problems stay owed.

@@ -347,3 +347,6 @@
   company rather than redefining the entity to fit an available board.
 - Hosted analysis skips rows the mapper drops from the row alone; IDs and
   dedupe still use every row (`HOSTED_ANALYSIS_PREFILTER=off` to disable).
+- `app.hosted.monitoring` only reads; scheduling and email need approval.
+- The monitor claims recovery only for what it saw recover: not for regrouped,
+  unchecked or suspended sources. Undelivered problems stay owed.
