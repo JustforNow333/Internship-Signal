@@ -140,6 +140,7 @@ guyana
 haiti
 honduras
 hong kong
+hongkong
 hungary
 iceland
 india
@@ -155,6 +156,7 @@ japan
 kazakhstan
 kenya
 kiribati
+korea
 kosovo
 kuwait
 kyrgyzstan
@@ -265,6 +267,7 @@ vanuatu
 vatican city
 venezuela
 vietnam
+viet nam
 wales
 yemen
 zambia
@@ -785,6 +788,10 @@ def _text_location_status(value: object, *, allow_bare_us: bool) -> str | None:
         prefix_status = _structured_country_status(prefix_match.group(1))
         if prefix_status is not None:
             return prefix_status
+    # "PRC, Shanghai" is how some boards write China. Only as a leading country:
+    # alone, PRC is also a US airport code.
+    if re.match(r"\s*PRC\s*,", str(value or "")):
+        return OUTSIDE_US
     if _contains_foreign_location(normalized):
         return OUTSIDE_US
     return None

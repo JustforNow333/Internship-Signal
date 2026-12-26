@@ -459,3 +459,31 @@ def test_filters_drop_degree_ineligible_jobs_even_with_positive_fit_score():
     )
 
     assert filter_matches([grad]) == []
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "Seoul, Seoul, Korea, Republic of",
+        "Korea, Republic of, 11, Seoul",
+        "Ho Chi Minh, Viet Nam",
+        "PRC, Shanghai",
+        "PRC, Shanghai; CHN - Minhang; PRC, Beijing",
+        "Hongkong",
+        "Ankara, Türkiye",
+    ],
+)
+def test_official_country_spellings_are_outside_the_us(location):
+    assert assess_us_location(job(location=location)).status == OUTSIDE_US
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "Prescott, AZ (PRC)",
+        "Koreatown, Los Angeles, CA",
+        "Seoul, Korea, Republic of; Austin, TX, United States",
+    ],
+)
+def test_country_spellings_do_not_exclude_us_places(location):
+    assert assess_us_location(job(location=location)).status != OUTSIDE_US
