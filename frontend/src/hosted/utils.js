@@ -118,6 +118,18 @@ export function deadlineInfo(value, { now = new Date(), timeZone } = {}) {
 }
 
 /**
+ * When the employer or job list posted the opening, or null when it gave no
+ * usable date. A date more than a day ahead is a source error.
+ */
+export function postedDateInfo(value, { now = new Date(), timeZone } = {}) {
+  const date = parseCalendarDate(value);
+  if (!date || utcDay(date) - utcDay(calendarDateIn(now, timeZone)) > DAY_MS) {
+    return null;
+  }
+  return { date: DEADLINE_FORMAT.format(new Date(utcDay(date))), dateTime: value };
+}
+
+/**
  * The calendar date (in the viewer's time zone, or `timeZone`) of an
  * applied_at timestamp, or null when it is missing or unparseable.
  */
