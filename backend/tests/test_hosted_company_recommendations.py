@@ -114,6 +114,21 @@ def test_counts_are_what_the_users_choices_would_match(world) -> None:
     assert group["earlier"] == []
 
 
+def test_an_opening_too_old_to_be_shown_to_a_new_watcher_is_not_counted(world) -> None:
+    services, clock, client, user_id, jobs = world
+    _prefer(services, user_id)
+    jobs.add("stripe", many=2)
+    # Still listed, but watching would not put them in this user's matches.
+    jobs.add("stripe", many=3, age_days=120)
+    jobs.add("bank", many=2, age_days=120)
+
+    group = _group(client.get(URL).json())
+
+    assert [(entry["company"], entry["open_now"]) for entry in group["companies"]] == [("Stripe", 2)]
+    # "None confirmed now" would be untrue of an employer that still lists them.
+    assert group["earlier"] == []
+
+
 def test_a_company_already_watched_is_not_suggested(world) -> None:
     services, clock, client, user_id, jobs = world
     _prefer(services, user_id)

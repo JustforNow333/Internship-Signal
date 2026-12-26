@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from internship_signal.domain.roles import current_tracks
 
 from .catch_up import listing_confirmed
-from .match_service import CHUNK_SIZE, in_chosen_roles
+from .match_service import CHUNK_SIZE, in_chosen_roles, is_recent_opening
 from .matching import (
     MatchPreferences,
     first_failed_rule,
@@ -64,6 +64,8 @@ class _Openings:
     """Distinct openings, by title and place, of one employer in one role."""
 
     current: set = field(default_factory=set)
+    # Still listed, including openings too old for the catch-up to show.
+    confirmed: set = field(default_factory=set)
     new: set = field(default_factory=set)
     listed: set = field(default_factory=set)
 
@@ -110,7 +112,7 @@ def recommend(
                 )
                 share = min(1.0, len(openings.current) / max(totals.get(company_id, 1), 1))
                 current.append((_score(suggestion, share), suggestion))
-            elif len(openings.listed) >= EARLIER_MINIMUM:
+            elif not openings.confirmed and len(openings.listed) >= EARLIER_MINIMUM:
                 earlier.append(
                     Earlier(company_id, len(openings.listed), company_id in delayed)
                 )
@@ -195,7 +197,12 @@ def _openings(
         if failed[row.id] is not None:
             continue
         opening = (row.title.casefold(), row.location.casefold())
-        current = row.is_open and row.confirmed
+        confirmed = row.is_open and row.confirmed
+        # Counted only if watching would show it: matching admits an opening
+        # already listed only while it is recent.
+        current = confirmed and is_recent_opening(
+            row.posting_date, row.first_seen_at, now=now
+        )
         new = current and (
             row.posting_date >= recent.date()
             if row.posting_date is not None
@@ -204,6 +211,8 @@ def _openings(
         for role in chosen & {row.role_id, *current_tracks(row.role_tracks or [], row.title)}:
             openings = found.setdefault((row.company_id, role), _Openings())
             openings.listed.add(opening)
+            if confirmed:
+                openings.confirmed.add(opening)
             if current:
                 openings.current.add(opening)
             if new:

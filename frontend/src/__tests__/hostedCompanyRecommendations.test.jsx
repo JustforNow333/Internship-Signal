@@ -39,10 +39,10 @@ describe("suggested companies", () => {
 
     expect(await screen.findByText("Suggested for your choices")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: /Stripe/ }).closest("label").textContent).toContain(
-      "5 openings listed now · 3 new in the last 30 days",
+      "5 recent openings listed now · 3 new in the last 30 days",
     );
     const bank = screen.getByRole("checkbox", { name: /Small Bank/ }).closest("label").textContent;
-    expect(bank).toContain("1 opening listed now");
+    expect(bank).toContain("1 recent opening listed now");
     expect(bank).toContain("can’t fully check");
     expect(screen.getByRole("checkbox", { name: /Quiet Labs/ }).closest("details").textContent).toContain(
       "4 postings in the last 90 days · none confirmed listed now",
