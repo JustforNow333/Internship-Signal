@@ -760,6 +760,21 @@ def test_an_unexpectedly_empty_result_removes_nothing(hosted, make_client) -> No
     assert _first(client)["no_longer_listed"] is False
 
 
+def test_a_job_list_never_proves_one_of_its_own_postings_removed(hosted, make_client) -> None:
+    """A list that only mirrors postings is never a complete collection, however often it succeeds."""
+    services, _mailer, clock = hosted
+    client = make_client()
+    _user, (job_id,) = _signed_in(services, clock, client)
+    seen = clock()
+    _set_evidence(services, job_id, source_key=FEED_KEY, last_seen_at=seen, source_metadata=DIRECT)
+    clock.advance(hours=12)
+    with services.database.session_factory.begin() as db:
+        for hours in (2, 4, 6):
+            _observe(db, FEED_KEY, seen + timedelta(hours=hours), kind="github_feed", complete=None)
+
+    assert _first(client)["no_longer_listed"] is False
+
+
 def test_without_proof_a_listing_is_never_called_removed(hosted, make_client) -> None:
     """A source that has only failed since, or none recorded at all, proves nothing however old the sighting."""
     services, _mailer, clock = hosted
