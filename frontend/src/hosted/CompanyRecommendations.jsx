@@ -46,7 +46,10 @@ export default function CompanyRecommendations({
   const [resource, setResource] = useState({ status: "loading", groups: [] });
   useEffect(() => {
     let current = true;
-    setResource({ status: "loading", groups: [] });
+    // Asking again keeps the last answer on screen: the list below must not jump.
+    setResource((before) =>
+      before.status === "ready" ? before : { status: "loading", groups: [] },
+    );
     Promise.resolve()
       .then(load)
       .then((body) => {
