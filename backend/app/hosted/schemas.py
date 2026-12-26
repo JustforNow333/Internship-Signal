@@ -409,11 +409,12 @@ class CompanySuggestion(BaseModel):
 
 
 class EarlierHiring(BaseModel):
-    """An employer with no such opening now that listed some recently."""
+    """An employer that listed such openings recently, none confirmed now."""
 
     company_id: str
     company: str
     postings_last_90_days: int
+    collection_delayed: bool
 
 
 class RoleSuggestionGroup(BaseModel):

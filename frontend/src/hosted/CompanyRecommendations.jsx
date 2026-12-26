@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
+const UNCHECKED = "We can’t fully check this employer right now.";
+
 // Why an employer is suggested: what is listed now, never history as openings.
 function evidence(company) {
   const parts = [`${plural(company.open_now, "opening")} listed now`];
@@ -103,11 +105,7 @@ export default function CompanyRecommendations({
                   key={company.company_id}
                   company={company}
                   detail={evidence(company)}
-                  note={
-                    company.collection_delayed
-                      ? "We can’t fully check this employer right now."
-                      : ""
-                  }
+                  note={company.collection_delayed ? UNCHECKED : ""}
                   checked={selectedIds.includes(company.company_id)}
                   onToggle={onToggle}
                 />
@@ -115,13 +113,16 @@ export default function CompanyRecommendations({
             </ul>
             {group.earlier.length > 0 && (
               <details>
-                <summary>Listed this kind of role recently, none now</summary>
+                <summary>
+                  Listed this kind of role recently, none confirmed now
+                </summary>
                 <ul>
                   {group.earlier.map((company) => (
                     <Choice
                       key={company.company_id}
                       company={company}
-                      detail={`${plural(company.postings_last_90_days, "posting")} in the last 90 days · none listed now`}
+                      detail={`${plural(company.postings_last_90_days, "posting")} in the last 90 days · none confirmed listed now`}
+                      note={company.collection_delayed ? UNCHECKED : ""}
                       checked={selectedIds.includes(company.company_id)}
                       onToggle={onToggle}
                     />

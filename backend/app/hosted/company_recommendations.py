@@ -49,6 +49,7 @@ class Suggestion:
 class Earlier:
     company_id: str
     postings_last_90_days: int
+    collection_delayed: bool
 
 
 @dataclass(frozen=True)
@@ -110,7 +111,9 @@ def recommend(
                 share = min(1.0, len(openings.current) / max(totals.get(company_id, 1), 1))
                 current.append((_score(suggestion, share), suggestion))
             elif len(openings.listed) >= EARLIER_MINIMUM:
-                earlier.append(Earlier(company_id, len(openings.listed)))
+                earlier.append(
+                    Earlier(company_id, len(openings.listed), company_id in delayed)
+                )
         current.sort(key=lambda item: (-item[0], item[1].company_id))
         earlier.sort(key=lambda item: (-item.postings_last_90_days, item.company_id))
         if current or earlier:

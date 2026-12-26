@@ -13,7 +13,10 @@ const GROUPS = [
       { company_id: "stripe", company: "Stripe", industry_label: "", open_now: 5, new_last_30_days: 3, collection_delayed: false },
       { company_id: "bank", company: "Small Bank", industry_label: "", open_now: 1, new_last_30_days: 0, collection_delayed: true },
     ],
-    earlier: [{ company_id: "quiet", company: "Quiet Labs", postings_last_90_days: 4 }],
+    earlier: [
+      { company_id: "quiet", company: "Quiet Labs", postings_last_90_days: 4, collection_delayed: false },
+      { company_id: "down", company: "Down Systems", postings_last_90_days: 7, collection_delayed: true },
+    ],
   },
 ];
 
@@ -42,8 +45,10 @@ describe("suggested companies", () => {
     expect(bank).toContain("1 opening listed now");
     expect(bank).toContain("can’t fully check");
     expect(screen.getByRole("checkbox", { name: /Quiet Labs/ }).closest("details").textContent).toContain(
-      "4 postings in the last 90 days · none listed now",
+      "4 postings in the last 90 days · none confirmed listed now",
     );
+    expect(screen.getByRole("checkbox", { name: /Quiet Labs/ }).closest("label").textContent).not.toContain("can’t fully check");
+    expect(screen.getByRole("checkbox", { name: /Down Systems/ }).closest("label").textContent).toContain("can’t fully check");
   });
 
   it("ticks one or all current employers, never the history ones", async () => {

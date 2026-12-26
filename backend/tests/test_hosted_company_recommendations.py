@@ -11,6 +11,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
+from watcher.health.state import direct_health_key
 
 from app.hosted.catalog import CompanyCatalog, PublicCompany
 from app.hosted.models import HostedJob, HostedSourceObservation, UserCompanyWatch, UserPreference
@@ -37,6 +38,12 @@ def catalog() -> CompanyCatalog:
     ))
 
 
+def _source(company: str) -> str:
+    """The key the collector records for the employer's own source."""
+
+    return direct_health_key(NAMES[company], "workday")
+
+
 class Jobs:
     """Stored postings, each with a distinct title unless one is given."""
 
@@ -54,7 +61,7 @@ class Jobs:
                 job = db.get(HostedJob, job_id)
                 job.first_seen_at = self.clock() - timedelta(days=max(age_days, unseen_days))
                 job.last_seen_at = self.clock() - timedelta(days=unseen_days)
-                job.source_key = f"company:{company}:direct:workday"
+                job.source_key = _source(company)
             ids.append(job_id)
         return ids
 
@@ -128,7 +135,7 @@ def test_history_is_shown_apart_and_never_as_a_current_opening(world) -> None:
     # Listed once, then absent from the source's later complete result.
     jobs.add("gone", many=2, age_days=20, unseen_days=2)
     with services.database.session_factory.begin() as db:
-        _observe(db, "company:gone:direct:workday", clock() - timedelta(hours=1))
+        _observe(db, _source("gone"), clock() - timedelta(hours=1))
     # Not seen for weeks, though nothing proves it closed.
     jobs.add("quiet", many=2, age_days=40, unseen_days=30)
     # A single old posting is too thin to call a hiring history.
@@ -211,10 +218,23 @@ def test_an_employer_whose_collection_is_failing_says_so(world) -> None:
     _prefer(services, user_id)
     jobs.add("stripe")
     with services.database.session_factory.begin() as db:
-        _observe(db, "company:stripe:direct:workday", clock() - timedelta(hours=1),
+        _observe(db, _source("stripe"), clock() - timedelta(hours=1),
                  succeeded=False, complete=False, incomplete=True)
 
     assert _group(client.get(URL).json())["companies"][0]["collection_delayed"] is True
+
+
+def test_history_from_a_failing_source_is_marked_as_unchecked(world) -> None:
+    services, clock, client, user_id, jobs = world
+    _prefer(services, user_id)
+    jobs.add("quiet", many=2, age_days=40, unseen_days=10)
+    with services.database.session_factory.begin() as db:
+        _observe(db, _source("quiet"), clock() - timedelta(hours=1),
+                 succeeded=False, complete=False, incomplete=True)
+
+    [entry] = _group(client.get(URL).json())["earlier"]
+
+    assert entry["collection_delayed"] is True
 
 
 def test_no_role_chosen_gives_no_suggestions(world) -> None:

@@ -96,7 +96,8 @@ closed.
 `GET /api/company-recommendations` (signed in) answers
 `{groups: [{role_id, role_label, companies: [{company_id, company,
 industry_label, open_now, new_last_30_days, collection_delayed}], earlier:
-[{company_id, company, postings_last_90_days}]}]}` for unwatched companies.
+[{company_id, company, postings_last_90_days, collection_delayed}]}]}` for
+unwatched companies.
 Optional `role` (repeated), `level` (repeated), `location` (repeated), `remote`
 and `season` preview unsaved choices, as during setup; nothing is stored and
 nothing is followed. Setup and the Watchlist page show them with tick boxes.
