@@ -399,6 +399,9 @@ class MatchResponse(BaseModel):
     applied_at: datetime | None
     # Additive; null for a closed listing.
     listing_freshness: ListingFreshnessResponse | None = None
+    # Additive: the listing's own source has since returned a complete list
+    # without it. It stays open in storage; only an explicit report closes it.
+    no_longer_listed: bool = False
 
 
 class CompanySuggestion(BaseModel):

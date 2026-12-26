@@ -34,7 +34,9 @@ export default function MatchDrawer({ match, onClose }) {
   const deadline = deadlineInfo(match.deadline);
   const posted = postedDateInfo(match.posting_date);
   const applied = appliedDateInfo(match.applied_at);
-  const listing = listingFreshnessInfo(match.listing_freshness);
+  const listing = listingFreshnessInfo(match.listing_freshness, {
+    removed: match.no_longer_listed,
+  });
   return (
     <>
       <div className="drawer-scrim" onClick={onClose} />

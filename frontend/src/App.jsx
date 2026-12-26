@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { hiddenAsRemoved } from "./hosted/utils.js";
 import { hostedApi } from "./hosted/api.js";
 import AppShell from "./hosted/AppShell.jsx";
 import {
@@ -342,7 +343,9 @@ export default function App({ client = hostedApi, initialPath }) {
   const newMatchCount = useMemo(
     () =>
       data?.matches.filter(
-        (match) => freshnessFor(match.detected_at).id !== "older",
+        (match) =>
+          !hiddenAsRemoved(match) &&
+          freshnessFor(match.detected_at).id !== "older",
       ).length || 0,
     [data?.matches],
   );

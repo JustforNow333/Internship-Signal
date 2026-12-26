@@ -688,3 +688,83 @@ def test_a_failed_health_read_keeps_the_company_list(
     monkeypatch.setattr("app.hosted.router.delayed_companies", broken)
 
     assert _coverage(make_client())["stripe"] == "direct"
+
+
+# --- listings the source's own later complete result no longer holds ----------
+
+
+@pytest.mark.parametrize(("observed", "hours_after", "removed"), [
+    ({}, 2, True),
+    ({"rows_returned": 12}, 2, True),
+    (FAILED, 2, False),
+    ({"complete": False, "incomplete": True}, 2, False),
+    ({"complete": None}, 2, False),
+    (HELD, 2, False),
+    # Seen after that collection: listed again, or the collection was older.
+    ({}, -2, False),
+], ids=["complete", "complete-with-rows", "failed", "partial", "unknown", "held", "older"])
+def test_a_match_says_when_its_listing_left_the_sources_complete_list(
+    hosted, make_client, observed, hours_after, removed
+) -> None:
+    services, _mailer, clock = hosted
+    client = make_client()
+    _user, (job_id,) = _signed_in(services, clock, client)
+    seen = clock()
+    _set_evidence(services, job_id, source_key=DIRECT_KEY, last_seen_at=seen, source_metadata=DIRECT)
+    clock.advance(hours=6)
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, seen + timedelta(hours=hours_after), **observed)
+
+    listed = _first(client)
+    detail = client.get(f"/api/matches/{listed['id']}").json()
+    patched = client.patch(f"/api/matches/{listed['id']}", json={"saved": True}).json()
+
+    for payload in (listed, detail, patched):
+        assert payload["no_longer_listed"] is removed
+        assert payload["is_open"] is True
+
+
+def test_an_unexpectedly_empty_result_removes_nothing(hosted, make_client) -> None:
+    services, _mailer, clock = hosted
+    client = make_client()
+    _user, (job_id,) = _signed_in(services, clock, client)
+    seen = clock()
+    _set_evidence(services, job_id, source_key=DIRECT_KEY, last_seen_at=seen, source_metadata=DIRECT)
+    clock.advance(hours=6)
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, seen - timedelta(days=1), rows_returned=40)
+        _observe(db, DIRECT_KEY, seen + timedelta(hours=2), rows_returned=0)
+
+    assert _first(client)["no_longer_listed"] is False
+
+
+def test_without_proof_a_listing_is_never_called_removed(hosted, make_client) -> None:
+    """A source that has only failed since, or none recorded at all, proves nothing however old the sighting."""
+    services, _mailer, clock = hosted
+    client = make_client()
+    _user, (job_id,) = _signed_in(services, clock, client)
+    _set_evidence(services, job_id, source_key=None, source_metadata=DIRECT)
+    clock.advance(days=10)
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, clock() - timedelta(hours=2))
+
+    assert _first(client)["no_longer_listed"] is False
+    _set_evidence(services, job_id, source_key="company:other:direct:workday")
+    assert _first(client)["no_longer_listed"] is False
+
+
+def test_a_closed_listing_is_reported_closed_not_removed(hosted, make_client) -> None:
+    services, _mailer, clock = hosted
+    client = make_client()
+    _user, (job_id,) = _signed_in(services, clock, client)
+    listed = _first(client)
+    seen = clock()
+    _set_evidence(services, job_id, source_key=DIRECT_KEY, last_seen_at=seen, source_metadata=DIRECT,
+                  is_open=False, closed_at=seen)
+    clock.advance(hours=6)
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, seen + timedelta(hours=2))
+
+    detail = client.get(f"/api/matches/{listed['id']}").json()
+
+    assert (detail["is_open"], detail["no_longer_listed"]) == (False, False)

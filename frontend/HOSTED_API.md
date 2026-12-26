@@ -95,6 +95,11 @@ card and an explanation in the drawer, treats a missing field as nothing to
 show, and never words a sighting as proof a role is open or a gap as proof it
 closed.
 
+`no_longer_listed` (boolean; a missing value is `false`) is `true` for an open
+listing whose own source has since returned a complete list without it. The
+Active view and the dashboard hide such matches unless saved or applied to, and
+Matches says how many are hidden and offers to show them.
+
 `GET /api/company-recommendations` (signed in) answers
 `{groups: [{role_id, role_label, companies: [{company_id, company,
 industry_label, open_now, new_last_30_days, collection_delayed}], earlier:

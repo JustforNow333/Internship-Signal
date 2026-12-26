@@ -16,7 +16,7 @@ import {
   watchedCompanyNames,
 } from "./matchFilters.js";
 import { AsyncPanel, freshnessFor } from "./ui.jsx";
-import { newestFirst } from "./utils.js";
+import { hiddenAsRemoved, newestFirst } from "./utils.js";
 
 // Active is the workspace's own match list; Saved and Dismissed are loaded
 // from their API views when selected.
@@ -102,6 +102,8 @@ export default function MatchesPage({
   // The drawer shows the current record for this id, never a stale copy.
   const [selectedId, setSelectedId] = useState(null);
   const [actionError, setActionError] = useState("");
+  // Whether Active also shows listings their source no longer lists.
+  const [showRemoved, setShowRemoved] = useState(false);
   // The latest dismissal or unsave (with Undo) or restore, shown until the
   // view changes.
   const [notice, setNotice] = useState(null);
@@ -175,13 +177,18 @@ export default function MatchesPage({
   // Active keeps today's behaviour: the workspace list minus dismissals, so
   // the empty state can tell "nothing matched yet" apart from "filters hid
   // everything". Other views show exactly what their API view returned.
-  const available = useMemo(
-    () =>
-      view === "active"
-        ? matches.filter((match) => !match.dismissed)
-        : viewResource.items,
-    [matches, view, viewResource.items],
+  const current = useMemo(
+    () => matches.filter((match) => !match.dismissed),
+    [matches],
   );
+  const removedCount =
+    view === "active" ? current.filter(hiddenAsRemoved).length : 0;
+  const available = useMemo(() => {
+    if (view !== "active") return viewResource.items;
+    return showRemoved
+      ? current
+      : current.filter((match) => !hiddenAsRemoved(match));
+  }, [current, showRemoved, view, viewResource.items]);
   const selectedMatch =
     (selectedId && available.find((match) => match.id === selectedId)) ||
     null;
@@ -607,6 +614,18 @@ export default function MatchesPage({
           )}
         </div>
       )}
+      {viewStatus === "ready" && removedCount > 0 && (
+        <p className="removed-listings">
+          {!showRemoved &&
+            `${removedCount} ${removedCount === 1 ? "listing" : "listings"} no longer listed by ${removedCount === 1 ? "its" : "their"} source ${removedCount === 1 ? "is" : "are"} hidden.`}{" "}
+          <button
+            className="text-button"
+            onClick={() => setShowRemoved((shown) => !shown)}
+          >
+            {`${showRemoved ? "Hide" : "Show"} ${removedCount === 1 ? "it" : "them"}`}
+          </button>
+        </p>
+      )}
       {actionError && (
         <div className="error-banner match-action-error" role="alert">
           {actionError}
@@ -692,14 +711,18 @@ export default function MatchesPage({
                       ? emptyWindow.title
                       : available.length
                         ? "No matches fit these filters"
-                        : viewConfig.emptyTitle
+                        : removedCount
+                          ? "No current listings"
+                          : viewConfig.emptyTitle
                 }
                 hint={
                   emptyWindow && !emptyChoice
                     ? emptyWindow.hint
                     : available.length
                       ? "Try clearing a filter or searching for a broader term."
-                      : viewConfig.emptyHint
+                      : removedCount
+                        ? "New openings will appear here when a scheduled scan finds them."
+                        : viewConfig.emptyHint
                 }
               />
             )}

@@ -804,6 +804,7 @@ button.danger:hover { background: #9f3021; color: white; }
 .listing-seen::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--line-strong); vertical-align: 1px; }
 .listing-seen-recent::before { background: var(--sig-high); }
 .listing-seen-stale::before { background: var(--sig-mid); }
+.removed-listings { margin: 0 0 12px; color: var(--ink-soft); font-size: 12.5px; }
 .match-drawer .listing-seen { margin: 0 0 6px; }
 .deadline-today { color: var(--sig-mid); font-weight: 650; }
 .deadline-passed { color: var(--sig-low); }

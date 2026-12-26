@@ -61,26 +61,52 @@ JOB_WAIT = timedelta(days=7)
 UNCONFIRMED_LISTING_MAX_AGE = timedelta(days=7)
 
 
-def listing_confirmed(now: datetime):
-    """SQL condition: the posting is still confirmed current at ``now``.
+def proven_gone():
+    """SQL condition: the posting's own source has since listed everything without it.
 
     Only a successful, complete observation of the source that owns the job,
-    made after the job was last seen, proves the posting gone; failed,
-    incomplete, and unknown-completeness collections never do, and neither does
-    an empty or collapsed result the source's history contradicts.
+    made after the job was last seen, proves it; failed, incomplete, and
+    unknown-completeness collections never do, and neither does an empty or
+    collapsed result the source's history contradicts.
     """
 
-    proven_gone = exists().where(
+    return exists().where(
         HostedSourceObservation.source_key == HostedJob.source_key,
         HostedSourceObservation.succeeded.is_(True),
         HostedSourceObservation.complete.is_(True),
         HostedSourceObservation.observed_at > HostedJob.last_seen_at,
         not_(suspect_result()),
     )
+
+
+def listing_confirmed(now: datetime):
+    """SQL condition: the posting is still confirmed current at ``now``.
+
+    Seen recently enough, and not proven gone (``proven_gone``).
+    """
+
     return and_(
         HostedJob.last_seen_at >= now - UNCONFIRMED_LISTING_MAX_AGE,
-        not_(proven_gone),
+        not_(proven_gone()),
     )
+
+
+def removed_listing_ids(db: Session, job_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """The given open jobs that their own source no longer lists."""
+
+    unique_ids = list(dict.fromkeys(job_ids))
+    removed: set[uuid.UUID] = set()
+    for start in range(0, len(unique_ids), CHUNK_SIZE):
+        removed.update(
+            db.scalars(
+                select(HostedJob.id).where(
+                    HostedJob.id.in_(unique_ids[start : start + CHUNK_SIZE]),
+                    HostedJob.is_open.is_(True),
+                    proven_gone(),
+                )
+            )
+        )
+    return removed
 
 
 def unconfirmed_job_ids(

@@ -4,13 +4,18 @@ import MatchCard from "./MatchCard.jsx";
 import MatchDrawer from "./MatchDrawer.jsx";
 import { selectedRoles } from "./RolePicker.jsx";
 import { alertFrequencyLabel, formatScanTime } from "./ui.jsx";
-import { newestFirst } from "./utils.js";
+import { hiddenAsRemoved, newestFirst } from "./utils.js";
 
 export default function DashboardPage({ navigate, data, updateMatch }) {
   const [selectedMatch, setSelectedMatch] = useState(null);
   const [actionError, setActionError] = useState("");
   const matches = useMemo(
-    () => newestFirst(data.matches.filter((match) => !match.dismissed)),
+    () =>
+      newestFirst(
+        data.matches.filter(
+          (match) => !match.dismissed && !hiddenAsRemoved(match),
+        ),
+      ),
     [data.matches],
   );
   const roles = selectedRoles(data.preferences);
