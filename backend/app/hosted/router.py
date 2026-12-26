@@ -20,6 +20,7 @@ from fastapi import (
     Response,
     status,
 )
+from pydantic import ValidationError
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -32,6 +33,7 @@ from . import auth_devices, auth_email_limits, auth_throttle
 from .account_deletion import delete_account
 from .career_level import DEFAULT_CAREER_LEVELS
 from .company_families import open_role_families
+from .company_recommendations import recommend
 from .catch_up import record_watchlist_catch_ups, resolve_user_catch_ups
 from .dependencies import (
     CurrentIdentity,
@@ -52,6 +54,7 @@ from .match_explain import explain_company, explain_role
 from .match_service import reconcile_user
 from .matching import (
     REASON_ROLE_SELECTED,
+    preferences_from_model,
     bounded_reasons,
     is_remote,
     job_from_model,
@@ -71,6 +74,8 @@ from .models import (
 )
 from .notification_enqueue import DELIVERY_FREQUENCIES, rehome_user_pending_items
 from .schemas import (
+    ROLE_IDS,
+    ROLE_TRACK_IDS,
     MATCH_MAX_OFFSET,
     MATCH_PAGE_LIMIT,
     MATCH_PAGE_MAX_LIMIT,
@@ -82,7 +87,11 @@ from .schemas import (
     AuthResponse,
     CompanyRequestInput,
     CompanyRequestResponse,
+    CompanyRecommendationsResponse,
     CompanyResponse,
+    CompanySuggestion,
+    EarlierHiring,
+    RoleSuggestionGroup,
     CompanyWatchResponse,
     EmailRequest,
     ListingFreshnessResponse,
@@ -1183,6 +1192,138 @@ def _delayed_company_ids(services: HostedServices) -> frozenset[str]:
         logger.warning("Company coverage is unavailable (%s).", type(exc).__name__)
     services.company_health = (now, delayed)
     return delayed
+
+
+@router.get(
+    "/company-recommendations", response_model=CompanyRecommendationsResponse
+)
+def company_recommendations(
+    role: list[str] | None = Query(default=None),
+    level: list[str] | None = Query(default=None),
+    location: list[str] | None = Query(default=None),
+    remote: bool | None = Query(default=None),
+    season: str | None = Query(default=None),
+    identity: CurrentIdentity = Depends(get_current_identity),
+    db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
+) -> CompanyRecommendationsResponse:
+    """Unwatched companies for the user's choices. Choices sent in the query,
+    as during setup, are previewed instead of the stored ones; nothing is
+    saved either way."""
+
+    stored = db.get(UserPreference, identity.user.id)
+    if stored is None:
+        raise HTTPException(
+            status_code=500, detail="Account preferences are unavailable."
+        )
+    pure = preferences_from_model(
+        _previewed_preferences(
+            stored,
+            roles=role,
+            levels=level,
+            locations=location,
+            remote=remote,
+            season=season,
+            role_taxonomy=services.settings.role_taxonomy,
+        ),
+        offered=offered_role_tracks(),
+    )
+    watched = set(
+        db.scalars(
+            select(UserCompanyWatch.company_id).where(
+                UserCompanyWatch.user_id == identity.user.id
+            )
+        )
+    )
+    current = taxonomy()
+    chosen = pure.role_ids | pure.role_tracks
+    groups = recommend(
+        db,
+        pure,
+        roles=[track.id for track in current.tracks if track.id in chosen],
+        company_ids=[
+            company.id
+            for company in services.catalog.companies
+            if company.selectable and company.id not in watched
+        ],
+        delayed=_delayed_company_ids(services),
+        now=services.clock(),
+    )
+    by_id = services.catalog.by_id
+    return CompanyRecommendationsResponse(
+        groups=[
+            RoleSuggestionGroup(
+                role_id=group.role_id,
+                role_label=current.label(group.role_id),
+                companies=[
+                    CompanySuggestion(
+                        company=by_id[item.company_id].name,
+                        industry_label=by_id[item.company_id].as_dict().get(
+                            "industry_label", ""
+                        ),
+                        **asdict(item),
+                    )
+                    for item in group.companies
+                ],
+                earlier=[
+                    EarlierHiring(company=by_id[item.company_id].name, **asdict(item))
+                    for item in group.earlier
+                ],
+            )
+            for group in groups
+        ]
+    )
+
+
+def _previewed_preferences(
+    stored: UserPreference,
+    *,
+    roles: list[str] | None,
+    levels: list[str] | None,
+    locations: list[str] | None,
+    remote: bool | None,
+    season: str | None,
+    role_taxonomy: bool,
+):
+    """The stored choices with any sent ones in their place, validated as a
+    preferences update is."""
+
+    if roles is None and levels is None and locations is None and remote is None and season is None:
+        return stored
+    if roles is not None and set(roles) - ROLE_IDS - ROLE_TRACK_IDS:
+        raise HTTPException(status_code=422, detail="Unsupported role.")
+    try:
+        payload = PreferencesUpdate(
+            role_ids=(
+                stored.role_ids
+                if roles is None
+                else [item for item in roles if item in ROLE_IDS]
+            ),
+            role_tracks=(
+                stored.role_tracks
+                if roles is None
+                else [item for item in roles if item not in ROLE_IDS]
+            ),
+            career_levels=stored.career_levels if levels is None else levels,
+            preferred_locations=(
+                stored.preferred_locations if locations is None else locations
+            ),
+            include_remote=stored.include_remote if remote is None else remote,
+            internship_season=(
+                stored.internship_season if season is None else season
+            ),
+            alert_frequency=stored.alert_frequency,
+            globally_paused=stored.globally_paused,
+            education_level=stored.education_level,
+            class_standing=stored.class_standing,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Unsupported choices.") from exc
+    offered = offered_role_tracks()
+    added = set(payload.role_tracks) - set(stored.role_tracks)
+    if (not role_taxonomy and added) or (offered is not None and added - offered):
+        raise HTTPException(status_code=422, detail="Role tracks are not available.")
+    return payload
 
 
 @router.get("/taxonomy", response_model=TaxonomyResponse)

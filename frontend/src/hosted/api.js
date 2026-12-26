@@ -23,6 +23,20 @@ function matchQuery({ view, limit, offset } = {}) {
   return encoded ? `?${encoded}` : "";
 }
 
+function recommendationQuery(choices) {
+  if (!choices) return "";
+  const query = new URLSearchParams();
+  for (const role of choices.roles || []) query.append("role", role);
+  for (const level of choices.career_levels || []) query.append("level", level);
+  for (const location of choices.preferred_locations || [])
+    query.append("location", location);
+  if (choices.include_remote != null)
+    query.set("remote", String(choices.include_remote));
+  if (choices.internship_season) query.set("season", choices.internship_season);
+  const encoded = query.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
 export class HostedApiError extends Error {
   constructor(message, status, details = null) {
     super(message);
@@ -180,6 +194,10 @@ export function createHttpHostedApi({
     getWatchlist: () => call("/api/watchlist"),
     updateWatchlist: (input) =>
       call("/api/watchlist", { method: "PUT", body: JSON.stringify(input) }),
+    // Employers for the user's choices; choices given here are previewed and
+    // nothing is saved.
+    getCompanyRecommendations: (choices) =>
+      call(`/api/company-recommendations${recommendationQuery(choices)}`),
     getMatches: (params) =>
       params
         ? call(`/api/matches${matchQuery(params)}`).then(normalizeMatchList)
@@ -382,6 +400,8 @@ export function createMockHostedApi({
       return respond("updatePreferences", state.preferences);
     },
     getWatchlist: () => respond("watchlist", state.watchlist),
+    getCompanyRecommendations: () =>
+      respond("companyRecommendations", { groups: [] }),
     updateWatchlist: (input) => {
       state.watchlist = clone(input.companies || input.watchlist || []);
       return respond("updateWatchlist", state.watchlist);

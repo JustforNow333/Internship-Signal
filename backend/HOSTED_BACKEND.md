@@ -435,6 +435,15 @@ shadow is enabled; without it the answer is `unknown`. At most two extra
 queries per page; no writes. Nothing in matching, ranking, notifications,
 lifecycle, or import reads it (`app/hosted/listing_freshness.py`).
 
+**Company suggestions (read only).** `GET /api/company-recommendations`
+(`app/hosted/company_recommendations.py`) counts, per chosen role, the distinct
+openings (title and place) each unwatched selectable company would match under
+the matching rules. "Listed now" needs `catch_up.listing_confirmed`; companies
+with none but at least two such postings listed in 90 days are reported apart as
+history. Rank weighs the share of the company's early-career postings that are in
+the role, and halves a failing source. No model, popularity or user data beyond
+the requester's own choices is used.
+
 Saved, Dismissed, and Applied are independent. Applied changes never touch
 `saved_at`, `dismissed_at`, `matched_at`, `last_matched_at`,
 `no_longer_matches_at`, or reasons, and save/dismiss never touch `applied_at`.

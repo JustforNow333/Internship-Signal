@@ -1,5 +1,6 @@
 import { useState } from "react";
 import CompanyCatalog from "./CompanyCatalog.jsx";
+import CompanyRecommendations from "./CompanyRecommendations.jsx";
 import {
   ALERT_FREQUENCIES,
   CAREER_LEVEL_OPTIONS,
@@ -179,10 +180,14 @@ function CompaniesStep({
   companyIds,
   setCompanyIds,
   taxonomy,
+  suggest,
+  suggestKey,
   onBack,
   onNext,
 }) {
   const toggle = (id) => setCompanyIds(toggleSelection(companyIds, id));
+  const selectMany = (ids) =>
+    setCompanyIds([...new Set([...companyIds, ...ids])]);
   return (
     <section
       className="onboarding-card wide"
@@ -196,6 +201,15 @@ function CompaniesStep({
           watchlist—add only the employers you care about.
         </p>
       </div>
+      {suggest && (
+        <CompanyRecommendations
+          load={suggest}
+          requestKey={suggestKey}
+          selectedIds={companyIds}
+          onToggle={toggle}
+          onSelectMany={selectMany}
+        />
+      )}
       <CompanyCatalog
         companies={companies}
         selectedIds={companyIds}
@@ -466,6 +480,7 @@ export default function Onboarding({
   taxonomy = NO_TAXONOMY,
   savePreferences,
   saveWatchlist,
+  suggestCompanies,
 }) {
   const [step, setStep] = useState(1);
   const [roles, setRoles] = useState({ role_ids: [], role_tracks: [] });
@@ -483,6 +498,17 @@ export default function Onboarding({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // The choices so far; locations and season can still change on step 4.
+  const choices = {
+    roles: [
+      ...roles.role_ids,
+      ...(taxonomy.expanded ? roles.role_tracks : []),
+    ],
+    career_levels: preferences.career_levels,
+    preferred_locations: preferences.preferred_locations,
+    include_remote: preferences.include_remote,
+    internship_season: preferences.internship_season,
+  };
 
   const finish = async () => {
     setSaving(true);
@@ -544,6 +570,8 @@ export default function Onboarding({
             taxonomy={taxonomy}
             companyIds={companyIds}
             setCompanyIds={setCompanyIds}
+            suggest={suggestCompanies && (() => suggestCompanies(choices))}
+            suggestKey={JSON.stringify(choices)}
             onBack={() => setStep(2)}
             onNext={() => setStep(4)}
           />

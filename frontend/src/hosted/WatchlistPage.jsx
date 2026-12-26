@@ -1,5 +1,6 @@
 import { useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
+import CompanyRecommendations from "./CompanyRecommendations.jsx";
 import { CompanyFilterSelects, useCompanyFilters } from "./CompanyFilters.jsx";
 import {
   CompanyMark,
@@ -13,6 +14,7 @@ export default function WatchlistPage({
   saveWatchlist,
   requestCompany,
   taxonomy,
+  suggestCompanies,
 }) {
   const filters = useCompanyFilters(companies, taxonomy);
   const { query, setQuery, visible } = filters;
@@ -22,6 +24,34 @@ export default function WatchlistPage({
   const [error, setError] = useState("");
   const entryFor = (id) => watchlist.find((entry) => entry.company_id === id);
   const saving = Boolean(savingId);
+  // Suggested employers ticked but not yet added.
+  const [ticked, setTicked] = useState([]);
+  const toAdd = ticked.filter((id) => !entryFor(id));
+  // Suggestions leave out watched employers, so ask again after a change.
+  const suggestKey = watchlist
+    .map((entry) => entry.company_id)
+    .sort()
+    .join(",");
+
+  const addTicked = async () => {
+    setSavingId("suggestions");
+    setNotice("");
+    setError("");
+    try {
+      await saveWatchlist([
+        ...watchlist,
+        ...toAdd.map((id) => ({ company_id: id, paused: false })),
+      ]);
+      setNotice(
+        `${toAdd.length} ${toAdd.length === 1 ? "company" : "companies"} added to your watchlist.`,
+      );
+      setTicked([]);
+    } catch (saveError) {
+      setError(saveError.message || "Your watchlist could not be updated.");
+    } finally {
+      setSavingId("");
+    }
+  };
 
   const persist = async (company, action) => {
     setSavingId(company.id);
@@ -85,6 +115,31 @@ export default function WatchlistPage({
         <div className="error-banner" role="alert">
           {error}
         </div>
+      )}
+      {suggestCompanies && (
+        <>
+          <CompanyRecommendations
+            load={() => suggestCompanies()}
+            requestKey={suggestKey}
+            selectedIds={toAdd}
+            onToggle={(id) =>
+              setTicked(
+                ticked.includes(id)
+                  ? ticked.filter((item) => item !== id)
+                  : [...ticked, id],
+              )
+            }
+            onSelectMany={(ids) => setTicked([...new Set([...ticked, ...ids])])}
+          />
+          {toAdd.length > 0 && (
+            <div className="suggestions-add">
+              <button className="primary" disabled={saving} onClick={addTicked}>
+                Add {toAdd.length}{" "}
+                {toAdd.length === 1 ? "company" : "companies"} to watchlist
+              </button>
+            </div>
+          )}
+        </>
       )}
       <section
         className="watchlist-catalog"

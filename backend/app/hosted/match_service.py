@@ -239,7 +239,7 @@ def reconcile_user(
                         HostedJob.career_level.in_(
                             sorted(pure_preferences.career_levels)
                         ),
-                        _in_chosen_roles(pure_preferences),
+                        in_chosen_roles(pure_preferences),
                         HostedJob.is_open.is_(True),
                     )
                 )
@@ -533,7 +533,7 @@ def _apply(
     return ReconciliationOutcome()
 
 
-def _in_chosen_roles(preferences: MatchPreferences):
+def in_chosen_roles(preferences: MatchPreferences):
     """The SQL form of the role rule in ``matching.evaluate_match``."""
 
     by_role = HostedJob.role_id.in_(sorted(preferences.role_ids))

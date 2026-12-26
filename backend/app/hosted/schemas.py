@@ -398,6 +398,35 @@ class MatchResponse(BaseModel):
     listing_freshness: ListingFreshnessResponse | None = None
 
 
+class CompanySuggestion(BaseModel):
+    company_id: str
+    company: str
+    industry_label: str = ""
+    # Openings the user's choices match that the source still lists.
+    open_now: int
+    new_last_30_days: int
+    collection_delayed: bool
+
+
+class EarlierHiring(BaseModel):
+    """An employer with no such opening now that listed some recently."""
+
+    company_id: str
+    company: str
+    postings_last_90_days: int
+
+
+class RoleSuggestionGroup(BaseModel):
+    role_id: str
+    role_label: str
+    companies: list[CompanySuggestion]
+    earlier: list[EarlierHiring]
+
+
+class CompanyRecommendationsResponse(BaseModel):
+    groups: list[RoleSuggestionGroup]
+
+
 class MatchListResponse(BaseModel):
     items: list[MatchResponse]
     limit: int

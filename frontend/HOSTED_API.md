@@ -93,6 +93,14 @@ card and an explanation in the drawer, treats a missing field as nothing to
 show, and never words a sighting as proof a role is open or a gap as proof it
 closed.
 
+`GET /api/company-recommendations` (signed in) answers
+`{groups: [{role_id, role_label, companies: [{company_id, company,
+industry_label, open_now, new_last_30_days, collection_delayed}], earlier:
+[{company_id, company, postings_last_90_days}]}]}` for unwatched companies.
+Optional `role` (repeated), `level` (repeated), `location` (repeated), `remote`
+and `season` preview unsaved choices, as during setup; nothing is stored and
+nothing is followed. Setup and the Watchlist page show them with tick boxes.
+
 `PATCH` accepts strict-boolean `saved`, `dismissed`, and `applied`, with at
 least one present. `applied=true` stamps server time once and keeps the
 original date on repeat; `applied=false` clears it. Undo after unmarking sends
