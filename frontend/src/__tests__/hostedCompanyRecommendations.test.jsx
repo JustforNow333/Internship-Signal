@@ -70,6 +70,20 @@ describe("suggested companies", () => {
     expect(screen.queryByText("Suggested for your choices")).toBeNull();
   });
 
+  it("says so when a chosen role has nothing to suggest", async () => {
+    renderSuggestions({
+      load: () =>
+        Promise.resolve({
+          groups: [{ role_id: "biomedical_engineering", role_label: "Biomedical", companies: [], earlier: [] }],
+        }),
+    });
+
+    expect(await screen.findByText(/no recent opening like this to point you to/i)).toBeInTheDocument();
+    expect(screen.getByText("Biomedical")).toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Select all/ })).not.toBeInTheDocument();
+  });
+
   it("says when suggestions cannot be read", async () => {
     renderSuggestions({ load: () => Promise.reject(new Error("down")) });
 

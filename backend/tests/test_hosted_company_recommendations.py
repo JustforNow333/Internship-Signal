@@ -129,6 +129,17 @@ def test_an_opening_too_old_to_be_shown_to_a_new_watcher_is_not_counted(world) -
     assert group["earlier"] == []
 
 
+def test_a_role_nobody_lists_is_still_answered(world) -> None:
+    services, clock, client, user_id, jobs = world
+    _prefer(services, user_id)
+    jobs.add("stripe", role_id="data_science")
+
+    [group] = client.get(URL).json()["groups"]
+
+    assert (group["role_id"], group["companies"], group["earlier"]) == ("software_engineering", [], [])
+    assert group["role_label"]
+
+
 def test_a_company_already_watched_is_not_suggested(world) -> None:
     services, clock, client, user_id, jobs = world
     _prefer(services, user_id)

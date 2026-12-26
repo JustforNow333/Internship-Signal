@@ -99,6 +99,12 @@ export default function CompanyRecommendations({
                 Select all {group.companies.length}
               </button>
             )}
+            {!group.companies.length && (
+              <p>
+                We have no recent opening like this to point you to right now.
+                Follow employers below and new ones will show in your matches.
+              </p>
+            )}
             <ul>
               {group.companies.map((company) => (
                 <Choice

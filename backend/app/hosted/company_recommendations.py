@@ -79,7 +79,8 @@ def recommend(
     delayed: Collection[str],
     now: datetime,
 ) -> list[RoleSuggestions]:
-    """Suggestions for each of ``roles`` among ``company_ids``; roles with none are left out."""
+    """Suggestions for each of ``roles`` among ``company_ids``. A role with none
+    keeps its empty group, so that the person who chose it can be told."""
 
     wanted = sorted(company_ids)
     if not roles or not wanted or not preferences.career_levels:
@@ -118,14 +119,13 @@ def recommend(
                 )
         current.sort(key=lambda item: (-item[0], item[1].company_id))
         earlier.sort(key=lambda item: (-item.postings_last_90_days, item.company_id))
-        if current or earlier:
-            groups.append(
-                RoleSuggestions(
-                    role,
-                    tuple(item for _score_, item in current[:COMPANIES_PER_ROLE]),
-                    tuple(earlier[:EARLIER_PER_ROLE]),
-                )
+        groups.append(
+            RoleSuggestions(
+                role,
+                tuple(item for _score_, item in current[:COMPANIES_PER_ROLE]),
+                tuple(earlier[:EARLIER_PER_ROLE]),
             )
+        )
     return groups
 
 
