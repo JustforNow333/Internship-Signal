@@ -38,6 +38,7 @@ from watcher.config import WatcherConfig
 from . import chunked_cache
 from .catalog import CompanyCatalog
 from .job_mapper import requires_analysis
+from .settings import role_taxonomy_enabled
 from .timing import HostedTiming
 
 LOGGER = logging.getLogger(__name__)
@@ -125,7 +126,8 @@ def hosted_prefilter(config: WatcherConfig | None) -> NeedsAnalysis | None:
     if config is None or os.getenv(PREFILTER_ENV, "").strip().lower() == "off":
         return None
     catalog = CompanyCatalog.from_watcher_config(config)
-    return lambda job: requires_analysis(job, catalog)
+    expanded = role_taxonomy_enabled()
+    return lambda job: requires_analysis(job, catalog, expanded_roles=expanded)
 
 
 def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
@@ -191,10 +193,16 @@ def build_hosted_analyzer(timing: HostedTiming | None = None) -> Analyzer:
                 touch_reason,
                 touch_days,
             )
+        compress, compress_reason = chunked_cache.compress_setting()
+        if compress_reason:
+            LOGGER.warning(
+                "Hosted analysis cache compression setting ignored (%s); storing text.",
+                compress_reason,
+            )
         factory_kwargs = (
             {
                 "cache_factory": chunked_cache.chunked_cache_factory(
-                    chunk_rows, chunk_stats, touch_days
+                    chunk_rows, chunk_stats, touch_days, compress
                 )
             }
             if chunk_rows

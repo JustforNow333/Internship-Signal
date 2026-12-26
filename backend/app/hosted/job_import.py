@@ -8,7 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -21,6 +21,8 @@ from backend.app.dedupe import (
     stable_requisition_key,
 )
 from backend.app.posting_identity import SAME, compare
+
+from internship_signal.domain.roles import EXPANDED_ROLE_ID, current_tracks
 
 from .catalog import CompanyCatalog
 from .catch_up import resolve_import_catch_ups
@@ -39,6 +41,7 @@ from .job_mapper import (
     FinalJobsStructureError,
     MappedJob,
     MappedJobs,
+    ReportedClosure,
     fits_source_metadata,
     map_final_jobs,
 )
@@ -177,10 +180,13 @@ class JobImportService:
         identity_shadow: bool = False,
         identity_resolution: bool = False,
         notification_guard: str = MODE_OFF,
+        expanded_roles: bool = False,
     ) -> None:
         self.database = database
         self.catalog = catalog
         self.clock = clock
+        # Also store postings under the role tracks beyond the legacy roles.
+        self.expanded_roles = expanded_roles
         # Phase 2 shadow tracking of stable identities and source evidence.
         # Off by default; see ``app.hosted.identity_shadow``.
         self.identity_shadow = identity_shadow
@@ -249,7 +255,9 @@ class JobImportService:
         )
         try:
             with stage(timing, "job_mapping"):
-                mapped = map_final_jobs(final_jobs, self.catalog)
+                mapped = map_final_jobs(
+                    final_jobs, self.catalog, expanded_roles=self.expanded_roles
+                )
             inserted = 0
             updated = 0
             unchanged = 0
@@ -329,7 +337,11 @@ class JobImportService:
                             )
                         else:
                             outcome, job_id = self._update_resolved(
-                                db, target_id, mapped_job, observed_at
+                                db,
+                                target_id,
+                                mapped_job,
+                                observed_at,
+                                backfill=backfill,
                             )
                         if shadow_jobs is not None:
                             shadow_jobs.append(
@@ -343,6 +355,9 @@ class JobImportService:
                             affected_job_ids.append(job_id)
                         else:
                             unchanged += 1
+                    closed_ids = self._close_reported(db, mapped.closures, observed_at)
+                    updated += len(closed_ids)
+                    affected_job_ids.extend(closed_ids)
                     if resolution is not None and shadow_jobs is not None:
                         resolution = resolution.with_outcomes(
                             [job.outcome for job in shadow_jobs]
@@ -617,7 +632,9 @@ class JobImportService:
                 current = _row_evidence(existing, non_specific_urls)
                 # Unchanged since it was chosen, or provably this posting anyway.
                 if current == placement.seen or compare(posting.evidence, current) == SAME:
-                    return self._update_existing(db, existing, mapped, observed_at)
+                    return self._update_existing(
+                        db, existing, mapped, observed_at, backfill=backfill
+                    )
         watcher_job_id = placement.watcher_job_id
         taken: set[str] = set()
         while True:
@@ -635,7 +652,9 @@ class JobImportService:
                 raise JobUpsertFailed()
             current = _row_evidence(existing, non_specific_urls)
             if current == posting.stored or compare(posting.evidence, current) == SAME:
-                return self._update_existing(db, existing, mapped, observed_at)
+                return self._update_existing(
+                    db, existing, mapped, observed_at, backfill=backfill
+                )
             taken.add(watcher_job_id)
             watcher_job_id = new_watcher_job_id(posting, taken)
 
@@ -670,6 +689,8 @@ class JobImportService:
         target_id: uuid.UUID,
         mapped: MappedJob,
         observed_at: datetime,
+        *,
+        backfill: bool = False,
     ) -> tuple[str, uuid.UUID]:
         """Apply a row to the existing job its identities resolved to.
 
@@ -682,7 +703,9 @@ class JobImportService:
         )
         if existing is None:
             raise JobUpsertFailed()
-        return self._update_existing(db, existing, mapped, observed_at)
+        return self._update_existing(
+            db, existing, mapped, observed_at, backfill=backfill
+        )
 
     def _update_existing(
         self,
@@ -690,13 +713,41 @@ class JobImportService:
         existing: HostedJob,
         mapped: MappedJob,
         observed_at: datetime,
+        *,
+        backfill: bool = False,
     ) -> tuple[str, uuid.UUID]:
+        if existing.role_id == EXPANDED_ROLE_ID:
+            if mapped.role_tracks is None:
+                # Without the taxonomy a tracks-only row stays one: the title
+                # check may have moved it out of a category, and moving it back
+                # would alert everyone who chose that category.
+                mapped = replace(mapped, role_id=existing.role_id)
+        elif _same_title(existing.title, mapped.title):
+            # A legacy category is decided once per title: deciding again, under
+            # another setting or release, would alert everyone who chose the
+            # new one about a posting already passed over.
+            mapped = replace(mapped, role_id=existing.role_id)
         values = mapped.business_values()
         if observed_at < existing.last_seen_at:
             raise InvalidImportSource("observation_before_last_seen")
         if _is_backstop_over_direct(existing, mapped):
             return self._observe_backstop_of_direct(db, existing, mapped, observed_at)
+        stored_as_legacy = existing.role_id != EXPANDED_ROLE_ID
+        if stored_as_legacy and mapped.role_id == EXPANDED_ROLE_ID:
+            # The tracks never take a category away. As without them, a row the
+            # legacy rules no longer place leaves the stored posting alone.
+            return "unchanged", existing.id
         _keep_identity(existing, mapped, values)
+        if not stored_as_legacy and mapped.role_id != EXPANDED_ROLE_ID:
+            # Without the taxonomy this is the first time the posting could be
+            # stored, so for legacy categories it is first seen now. For the
+            # tracks it keeps the date it was stored.
+            existing.legacy_first_seen_at = observed_at
+            existing.legacy_first_seen_in_backfill = backfill
+        if mapped.role_tracks is None and existing.title != values.get("title"):
+            values["role_tracks"] = list(
+                current_tracks(existing.role_tracks, values.get("title"))
+            )
 
         changed = any(getattr(existing, field) != value for field, value in values.items())
         was_open = existing.is_open
@@ -713,6 +764,47 @@ class JobImportService:
         existing.last_seen_at = observed_at
         existing.updated_at = observed_at
         return ("updated" if changed else "unchanged"), existing.id
+
+    @staticmethod
+    def _close_reported(
+        db: Session,
+        closures: Sequence[ReportedClosure],
+        observed_at: datetime,
+    ) -> list[uuid.UUID]:
+        """Close taxonomy-only postings their source reports inactive.
+
+        The mapper stores no such row while the taxonomy is off, or once the
+        title stops naming a track. The address must match exactly, and so
+        must the ID or the title (an opening with the same ID as another is
+        stored under a suffixed one): closing cancels pending alerts for good.
+        Legacy postings are not touched.
+        """
+
+        closed: list[uuid.UUID] = []
+        for closure in closures:
+            for existing in db.scalars(
+                select(HostedJob)
+                .where(
+                    HostedJob.role_id == EXPANDED_ROLE_ID,
+                    HostedJob.company_id == closure.company_id,
+                    HostedJob.application_url == closure.application_url,
+                    or_(
+                        HostedJob.watcher_job_id == closure.watcher_job_id,
+                        func.lower(HostedJob.title) == closure.title.lower(),
+                    ),
+                    HostedJob.is_open.is_(True),
+                    HostedJob.last_seen_at <= observed_at,
+                )
+                .order_by(HostedJob.id)
+                .with_for_update()
+            ):
+                existing.is_open = False
+                existing.closed_at = observed_at
+                # An older observation must not reopen it.
+                existing.last_seen_at = observed_at
+                existing.updated_at = observed_at
+                closed.append(existing.id)
+        return closed
 
     @staticmethod
     def _observe_backstop_of_direct(
@@ -820,6 +912,10 @@ def _row_evidence(
         source_metadata=job.source_metadata,
         non_specific_urls=non_specific_urls,
     )
+
+
+def _same_title(stored: str, incoming: str) -> bool:
+    return " ".join(stored.split()).casefold() == " ".join(incoming.split()).casefold()
 
 
 def _keep_identity(

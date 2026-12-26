@@ -204,8 +204,10 @@ def test_domain_package_has_only_the_expected_modules():
         "__init__.py",
         "domain/__init__.py",
         "domain/eligibility.py",
+        "domain/employer_industries.py",
         "domain/identity.py",
         "domain/jobs.py",
+        "domain/roles.py",
     }
 
 

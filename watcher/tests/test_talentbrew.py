@@ -8,7 +8,7 @@ import pytest
 from backend.app.dedupe import dedupe, stable_requisition_key
 from watcher.collection_concurrency import direct_origin_key
 from watcher.collection_snapshot import collection_config_fingerprint
-from watcher.config import DEFAULT_WATCHLIST_PATH, CompanyCfg, WatcherConfig, load_watchlist
+from watcher.config import DEFAULT_WATCHLIST_PATH, CompanyCfg, ConfigError, WatcherConfig, load_watchlist
 from watcher.run import CollectionStats, _default_direct_sources, collect_rows
 from watcher.sources import SourceFetchError, SourceSchemaError, TalentBrewSource
 from watcher.sources.base import (
@@ -754,3 +754,531 @@ def test_watchlist_registers_arm_synopsys_and_premise_health_talentbrew_scopes()
     assert premise.talentbrew_category_id == "8343072"
     assert premise.talentbrew_category_name == "Information Technology Jobs"
     assert premise.source_url == "https://jobs.premisehealth.com/search-jobs"
+
+
+# Sitemap listing. Several tenants' robots.txt disallows /search-jobs/, the path
+# the search listing uses; their sitemap and job pages are allowed.
+
+CITI_EARLY_CAREER_IDS = ["104927164512", "104879536048", "104700000001"]
+
+
+def sitemap_company():
+    return CompanyCfg(
+        name="Citi",
+        ats="talentbrew",
+        talentbrew_host="jobs.citi.com",
+        talentbrew_site_id="287",
+        talentbrew_listing="sitemap",
+        source_url="https://jobs.citi.com/search-jobs",
+        terms=("intern", "internship"),
+    )
+
+
+def job_page(title="Software Intern"):
+    data = {
+        "@context": "https://schema.org",
+        "@type": "JobPosting",
+        "title": title,
+        "datePosted": "2026-12-01",
+        "description": "<p>Build things.</p>",
+    }
+    return (
+        '<html><head><script type="application/ld+json">'
+        f"{json.dumps(data)}</script></head><body></body></html>"
+    )
+
+
+class SitemapSite:
+    """Serve the sitemap and job pages, recording every requested URL."""
+
+    def __init__(self, sitemap=None, pages=None):
+        self.sitemap = text_fixture("talentbrew_sitemap.xml") if sitemap is None else sitemap
+        self.pages = pages or {}
+        self.requested = []
+
+    def __call__(self, url, _name):
+        self.requested.append(url)
+        if url.endswith("/sitemap.xml"):
+            return self.sitemap
+        outcome = self.pages.get(url.rsplit("/", 1)[1], job_page())
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    def source(self, **kwargs):
+        def no_search(url, _name):
+            raise AssertionError(f"the search endpoint must not be requested: {url}")
+
+        return TalentBrewSource(
+            request_text=self, request_json=no_search, sleeper=lambda _s: None, **kwargs
+        )
+
+
+def gone(status=404):
+    return SourceFetchError("gone", status_code=status, retryable=False)
+
+
+def large_sitemap(total):
+    entries = "".join(
+        f"<url><loc>https://jobs.citi.com/job/x/software-intern-{n}/287/{1000 + n}</loc></url>"
+        for n in range(total)
+    )
+    return f"<urlset>{entries}</urlset>"
+
+
+def test_sitemap_listing_fetches_only_early_career_job_pages_of_this_site():
+    site = SitemapSite()
+    source = site.source()
+
+    rows = source.fetch(sitemap_company())
+
+    assert [row["extra"]["talentbrew_posting_id"] for row in rows] == CITI_EARLY_CAREER_IDS
+    assert site.requested[0] == "https://jobs.citi.com/sitemap.xml"
+    assert all("/job/" in url and "/287/" in url for url in site.requested[1:])
+    assert not any("/search-jobs" in url for url in site.requested)
+    assert source.last_health_diagnostics.complete
+    assert not source.last_health_diagnostics.truncated
+
+
+def test_sitemap_rows_keep_the_posting_identity_of_the_search_listing():
+    row = SitemapSite().source().fetch(sitemap_company())[0]
+
+    assert row["source_url"] == (
+        "https://jobs.citi.com/job/mumbai/young-apprentice-c00-mumbai/287/104927164512"
+    )
+    assert row["extra"]["source_id"] == "104927164512"
+    assert row["extra"]["source_requisition_id"] == "104927164512"
+    assert row["extra"]["source_scope"] == "jobs.citi.com:287"
+    assert row["extra"]["official_category"] == ""
+    assert row["date_posted"] == "2026-12-01"
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_a_posting_removed_since_the_sitemap_was_built_is_skipped(status):
+    site = SitemapSite(pages={"104927164512": gone(status)})
+    source = site.source()
+
+    rows = source.fetch(sitemap_company())
+
+    assert len(rows) == 2
+    assert source.last_health_diagnostics.complete
+
+
+def test_most_of_a_small_board_missing_makes_the_list_incomplete():
+    site = SitemapSite(pages={posting: gone() for posting in CITI_EARLY_CAREER_IDS[:2]})
+    source = site.source()
+
+    assert len(source.fetch(sitemap_company())) == 1
+    health = source.last_health_diagnostics
+    assert health.incomplete and not health.complete
+    assert "job_pages_missing" in health.reason_codes
+
+
+def test_many_missing_job_pages_make_the_list_incomplete():
+    site = SitemapSite(large_sitemap(20), pages={str(1000 + n): gone() for n in range(5)})
+    source = site.source()
+
+    assert len(source.fetch(sitemap_company())) == 15
+    health = source.last_health_diagnostics
+    assert health.incomplete and not health.complete
+    assert "job_pages_missing" in health.reason_codes
+
+
+def test_an_unparseable_job_page_is_skipped_and_the_list_is_incomplete():
+    site = SitemapSite(pages={"104927164512": "<html><body>Moved</body></html>"})
+    source = site.source()
+
+    assert len(source.fetch(sitemap_company())) == 2
+    health = source.last_health_diagnostics
+    assert health.incomplete and not health.complete
+    assert health.schema_error_row_count == 1
+
+
+@pytest.mark.parametrize(
+    "outcome", [gone(), "<html><body>Moved</body></html>"], ids=["all-missing", "all-unparseable"]
+)
+def test_no_readable_job_page_at_all_is_a_failure_not_an_empty_board(outcome):
+    site = SitemapSite(pages={posting: outcome for posting in CITI_EARLY_CAREER_IDS})
+
+    with pytest.raises(SourceSchemaError):
+        site.source().fetch(sitemap_company())
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [gone(403), "<html><body>verify you are human</body></html>"],
+    ids=["403", "challenge"],
+)
+def test_an_access_refusal_stops_the_source_at_once(outcome):
+    site = SitemapSite(pages={"104927164512": outcome})
+
+    with pytest.raises(SourceFetchError):
+        site.source().fetch(sitemap_company())
+
+    assert len(site.requested) == 2
+
+
+@pytest.mark.parametrize(
+    "sitemap",
+    ["", "<html><body>Not found</body></html>", "<urlset></urlset>",
+     "<sitemapindex><sitemap><loc>https://jobs.citi.com/sitemap-1.xml</loc></sitemap></sitemapindex>"],
+    ids=["blank", "html", "no-entries", "index"],
+)
+def test_a_sitemap_without_job_pages_is_not_an_empty_board(sitemap):
+    source = SitemapSite(sitemap).source()
+
+    with pytest.raises(SourceSchemaError):
+        source.fetch(sitemap_company())
+    assert not source.last_health_diagnostics.complete
+
+
+def test_a_sitemap_with_no_early_career_titles_is_a_complete_empty_result():
+    sitemap = "<urlset><url><loc>https://jobs.citi.com/job/x/senior-engineer/287/1</loc></url></urlset>"
+    source = SitemapSite(sitemap).source()
+
+    assert source.fetch(sitemap_company()) == []
+    assert source.last_health_diagnostics.complete
+
+
+def test_sitemap_job_pages_are_bounded_and_the_overflow_is_reported():
+    site = SitemapSite(large_sitemap(7))
+    source = site.source(max_job_pages=5)
+
+    assert len(source.fetch(sitemap_company())) == 5
+    assert len(site.requested) == 6
+    health = source.last_health_diagnostics
+    assert health.truncated and not health.complete
+
+
+def test_employers_that_currently_collect_nothing_use_the_sitemap_listing():
+    companies = {c.name: c for c in load_watchlist(DEFAULT_WATCHLIST_PATH).companies}
+
+    for name in ("Citi", "Moody's", "Boeing"):
+        assert companies[name].talentbrew_listing == "sitemap", name
+    assert companies["Barclays"].talentbrew_listing == ""
+
+
+@pytest.mark.parametrize("mode", ["", "feed"], ids=["search-needs-category", "unknown-mode"])
+def test_listing_mode_is_validated(tmp_path, mode):
+    path = tmp_path / "watchlist.yml"
+    path.write_text(
+        "companies:\n"
+        "  - name: Example\n"
+        "    ats: talentbrew\n"
+        "    talentbrew_host: jobs.example.com\n"
+        "    talentbrew_site_id: '1'\n"
+        f"    talentbrew_listing: '{mode}'\n"
+        "    source_url: https://jobs.example.com/search-jobs\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError):
+        load_watchlist(path)
+
+
+def unavailable(status=500):
+    return SourceFetchError("unavailable", status_code=status, retryable=True)
+
+
+@pytest.mark.parametrize("status", [500, None], ids=["server-error", "timeout"])
+def test_a_few_job_pages_that_keep_failing_do_not_lose_the_rest(status):
+    site = SitemapSite(large_sitemap(20), pages={"1000": unavailable(status)})
+    source = site.source()
+
+    assert len(source.fetch(sitemap_company())) == 19
+    health = source.last_health_diagnostics
+    assert health.incomplete and not health.complete
+    assert "job_pages_unavailable" in health.reason_codes
+
+
+def test_many_failing_job_pages_fail_the_source_without_visiting_them_all():
+    site = SitemapSite(large_sitemap(100), pages={str(1000 + n): unavailable() for n in range(100)})
+
+    with pytest.raises(SourceFetchError):
+        site.source(max_attempts=1).fetch(sitemap_company())
+
+    assert len(site.requested) < 20
+
+
+def test_a_rate_limit_stops_the_source_at_once():
+    site = SitemapSite(large_sitemap(20), pages={"1000": unavailable(429)})
+
+    with pytest.raises(SourceFetchError):
+        site.source(max_attempts=1).fetch(sitemap_company())
+
+    assert len(site.requested) == 2
+
+
+# Some tenant templates publish no structured data, only the rendered job page.
+
+
+def rendered_rows(page, posting="104937377424"):
+    sitemap = (
+        "<urlset><url><loc>https://jobs.citi.com/job/glendale/software-intern/287/"
+        f"{posting}</loc></url></urlset>"
+    )
+    source = SitemapSite(sitemap, pages={posting: page}).source()
+    return source, source.fetch(sitemap_company())
+
+
+def test_a_job_page_without_structured_data_is_read_from_the_job_block():
+    source, [row] = rendered_rows(text_fixture("talentbrew_detail_rendered.html"))
+
+    assert row["title"] == "Software Engineering Intern, Glendale, CA, Summer 2027"
+    assert row["location"] == "Glendale, California, United States"
+    assert row["date_posted"] == "2026-12-22"
+    assert "Currently enrolled in a degree program" in row["description"]
+    assert "Unrelated boilerplate" not in row["description"]
+    assert "Technology" in row["internship_type"]
+    assert row["extra"]["source_requisition_id"] == "104937377424"
+    assert source.last_health_diagnostics.complete
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda page: page.replace('data-job-id="104937377424"', 'data-job-id="1"'),
+        lambda page: page.replace('class="ats-description"', 'class="other"'),
+        lambda page: page.replace("data-tm-job-name=", "data-other="),
+        lambda page: page.replace(
+            "<body>", '<body><script type="application/ld+json">{"@type": "JobPosting",,}</script>'
+        ),
+    ],
+    ids=["another-posting", "no-description", "no-title", "broken-structured-data"],
+)
+def test_an_unreliable_rendered_page_is_not_read(spoil):
+    page = spoil(text_fixture("talentbrew_detail_rendered.html"))
+
+    with pytest.raises(SourceSchemaError):
+        rendered_rows(page)
+
+
+# --- review corrections: URL forms, sitemap completeness, identity conflicts ---
+
+CITI_JOB_PATHS = [
+    "job/mumbai/young-apprentice-c00-mumbai/287/104927164512",
+    "job/penang/internship-penang-malaysia-apac-2027/287/104879536048",
+    "job/london/banking-summer-analyst-london-2027/287/104700000001",
+]
+
+
+def urlset(*locations):
+    entries = "".join(f"<url><loc>{location}</loc></url>" for location in locations)
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{entries}</urlset>'
+    )
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "https://jobs.citi.com/{path}/",
+        "https://jobs.citi.com//{path}",
+        "https://jobs.citi.com/es/{path}",
+        "https://jobs.citi.com/pt-br/{path}/",
+        "https://jobs.citi.com/zh-TW/{path}",
+        "https://JOBS.CITI.COM/{path}",
+        "https://jobs.citi.com:443/{path}",
+        "http://jobs.citi.com/{path}",
+    ],
+    ids=[
+        "trailing-slash",
+        "double-slash",
+        "language",
+        "region-and-slash",
+        "region-uppercase",
+        "host-case",
+        "default-port",
+        "http",
+    ],
+)
+def test_equivalent_sitemap_urls_collect_the_same_postings(form):
+    site = SitemapSite(urlset(*(form.format(path=path) for path in CITI_JOB_PATHS)))
+    source = site.source()
+
+    rows = source.fetch(sitemap_company())
+
+    assert [row["extra"]["talentbrew_posting_id"] for row in rows] == CITI_EARLY_CAREER_IDS
+    assert not any(url.endswith("/") for url in site.requested)
+    assert all(url.startswith("https://jobs.citi.com/") for url in site.requested)
+    assert source.last_health_diagnostics.complete
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["translation-first", "translation-last"])
+def test_a_posting_listed_in_two_languages_is_read_once_from_the_unprefixed_page(order):
+    variants = [
+        "https://jobs.citi.com/es/job/madrid/programa-de-verano/287/104927164512",
+        "https://jobs.citi.com/job/madrid/summer-intern-programme/287/104927164512",
+    ][::order]
+    site = SitemapSite(urlset(*variants))
+
+    rows = site.source().fetch(sitemap_company())
+
+    assert len(rows) == 1
+    assert site.requested[1:] == [variants[0 if order == -1 else 1]]
+
+
+def whole(entries=3):
+    return urlset(*(f"https://jobs.citi.com/{path}" for path in CITI_JOB_PATHS[:entries]))
+
+
+@pytest.mark.parametrize(
+    "sitemap",
+    [
+        whole(1).removesuffix("</urlset>") + "<url><loc>https://jobs.citi.com/job/x/softw",
+        whole(2).removesuffix("</urlset>"),
+        whole(1).removesuffix("</url></urlset>"),
+        "<urlset><url><loc>https://jobs.citi.com/job/x/intern/287/1</loc></url></urlset>junk<",
+        '<!DOCTYPE urlset [<!ENTITY a "intern">]>' + whole().split("?>", 1)[1],
+        "<html><body><loc>https://jobs.citi.com/job/x/intern/287/1</loc></body></html>",
+        "<sitemapindex><sitemap><loc>https://jobs.citi.com/job/x/intern/287/1</loc>"
+        "</sitemap></sitemapindex>",
+    ],
+    ids=[
+        "cut-inside-a-url",
+        "root-never-closed",
+        "url-never-closed",
+        "trailing-garbage",
+        "document-type",
+        "html-page",
+        "sitemap-index",
+    ],
+)
+def test_an_incomplete_or_malformed_sitemap_is_a_failure(sitemap):
+    site = SitemapSite(sitemap)
+    source = site.source()
+
+    with pytest.raises(SourceSchemaError):
+        source.fetch(sitemap_company())
+
+    assert len(site.requested) == 1
+    assert not source.last_health_diagnostics.complete
+
+
+def test_an_oversized_sitemap_is_refused(monkeypatch):
+    import watcher.sources.sitemap as module
+
+    monkeypatch.setattr(module, "MAX_SITEMAP_URLS", 2)
+
+    with pytest.raises(SourceSchemaError):
+        SitemapSite(whole(3)).source().fetch(sitemap_company())
+
+
+def test_valid_sitemap_variations_still_parse():
+    first, second = (f"https://jobs.citi.com/{path}" for path in CITI_JOB_PATHS[:2])
+    sitemap = (
+        '﻿\n  <?xml version="1.0" encoding="UTF-8"?>\n'
+        '<?xml-stylesheet type="text/xsl" href="/sitemap.xsl"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n'
+        ' xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n'
+        f"<!-- comment --><url>\n <loc>\n  {first}\n </loc><lastmod>2026-12-01</lastmod>\n"
+        "<image:image><image:loc>https://jobs.citi.com/job/x/intern-photo/287/5</image:loc>"
+        "</image:image></url>\n"
+        f"<url><loc><![CDATA[{second}]]></loc></url>\n</urlset>\n"
+    )
+    site = SitemapSite(sitemap)
+
+    rows = site.source().fetch(sitemap_company())
+
+    assert [row["extra"]["talentbrew_posting_id"] for row in rows] == CITI_EARLY_CAREER_IDS[:2]
+
+
+def described_page(**fields):
+    data = {
+        "@type": "JobPosting",
+        "title": "Software Intern",
+        "description": "<p>Build things.</p>",
+        **fields,
+    }
+    return f'<script type="application/ld+json">{json.dumps(data)}</script>'
+
+
+def block_page(posting_id, **fields):
+    return (
+        described_page(**fields)
+        + '<div data-selector-name="jobdetails" data-tm-job-name="Other" '
+        + f'data-job-id="{posting_id}"></div>'
+    )
+
+
+OTHER_POSTING = "https://jobs.citi.com/job/london/another-role/287/999999999999"
+FIRST, SECOND, THIRD = CITI_EARLY_CAREER_IDS
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        described_page(url=OTHER_POSTING),
+        described_page(url=OTHER_POSTING + "/?src=share#apply"),
+        described_page(url="/es/job/london/another-role/287/999999999999"),
+        described_page(url="https://www.jobs.citi.com/job/x/y/287/999999999999"),
+        described_page(url="https://jobs.citi.com/job/x/y/999/999999999999"),
+        described_page(**{"@id": OTHER_POSTING}),
+        described_page(mainEntityOfPage={"@type": "WebPage", "@id": OTHER_POSTING}),
+        block_page("999999999999"),
+    ],
+    ids=["url", "url-decorated", "relative", "www", "other-site", "id", "main-entity", "block"],
+)
+def test_a_detail_page_describing_another_posting_is_not_published(page):
+    site = SitemapSite(pages={FIRST: page})
+    source = site.source()
+
+    rows = source.fetch(sitemap_company())
+
+    assert [row["extra"]["talentbrew_posting_id"] for row in rows] == [SECOND, THIRD]
+    health = source.last_health_diagnostics
+    assert health.incomplete and not health.complete
+    assert "job_identity_conflict" in health.reason_codes
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"https://jobs.citi.com/job/mumbai/renamed-title/287/{FIRST}",
+        f"https://jobs.citi.com/es/job/mumbai/aprendiz/287/{FIRST}/",
+        f"https://www.jobs.citi.com/job/mumbai/x/287/{FIRST}?utm_source=feed",
+        f"/job/mumbai/x/287/{FIRST}",
+        f"https://citi.wd5.myworkdayjobs.com/en-US/2/job/Mumbai/Apprentice_{SECOND}",
+        "https://jobs.citi.com/search-jobs",
+        "",
+    ],
+    ids=["renamed", "translated", "www-query", "relative", "apply-host", "listing", "absent"],
+)
+def test_equivalent_detail_urls_are_not_a_conflict(url):
+    site = SitemapSite(pages={FIRST: block_page(FIRST, url=url)})
+    source = site.source()
+
+    rows = source.fetch(sitemap_company())
+
+    assert [row["extra"]["talentbrew_posting_id"] for row in rows] == CITI_EARLY_CAREER_IDS
+    assert source.last_health_diagnostics.complete
+
+
+def test_a_sitemap_where_every_page_describes_another_posting_is_a_failure():
+    pages = {posting: described_page(url=OTHER_POSTING) for posting in CITI_EARLY_CAREER_IDS}
+
+    with pytest.raises(SourceSchemaError):
+        SitemapSite(pages=pages).source().fetch(sitemap_company())
+
+
+def test_a_search_listing_skips_a_detail_that_describes_another_posting():
+    payloads = iter(
+        (json_fixture("talentbrew_search_page_1.json"), json_fixture("talentbrew_search_page_2.json"))
+    )
+
+    def one_conflict(url, source_name):
+        if url.endswith("/97500000001"):
+            return described_page(url="https://search.jobs.barclays/job/x/y/13015/111")
+        return detail_request(url, source_name)
+
+    source = TalentBrewSource(
+        request_json=lambda _url, _name: next(payloads), request_text=one_conflict, page_size=2
+    )
+
+    rows = source.fetch(company())
+
+    assert [row["extra"]["talentbrew_posting_id"] for row in rows] == ["97463249760", "97500000002"]
+    health = source.last_health_diagnostics
+    assert health.incomplete and not health.complete
+    assert "job_identity_conflict" in health.reason_codes

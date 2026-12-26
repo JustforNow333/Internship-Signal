@@ -1,5 +1,6 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
+import { CompanyFilterSelects, useCompanyFilters } from "./CompanyFilters.jsx";
 import {
   CompanyMark,
   RequestCompanyDialog,
@@ -11,20 +12,14 @@ export default function WatchlistPage({
   watchlist,
   saveWatchlist,
   requestCompany,
+  taxonomy,
 }) {
-  const [query, setQuery] = useState("");
+  const filters = useCompanyFilters(companies, taxonomy);
+  const { query, setQuery, visible } = filters;
   const [requestOpen, setRequestOpen] = useState(false);
   const [savingId, setSavingId] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return needle
-      ? companies.filter((company) =>
-          company.name.toLowerCase().includes(needle),
-        )
-      : companies;
-  }, [companies, query]);
   const entryFor = (id) => watchlist.find((entry) => entry.company_id === id);
   const saving = Boolean(savingId);
 
@@ -111,6 +106,7 @@ export default function WatchlistPage({
             />
           </label>
         </div>
+        <CompanyFilterSelects filters={filters} total={companies.length} />
         {visible.length ? (
           <div className="watchlist-grid">
             {visible.map((company) => {
@@ -124,6 +120,11 @@ export default function WatchlistPage({
                     <CompanyMark company={company} />
                     <div>
                       <h3>{company.name}</h3>
+                      {company.industry_label && (
+                        <p className="company-industry">
+                          {company.industry_label}
+                        </p>
+                      )}
                     </div>
                     {entry && (
                       <span

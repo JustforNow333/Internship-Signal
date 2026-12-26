@@ -36,6 +36,15 @@ stamp is between ``HOSTED_ANALYSIS_CACHE_TOUCH_DAYS`` and twice that old
 (spread by key, so one day's entries are not all rewritten together). The
 default of 5 keeps every entry in use far inside the 30-day retention. ``0``
 refreshes every hit, as before.
+
+``HOSTED_ANALYSIS_CACHE_COMPRESS=on`` stores entries zlib-compressed (about a
+third of the size: an entry holds the description twice over). Both formats are
+always read, so turning it off again needs no conversion. A text entry is
+compressed when its access stamp is next refreshed, spreading the rewrite over
+several days. Code without this setting, such as an earlier release, reads a
+compressed entry as invalid and analyzes the row again. The file itself does
+not shrink: freed pages are reused. Chunking ``off`` uses the deployed calls,
+which cannot read compressed entries.
 """
 
 from __future__ import annotations
@@ -69,6 +78,9 @@ DEFAULT_TOUCH_DAYS = 5
 # Twice this must stay well inside the cache's 30-day retention.
 MAX_TOUCH_DAYS = 10
 _LOOKUP_BATCH = 500
+COMPRESS_ENV = "HOSTED_ANALYSIS_CACHE_COMPRESS"
+# Level 1 gets most of the reduction for a fraction of the time of level 6.
+_COMPRESS_LEVEL = 1
 
 AfterChunk = Callable[[str, int, "ChunkedAnalysisCache"], None]
 
@@ -116,6 +128,41 @@ def touch_days_setting(value: str | None = None) -> tuple[int, str]:
     return DEFAULT_TOUCH_DAYS, "invalid_touch_days"
 
 
+def compress_setting(value: str | None = None) -> tuple[bool, str]:
+    """Return ``(compress, reason)``; only an explicit ``on`` compresses."""
+
+    raw = os.getenv(COMPRESS_ENV, "") if value is None else value
+    text = raw.strip().lower()
+    if text in ("", "off"):
+        return False, ""
+    if text == "on":
+        return True, ""
+    return False, "invalid_compress"
+
+
+def _encoded(artifact: Mapping[str, object]) -> bytes:
+    """The deployed store's JSON, compressed."""
+
+    text = json.dumps(artifact, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return zlib.compress(text.encode("utf-8"), _COMPRESS_LEVEL)
+
+
+def _decoded(stored: object) -> object:
+    """An entry in either format. Raises ``ValueError`` for an unreadable one."""
+
+    if isinstance(stored, bytes):
+        stream = zlib.decompressobj()
+        try:
+            text = stream.decompress(stored)
+        except zlib.error as exc:
+            raise ValueError("unreadable compressed artifact") from exc
+        # ``zlib.decompress`` would ignore bytes after the stream.
+        if not stream.eof or stream.unused_data:
+            raise ValueError("unreadable compressed artifact")
+        stored = text.decode("utf-8")
+    return json.loads(stored)
+
+
 class ChunkedAnalysisCache(AnalysisCache):
     """``AnalysisCache`` whose bulk methods commit at most one chunk at a time."""
 
@@ -128,12 +175,14 @@ class ChunkedAnalysisCache(AnalysisCache):
         stats: ChunkStats | None = None,
         after_chunk: AfterChunk | None = None,
         touch_days: int = 0,
+        compress: bool = False,
     ) -> None:
         if chunk_rows < 1:
             raise ValueError("chunk_rows must be positive")
         if not 0 <= touch_days <= MAX_TOUCH_DAYS:
             raise ValueError("touch_days is outside the supported range")
         self.touch_days = touch_days
+        self.compress = compress
         self.chunk_rows = int(chunk_rows)
         self.stats = stats
         self._after_chunk = after_chunk
@@ -150,7 +199,12 @@ class ChunkedAnalysisCache(AnalysisCache):
         keys = list(dict.fromkeys(str(value) for value in fingerprints))
         if not keys:
             return super().lookup_many(keys, accessed_at=accessed_at)
-        lookup = self._lookup_stale_only if self.touch_days else super().lookup_many
+        # The deployed lookup cannot read a compressed entry.
+        lookup = (
+            self._lookup_stale_only
+            if self.touch_days or self.compress or self._holds_compressed()
+            else super().lookup_many
+        )
         # One timestamp for every chunk, as one deployed call would use.
         when = accessed_at or datetime.now(timezone.utc)
         artifacts: dict[str, dict] = {}
@@ -166,10 +220,21 @@ class ChunkedAnalysisCache(AnalysisCache):
             self._notify("lookup", index)
         return CacheLookupResult(artifacts, invalid=invalid)
 
+    def _holds_compressed(self) -> bool:
+        try:
+            return self._conn.execute(
+                "select 1 from analysis_cache where typeof(artifact_json) = 'blob' limit 1"
+            ).fetchone() is not None
+        except sqlite3.Error:
+            return False
+
     def _lookup_stale_only(
         self, keys: Sequence[str], *, accessed_at: datetime
     ) -> CacheLookupResult:
-        """The deployed lookup, writing only stamps older than their refresh age."""
+        """The deployed lookup, writing only stamps older than their refresh age.
+
+        With ``touch_days`` zero every hit is refreshed, as deployed.
+        """
 
         days = self.touch_days
         cutoffs = [
@@ -178,6 +243,7 @@ class ChunkedAnalysisCache(AnalysisCache):
         ]
         artifacts: dict[str, dict] = {}
         stale: list[str] = []
+        repack: list[str] = []
         invalid = 0
         try:
             for start in range(0, len(keys), _LOOKUP_BATCH):
@@ -194,7 +260,7 @@ class ChunkedAnalysisCache(AnalysisCache):
                 ).fetchall()
                 for row in rows:
                     try:
-                        artifact = json.loads(row["artifact_json"])
+                        artifact = _decoded(row["artifact_json"])
                     except (json.JSONDecodeError, TypeError, ValueError):
                         invalid += 1
                         continue
@@ -204,8 +270,10 @@ class ChunkedAnalysisCache(AnalysisCache):
                     fingerprint = row["fingerprint"]
                     artifacts[fingerprint] = artifact
                     offset = zlib.crc32(fingerprint.encode("utf-8")) % (days + 1)
-                    if row["last_accessed_at"] < cutoffs[offset]:
+                    if not days or row["last_accessed_at"] < cutoffs[offset]:
                         stale.append(fingerprint)
+                        if self.compress and isinstance(row["artifact_json"], str):
+                            repack.append(fingerprint)
             if stale:
                 timestamp = iso_utc(accessed_at)
                 with self._conn:
@@ -220,7 +288,18 @@ class ChunkedAnalysisCache(AnalysisCache):
                             for fingerprint in stale
                         ),
                     )
-        except sqlite3.Error as exc:
+                    self._conn.executemany(
+                        """
+                        update analysis_cache
+                        set artifact_json = ?
+                        where fingerprint = ? and cache_version = ?
+                        """,
+                        (
+                            (_encoded(artifacts[fingerprint]), fingerprint, self.cache_version)
+                            for fingerprint in repack
+                        ),
+                    )
+        except (sqlite3.Error, ValueError) as exc:
             LOGGER.warning(
                 "Hosted analysis cache lookup failed (%s); using fresh analysis.",
                 type(exc).__name__,
@@ -248,7 +327,8 @@ class ChunkedAnalysisCache(AnalysisCache):
         for index, start in enumerate(range(0, len(items), self.chunk_rows), start=1):
             self._count("store")
             chunk = dict(items[start:start + self.chunk_rows])
-            stored = super().store_many(chunk, accessed_at=when)
+            store = self._store_compressed if self.compress else super().store_many
+            stored = store(chunk, accessed_at=when)
             if stored == 0 and _has_storable(chunk):
                 # The deployed store returns 0 both when its transaction
                 # failed and when it had nothing valid to write; only the
@@ -258,6 +338,53 @@ class ChunkedAnalysisCache(AnalysisCache):
             written += stored
             self._notify("store", index)
         return written
+
+    def _store_compressed(
+        self, chunk: Mapping[str, Mapping[str, object]], *, accessed_at: datetime
+    ) -> int:
+        """``AnalysisCache.store_many`` with compressed values."""
+
+        timestamp = iso_utc(accessed_at)
+        records = []
+        invalid = 0
+        for fingerprint, artifact in chunk.items():
+            if not static_analysis_artifact_is_valid(artifact):
+                invalid += 1
+                continue
+            try:
+                value = _encoded(artifact)
+            except (TypeError, ValueError):
+                invalid += 1
+                continue
+            records.append((fingerprint, self.cache_version, value, timestamp, timestamp))
+        if invalid:
+            LOGGER.warning(
+                "Analysis cache skipped %d invalid artifact write(s).", invalid
+            )
+        if not records:
+            return 0
+        try:
+            with self._conn:
+                self._conn.executemany(
+                    """
+                    insert into analysis_cache(
+                      fingerprint, cache_version, artifact_json,
+                      created_at, last_accessed_at
+                    )
+                    values (?, ?, ?, ?, ?)
+                    on conflict(fingerprint) do update set
+                      cache_version = excluded.cache_version,
+                      artifact_json = excluded.artifact_json,
+                      last_accessed_at = excluded.last_accessed_at
+                    """,
+                    records,
+                )
+        except sqlite3.Error as exc:
+            LOGGER.warning(
+                "Hosted analysis cache write failed (%s).", type(exc).__name__
+            )
+            return 0
+        return len(records)
 
     def _count(self, kind: str) -> None:
         if self.stats is not None:
@@ -300,6 +427,7 @@ def chunked_cache_factory(
     chunk_rows: int,
     stats: ChunkStats | None = None,
     touch_days: int = 0,
+    compress: bool = False,
 ) -> Callable[..., ChunkedAnalysisCache]:
     """A ``cache_factory`` for ``analyze_rows_with_cache``."""
 
@@ -310,6 +438,7 @@ def chunked_cache_factory(
             chunk_rows=chunk_rows,
             stats=stats,
             touch_days=touch_days,
+            compress=compress,
         )
 
     return factory

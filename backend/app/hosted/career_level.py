@@ -19,6 +19,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 
+from internship_signal.domain.roles import taxonomy
 from watcher.filters import NEW_GRAD_RE, STRONG_INTERNSHIP_RE, is_internship
 
 INTERNSHIP = "internship"
@@ -149,3 +150,41 @@ def classify_career_level(job: Mapping[str, object]) -> str:
     if len(stages) != 1:
         return UNKNOWN
     return stages.pop()
+
+
+def classify_expanded_career_level(job: Mapping[str, object]) -> str:
+    """``classify_career_level`` plus the stage wording of the new role tracks.
+
+    "Summer Analyst" and "Analyst Program" name a stage in finance and
+    consulting. This is read only for rows that the new tracks alone can place,
+    so what existing users see never depends on it. Anything the ordinary rules
+    reject as senior, management, ambiguous or contradictory stays ``unknown``.
+    """
+
+    level = classify_career_level(job)
+    title = normalize_title(job.get("title"))
+    current = taxonomy()
+    intern_synonym = any(
+        pattern.search(title) for pattern in current.internship_synonyms
+    )
+    # "Summer Analyst - New Grad" names two stages.
+    if level == NEW_GRAD_JUNIOR and intern_synonym:
+        return UNKNOWN
+    if level != UNKNOWN:
+        return level
+    seniority_text = _GENERIC_STAFF_RE.sub(" ", _LADDER_ASSOCIATE_RE.sub(" ", title))
+    if (
+        not title
+        or STRONG_INTERNSHIP_RE.search(title)
+        or _MANAGEMENT_RE.search(title)
+        or _AMBIGUOUS_LEVEL_RE.search(title)
+        or _MID_LEVEL_RE.search(title)
+        or _SENIOR_PLUS_RE.search(seniority_text)
+        or any(pattern.search(title) for pattern in current.not_a_stage)
+    ):
+        return UNKNOWN
+    if intern_synonym:
+        return INTERNSHIP
+    if any(pattern.search(title) for pattern in current.new_grad_synonyms):
+        return NEW_GRAD_JUNIOR
+    return UNKNOWN

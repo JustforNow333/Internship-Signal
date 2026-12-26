@@ -263,6 +263,11 @@ def collection_config_fingerprint(config: WatcherConfig) -> str:
                 "talentbrew_category_name": company.talentbrew_category_name,
                 # Only when set, so unaffected configurations keep their hash.
                 **(
+                    {"talentbrew_listing": company.talentbrew_listing}
+                    if company.talentbrew_listing
+                    else {}
+                ),
+                **(
                     {"collection_suspended": company.collection_suspended}
                     if company.collection_suspended
                     else {}

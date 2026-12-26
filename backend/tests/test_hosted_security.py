@@ -176,7 +176,8 @@ def test_catalog_is_derived_and_sanitized() -> None:
         {company["coverage"] for company in payloads}
     )
     assert all(
-        set(company) == {"id", "name", "aliases", "coverage", "selectable"}
+        set(company)
+        == {"id", "name", "aliases", "coverage", "selectable", "industry", "industry_label"}
         for company in payloads
     )
     serialized = repr(payloads).casefold()
@@ -1033,7 +1034,7 @@ def test_throttle_model_and_migration_agree() -> None:
     scripts = ScriptDirectory.from_config(Config(str(backend / "alembic.ini")))
     revision = scripts.get_revision("20261128_0013")
     assert revision.down_revision == "20261121_0012"
-    assert scripts.get_heads() == ["20261128_0013"]
+    assert scripts.get_heads() == ["20261224_0014"]
     source = Path(revision.path).read_text()
     assert "hosted_auth_login_throttle" in source and "def downgrade" in source
     assert "ix_hosted_auth_login_throttle_expires_at" in source

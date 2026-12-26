@@ -18,21 +18,15 @@ from pydantic import (
     model_validator,
 )
 
+from internship_signal.domain.roles import taxonomy
+
 from .career_level import DEFAULT_CAREER_LEVELS, SELECTABLE_CAREER_LEVELS
 from .models import CLASS_STANDINGS, EDUCATION_LEVELS, EDUCATION_NOT_SPECIFIED
 from .security import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, normalized_email
 
-ROLE_IDS = {
-    "software_engineering",
-    "machine_learning_ai",
-    "data_science",
-    "data_engineering",
-    "quantitative_development",
-    "quantitative_trading_research",
-    "product_management",
-    "hardware_embedded",
-    "other_engineering",
-}
+# The legacy categories, and the tracks beyond them; both from the taxonomy.
+ROLE_IDS = taxonomy().legacy_ids
+ROLE_TRACK_IDS = taxonomy().track_ids
 ALERT_FREQUENCIES = {"as_detected", "three_hour", "daily", "paused"}
 EDUCATION_UNDERGRADUATE = "undergraduate"
 
@@ -106,6 +100,28 @@ class AcceptedResponse(BaseModel):
     accepted: bool = True
 
 
+class TrackResponse(BaseModel):
+    id: str
+    label: str
+    description: str
+    # Stored in ``role_ids`` when true, in ``role_tracks`` otherwise.
+    legacy: bool
+
+
+class RoleFamilyResponse(BaseModel):
+    id: str
+    label: str
+    tracks: list[TrackResponse]
+
+
+class TaxonomyResponse(BaseModel):
+    # False: only the legacy categories are offered and ``role_tracks`` is off.
+    expanded: bool
+    # False: a match only a new track made is shown in the app, never emailed.
+    track_emails: bool = False
+    families: list[RoleFamilyResponse]
+
+
 class CompanyResponse(BaseModel):
     id: str
     name: str
@@ -114,10 +130,17 @@ class CompanyResponse(BaseModel):
         "direct", "direct_practical_partial", "backstop", "delayed"
     ]
     selectable: bool
+    industry: str = ""
+    industry_label: str = ""
+    # Role families among this employer's open early-career postings.
+    hiring_families: list[str] = Field(default_factory=list)
 
 
 class PreferencesBase(BaseModel):
+    # The router requires at least one role across both lists.
     role_ids: list[str]
+    # Defaulted so older clients keep working; omitted on PUT keeps the value.
+    role_tracks: list[str] = Field(default_factory=list)
     # Defaulted rather than required so a client that predates career stages
     # keeps its internship-only behavior.
     career_levels: list[str] = Field(
@@ -141,13 +164,24 @@ class PreferencesBase(BaseModel):
     @field_validator("role_ids")
     @classmethod
     def valid_roles(cls, values: list[str]) -> list[str]:
-        if not 1 <= len(values) <= len(ROLE_IDS):
-            raise ValueError("Select between 1 and 8 role categories.")
+        if len(values) > len(ROLE_IDS):
+            raise ValueError(f"Select at most {len(ROLE_IDS)} role categories.")
         if len(values) != len(set(values)):
             raise ValueError("role_ids must not contain duplicates.")
         unsupported = sorted(set(values) - ROLE_IDS)
         if unsupported:
             raise ValueError("Unsupported role ID.")
+        return values
+
+    @field_validator("role_tracks")
+    @classmethod
+    def valid_role_tracks(cls, values: list[str]) -> list[str]:
+        if len(values) > len(ROLE_TRACK_IDS):
+            raise ValueError(f"Select at most {len(ROLE_TRACK_IDS)} role tracks.")
+        if len(values) != len(set(values)):
+            raise ValueError("role_tracks must not contain duplicates.")
+        if set(values) - ROLE_TRACK_IDS:
+            raise ValueError("Unsupported role track.")
         return values
 
     @field_validator("career_levels")
@@ -231,6 +265,8 @@ class PreferencesUpdate(PreferencesBase):
 
 
 class PreferencesResponse(PreferencesBase):
+    # Names for the stored tracks, also while the taxonomy no longer offers them.
+    role_track_labels: list[str] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -291,6 +327,28 @@ class CompanyRequestResponse(BaseModel):
 
 
 MATCH_VIEWS = ("active", "saved", "dismissed", "historical", "applied", "all")
+class ElsewhereResponse(BaseModel):
+    """Recent openings for a role at companies the user does not watch."""
+
+    postings: int
+    companies: list[str]
+
+
+class MatchExplanationResponse(BaseModel):
+    """Why a watched company or chosen role has no match."""
+
+    scope: Literal["company", "role"]
+    watched: bool | None = None
+    paused: bool | None = None
+    recent_openings_enabled: bool
+    open_postings: int
+    matched: int
+    dismissed: int
+    # Open postings counted by the first rule that keeps each out.
+    blocked: dict[str, int]
+    elsewhere: ElsewhereResponse | None = None
+
+
 MATCH_PAGE_LIMIT = 50
 MATCH_PAGE_MAX_LIMIT = 100
 MATCH_MAX_OFFSET = 10_000
@@ -320,6 +378,10 @@ class MatchResponse(BaseModel):
     remote: bool
     remote_status: str
     role_id: str
+    # The label of the role that matched; the client need not know the ID.
+    role_label: str = ""
+    role_tracks: list[str] = Field(default_factory=list)
+    role_track_labels: list[str] = Field(default_factory=list)
     career_level: str
     application_url: str | None
     posting_date: date | None

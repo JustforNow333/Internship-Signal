@@ -31,6 +31,20 @@
   location/remote compatibility, then season compatibility. Never use watcher
   fit scores, LLM or fuzzy ranking, resume inference, personalized ranking,
   alert frequency, the global pause, or email-delivery settings.
+- Role tracks beyond the nine `role_id`s live only in
+  `internship_signal/domain/role_taxonomy.json` (Alembic `20261224_0014`,
+  `role_tracks` JSONB). They are title-only and conservative, off unless
+  `HOSTED_ROLE_TAXONOMY=on`, never preselected, and never change a stored row's
+  legacy `role_id`; rows only a track can place store `role_id='expanded'`.
+  Do not restate the rules in the frontend or watcher.
+  With it on, the title has its say over a legacy technical category for new
+  postings (`job_mapper.title_checked_role`); stored rows keep theirs.
+- An employer's industry (`internship_signal/domain/employer_industries.json`,
+  every watched company) says what it does, never which profession a posting is;
+  matching does not read it.
+- `GET /api/match-explanation` (`hosted/match_explain.py`) is read only and
+  uses the matching and admission rules themselves. Matches lists every watched
+  company and chosen role with counts, zero included.
 - Season is derived from posting titles only; titles without season evidence
   stay compatible, matching the repository rule that ambiguity passes.
   `include_remote=false` excludes remote postings outright.
@@ -70,9 +84,16 @@
   transaction held during SMTP. Expiry before submission returns to pending;
   expiry after `send_started_at` becomes non-retryable `uncertain`.
 - Retryable failures wait 1, 5, 15, then 60 minutes and stop after five
-  attempts. Permanent failures stop immediately; ambiguous post-submission
+  attempts. A used-up Resend quota is not an attempt: the batch waits for the
+  next UTC day (monthly: 6 hours); postings expire after 14 days, not the
+  batch. `delivery_policy.py` holds the rules the worker and guard share; keep
+  them identical. With a daily limit set, passes take turns under an advisory
+  lock, unresolved sends count, and one user gets at most a tenth of the limit.
+  Permanent failures stop immediately; ambiguous post-submission
   outcomes are never automatically retried. Store only allowlisted codes and
-  reuse the batch's deterministic Message-ID.
+  reuse the batch's deterministic Message-ID, also as Resend's idempotency key.
+- A late email (`delivery_policy.put_off` / `outlived_its_window`) leaves out
+  applied postings; an accepted SMTP message stays sent whatever QUIT does.
 - Delivery revalidates account, preferences, matches, and open jobs. Digests
   use the hosted SMTP settings, resolve the verified address at send time, and
   never store/log recipients, bodies, raw SMTP errors, descriptions, or source
@@ -313,10 +334,18 @@ into a general utility module.
   across walks. `locationAsc` and the Students team filter are not usable.
 - Adapter tests use saved fixtures and never the network. Verify live endpoints
   manually before adding or changing an adapter, then save a safe fixture.
+- TalentBrew `talentbrew_listing: sitemap` collects early-career job pages from
+  the official sitemap, for boards whose search path robots.txt disallows or
+  whose category facet is gone; omit the category keys. A page with no JSON-LD
+  at all is read from its rendered job block; broken JSON-LD still fails. A
+  sitemap must be one complete URL set, and a job page whose job-page URL or job
+  module names another posting is left out as incomplete.
 - `watcher.detect` is manual-only and must never fabricate ATS settings.
 - The hosted importer analyzes only rows `job_mapper.requires_analysis`
   accepts, after dedupe and ID assignment. Any new mapper rule that reads
   analysis output before skipping a row belongs after that check.
+- A rested source (`HOSTED_FAILING_SOURCE_REST`) is recorded as unattempted:
+  never treat it as success, recovery or evidence that a posting is gone.
 - Read a site's terms as well as robots.txt before adding or restoring a source.
   Where they bar automated access, or nobody can read them, set
   `collection_suspended` (nothing is requested; stored jobs are kept).
@@ -426,6 +455,19 @@ into a general utility module.
   (company and adapter) never proves a number's scope alone.
 - Listing freshness dates a job-list sighting only by that list's own attempt;
   `last_seen_at` can show "stale" but is never shown as a sighting date.
+- A successful transport is not coverage. `hosted/source_coverage.py` owns the
+  suspect rule: a full result that is empty after the source ever had rows, or
+  under 30% of its 14-day mean (baseline 10 or more), proves no posting gone
+  and keeps no source healthy. Nothing is closed because a result is suspect.
+- `HOSTED-COVERAGE` lines (`hosted/coverage_report.py`) announce only changes
+  into or out of suspect, failing, or unattempted, against the previous
+  collection; one suspect result is never trusted but is not yet announced. A
+  held or unattempted source is never reported recovered. The notification guard
+  keeps counting a suspect absence, so the rule never withholds more. Recheck
+  thresholds against recorded history before changing them.
+- Observation retention (`hosted/observation_retention.py`) is a manual,
+  dry-run-first command and is not scheduled; keep each source's last row with
+  postings and all feed rows.
 - Digest policy: no default score gate; exclude ineligible jobs; sort by fit,
   generic score, role priority, company, and title; send nothing for zero new
   matches.
@@ -628,6 +670,8 @@ git status --short --ignored
   past the 48-hour grace period, in bounded committed batches before
   collection. It never touches current-version rows, never raises, and never
   shrinks the file; compaction is a separate, unapproved change.
+- `HOSTED_ANALYSIS_CACHE_COMPRESS=on` (off by default) stores cache entries
+  zlib-compressed in `chunked_cache.py`; both formats stay readable.
 - Hosted cache lookups and stores go through
   `app.hosted.chunked_cache.ChunkedAnalysisCache` (the `cache_factory` of
   `analyze_rows_with_cache`), which calls the deployed methods on chunks of
@@ -670,3 +714,22 @@ git status --short --ignored
   (for Greenhouse, the board `name`) against the entry's alumni/watchlist
   evidence, and leave the entry unchanged when the evidence names no single
   company rather than redefining the entity to fit an available board.
+- `api.lever.co` asks `Crawl-delay: 1`; keep `LeverSource` paced across workers.
+- A source that reads only part of what it lists (TalentBrew sitemap boards)
+  never proves a posting gone, however complete its walk was.
+- A source outage is forgotten only after a success, never by time passing.
+- A delayed alert (put off, retried or combined) leaves out applied postings;
+  an on-time one is unchanged. Count alert submissions by attempt start,
+  including those in flight across midnight; time quota retries from the request.
+
+- Hosted revision `20261224_0014` is the expand step for role tracks and the
+  rollback target for them; keep `PreferencesResponse` tolerant of empty
+  `role_ids`.
+- `HOSTED_ROLE_TRACKS` releases role families one at a time (same value on every
+  service). A family left out is suspended: queued alerts wait, none are sent,
+  matches stay. `HOSTED_ROLE_TRACKS_REMOVED` cancels them. Legacy categories are
+  never affected.
+- Optional-beta defaults (both off unless "on"): `HOSTED_ROLE_TITLE_CHECK` lets
+  titles re-file newly collected postings out of legacy categories (collection);
+  `HOSTED_ROLE_TRACK_EMAILS` emails matches only a new track made (collection
+  and web). Without it those matches show in the app only.

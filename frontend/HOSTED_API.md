@@ -28,6 +28,10 @@ hosted unauthorized event, and protected routes return to `/signin`.
 | PUT    | `/api/watchlist`                | Required       | `{companies: [{company_id, paused}]}` | complete replacement                   |
 | POST   | `/api/company-requests`         | Required       | `company_name`, optional `career_url` | request receipt                        |
 
+Each company carries `industry` and `industry_label` (what the employer does)
+and `hiring_families` (role families among its open early-career postings,
+cached for five minutes). They narrow the company list only.
+
 Preference role IDs are `software_engineering`, `machine_learning_ai`,
 `data_science`, `data_engineering`, `quantitative_development`,
 `quantitative_trading_research`, `product_management`, `hardware_embedded`,
@@ -75,6 +79,12 @@ another user's match is HTTP 404. Match objects include nullable `saved_at`,
 an `{items, limit, offset, total, has_more}` envelope; `getMatchView(view)`
 loads every page. `view=applied` returns every applied match, including
 dismissed, closed, and no-longer-matching ones.
+
+`explainMatches({company_id} | {role})` calls `GET /api/match-explanation` for a
+filter choice with no match and returns `{scope, watched, paused,
+recent_openings_enabled, open_postings, matched, dismissed, blocked,
+elsewhere}`. The Matches page offers every watched company and chosen role with
+its count, and keeps search and filters in `sessionStorage` per user ID.
 
 Match objects also carry `listing_freshness` (`null` for a closed listing):
 `{state: "recent"|"stale"|"unknown", seen_at, seen_via:

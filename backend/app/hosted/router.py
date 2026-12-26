@@ -26,9 +26,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, undefer
 
+from internship_signal.domain.roles import current_tracks, taxonomy
+
 from . import auth_devices, auth_email_limits, auth_throttle
 from .account_deletion import delete_account
 from .career_level import DEFAULT_CAREER_LEVELS
+from .company_families import open_role_families
 from .catch_up import record_watchlist_catch_ups, resolve_user_catch_ups
 from .dependencies import (
     CurrentIdentity,
@@ -39,14 +42,20 @@ from .dependencies import (
     is_trusted_origin,
     require_trusted_origin,
 )
-from .listing_freshness import describe_jobs
+from .listing_freshness import delayed_companies, describe_jobs
 from .mailer import (
     MailerDeliveryError,
     password_reset_message,
     verification_message,
 )
+from .match_explain import explain_company, explain_role
 from .match_service import reconcile_user
-from .matching import bounded_reasons, is_remote, job_from_model
+from .matching import (
+    REASON_ROLE_SELECTED,
+    bounded_reasons,
+    is_remote,
+    job_from_model,
+)
 from .models import (
     AuthenticationSession,
     EmailVerificationToken,
@@ -63,6 +72,7 @@ from .schemas import (
     MATCH_MAX_OFFSET,
     MATCH_PAGE_LIMIT,
     MATCH_PAGE_MAX_LIMIT,
+    MatchExplanationResponse,
     MATCH_VIEWS,
     AcceptedResponse,
     AccountDeletionRequest,
@@ -81,7 +91,10 @@ from .schemas import (
     PreferencesResponse,
     PreferencesUpdate,
     ResetPasswordRequest,
+    RoleFamilyResponse,
+    TaxonomyResponse,
     TokenRequest,
+    TrackResponse,
     UserResponse,
     WatchlistUpdate,
     education_standing_conflict,
@@ -97,8 +110,10 @@ from .security import (
     verify_password,
 )
 from .services import HostedServices
+from .settings import offered_role_tracks, role_track_emails_enabled
 
 logger = logging.getLogger(__name__)
+COMPANY_HEALTH_TTL = timedelta(minutes=5)
 router = APIRouter(prefix="/api")
 
 
@@ -1085,14 +1100,119 @@ def _delete_verified_account(
 def companies(
     services: HostedServices = Depends(get_services),
 ) -> list[CompanyResponse]:
+    delayed = _delayed_company_ids(services)
+    families = _company_families(services)
     return [
-        CompanyResponse(**company.as_dict()) for company in services.catalog.companies
+        CompanyResponse(
+            **{
+                **company.as_dict(),
+                **({"coverage": "delayed"} if company.id in delayed else {}),
+                "hiring_families": list(families.get(company.id, ())),
+            }
+        )
+        for company in services.catalog.companies
     ]
 
 
+def _company_families(services: HostedServices) -> dict[str, tuple[str, ...]]:
+    """Which role families each employer has open early-career postings for.
+
+    Read at most once per ``COMPANY_HEALTH_TTL``, since the request is public.
+    A failed read leaves the list without them.
+    """
+
+    if services.database is None:
+        return {}
+    now = services.clock()
+    cached = services.company_families
+    if cached and timedelta(0) <= now - cached[0] < COMPANY_HEALTH_TTL:
+        return cached[1]
+    families: dict[str, tuple[str, ...]] = {}
+    try:
+        with services.database.session_factory() as db:
+            families = open_role_families(
+                db, expanded=services.settings.role_taxonomy
+            )
+            db.rollback()
+    except Exception as exc:  # noqa: BLE001 - the company list must still answer
+        logger.warning("Company role families are unavailable (%s).", type(exc).__name__)
+    services.company_families = (now, families)
+    return families
+
+
+def _delayed_company_ids(services: HostedServices) -> frozenset[str]:
+    """Employers whose own sources cannot currently be believed.
+
+    Read at most once per ``COMPANY_HEALTH_TTL``, since this request is public.
+    A failed read leaves the catalog as configured.
+    """
+
+    if services.database is None:
+        return frozenset()
+    now = services.clock()
+    cached = services.company_health
+    if cached and timedelta(0) <= now - cached[0] < COMPANY_HEALTH_TTL:
+        return cached[1]
+    delayed: frozenset[str] = frozenset()
+    try:
+        with services.database.session_factory() as db:
+            delayed = delayed_companies(
+                db,
+                [
+                    (company.id, company.name)
+                    for company in services.catalog.companies
+                    if company.coverage != "backstop"
+                ],
+                now=now,
+            )
+            db.rollback()
+    except Exception as exc:  # noqa: BLE001 - the company list must still answer
+        logger.warning("Company coverage is unavailable (%s).", type(exc).__name__)
+    services.company_health = (now, delayed)
+    return delayed
+
+
+@router.get("/taxonomy", response_model=TaxonomyResponse)
+def role_taxonomy(
+    services: HostedServices = Depends(get_services),
+) -> TaxonomyResponse:
+    current = taxonomy()
+    expanded = services.settings.role_taxonomy
+    offered = offered_role_tracks()
+    families = [
+        RoleFamilyResponse(
+            id=family.id,
+            label=family.label,
+            tracks=[
+                TrackResponse(
+                    id=track.id,
+                    label=track.label,
+                    description=track.description,
+                    legacy=track.legacy,
+                )
+                for track in current.tracks
+                if track.family == family.id
+                and (track.legacy or (expanded and (offered is None or track.id in offered)))
+            ],
+        )
+        for family in current.families
+    ]
+    return TaxonomyResponse(
+        expanded=expanded,
+        track_emails=role_track_emails_enabled(),
+        families=[family for family in families if family.tracks],
+    )
+
+
 def _preferences_response(preferences: UserPreference) -> PreferencesResponse:
+    # Stored choices are always shown, so they can be removed while the
+    # taxonomy is off.
+    current = taxonomy()
+    tracks = [track for track in preferences.role_tracks if current.label(track)]
     return PreferencesResponse(
         role_ids=list(preferences.role_ids),
+        role_tracks=tracks,
+        role_track_labels=[current.label(track) for track in tracks],
         career_levels=list(preferences.career_levels),
         preferred_locations=list(preferences.preferred_locations),
         include_remote=preferences.include_remote,
@@ -1136,10 +1256,38 @@ def _merged_education(
     return level, standing
 
 
+def _merged_role_tracks(
+    preferences: UserPreference,
+    payload: PreferencesUpdate,
+    *,
+    role_taxonomy: bool,
+) -> list[str]:
+    """Resolve the role tracks a PUT would store, or raise 422.
+
+    Pure, like ``_merged_education``. An omitted field keeps the stored value.
+    While the taxonomy is off, stored tracks can be kept or removed and no new
+    one can be chosen.
+    """
+
+    stored = list(preferences.role_tracks)
+    sent = "role_tracks" in payload.model_fields_set
+    tracks = list(payload.role_tracks) if sent else stored
+    offered = offered_role_tracks()
+    added = set(tracks) - set(stored)
+    if (not role_taxonomy and added) or (offered is not None and added - offered):
+        raise HTTPException(status_code=422, detail="Role tracks are not available.")
+    if not payload.role_ids and not tracks:
+        raise HTTPException(
+            status_code=422, detail="Select at least one role category."
+        )
+    return tracks
+
+
 @router.get("/preferences", response_model=PreferencesResponse)
 def get_preferences(
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
 ) -> PreferencesResponse:
     preferences = db.get(UserPreference, identity.user.id)
     if preferences is None:
@@ -1165,11 +1313,15 @@ def put_preferences(
     # keeps the stored value so older clients never erase it, except that an
     # omitted standing resets when the resulting level is not undergraduate.
     education_level, class_standing = _merged_education(preferences, payload)
+    role_tracks = _merged_role_tracks(
+        preferences, payload, role_taxonomy=services.settings.role_taxonomy
+    )
     # Alert frequency and the global pause govern Phase 3 delivery only, so
     # they deliberately do not trigger match reconciliation.
     previous_frequency = preferences.alert_frequency
     matching_changed = (
         list(preferences.role_ids) != list(payload.role_ids)
+        or list(preferences.role_tracks) != role_tracks
         or list(preferences.career_levels) != list(payload.career_levels)
         or list(preferences.preferred_locations) != list(payload.preferred_locations)
         or preferences.include_remote != payload.include_remote
@@ -1184,6 +1336,7 @@ def put_preferences(
         payload.include_recent_openings and not preferences.include_recent_openings
     )
     preferences.role_ids = list(payload.role_ids)
+    preferences.role_tracks = role_tracks
     preferences.career_levels = list(payload.career_levels)
     preferences.preferred_locations = list(payload.preferred_locations)
     preferences.include_remote = payload.include_remote
@@ -1244,20 +1397,27 @@ def put_watchlist(
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> list[CompanyWatchResponse]:
+    previous = db.scalars(
+        select(UserCompanyWatch).where(UserCompanyWatch.user_id == identity.user.id)
+    ).all()
+    # A company already watched is kept even if this release does not offer it
+    # (a later one may have added it before this one was restored); otherwise
+    # the whole list could no longer be saved.
+    watched = {watch.company_id for watch in previous}
     invalid = [
         entry.company_id
         for entry in payload.companies
-        if entry.company_id not in services.catalog.by_id
-        or not services.catalog.by_id[entry.company_id].selectable
+        if entry.company_id not in watched
+        and (
+            entry.company_id not in services.catalog.by_id
+            or not services.catalog.by_id[entry.company_id].selectable
+        )
     ]
     if invalid:
         raise HTTPException(
             status_code=400, detail="Watchlist contains an unsupported company."
         )
     now = services.clock()
-    previous = db.scalars(
-        select(UserCompanyWatch).where(UserCompanyWatch.user_id == identity.user.id)
-    ).all()
     # Additions, removals, pauses, and resumes all reconcile, but only for the
     # companies whose watch state actually changed.
     previous_state = {watch.company_id: watch.paused for watch in previous}
@@ -1349,6 +1509,21 @@ def _match_responses(db: Session, rows, now) -> list[MatchResponse]:
 
 
 def _match_response(match: UserJobMatch, job: HostedJob) -> MatchResponse:
+    current = taxonomy()
+    reasons = bounded_reasons(match.match_reasons)
+    tracks = [
+        track
+        for track in current_tracks(job.role_tracks or [], job.title)
+        if current.label(track)
+    ]
+    matched_role = next(
+        (
+            reason.get("value")
+            for reason in reasons
+            if reason["code"] == REASON_ROLE_SELECTED
+        ),
+        job.role_id,
+    )
     return MatchResponse(
         id=match.id,
         job_id=job.id,
@@ -1359,6 +1534,11 @@ def _match_response(match: UserJobMatch, job: HostedJob) -> MatchResponse:
         remote=is_remote(job_from_model(job)),
         remote_status=job.remote_status,
         role_id=job.role_id,
+        role_label=current.label(matched_role)
+        or current.label(job.role_id)
+        or next((current.label(track) for track in tracks), ""),
+        role_tracks=tracks,
+        role_track_labels=[current.label(track) for track in tracks],
         career_level=job.career_level,
         application_url=job.application_url,
         posting_date=job.posting_date,
@@ -1366,7 +1546,7 @@ def _match_response(match: UserJobMatch, job: HostedJob) -> MatchResponse:
         is_open=job.is_open,
         match_reasons=[
             MatchReason(code=reason["code"], value=reason.get("value"))
-            for reason in bounded_reasons(match.match_reasons)
+            for reason in reasons
         ],
         matched_at=match.matched_at,
         last_matched_at=match.last_matched_at,
@@ -1430,6 +1610,35 @@ def list_matches(
         total=int(total or 0),
         has_more=offset + len(items) < int(total or 0),
     )
+
+
+@router.get("/match-explanation", response_model=MatchExplanationResponse)
+def explain_matches(
+    company_id: str | None = Query(default=None, max_length=120),
+    role: str | None = Query(default=None, max_length=64),
+    identity: CurrentIdentity = Depends(get_current_identity),
+    db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
+) -> MatchExplanationResponse:
+    """Why one watched company, or one chosen role, has no match."""
+
+    if (company_id is None) == (role is None):
+        raise HTTPException(
+            status_code=422, detail="Name one company or one role."
+        )
+    if company_id is not None:
+        if company_id not in services.catalog.by_id:
+            raise HTTPException(status_code=422, detail="Unknown company.")
+        explanation = explain_company(
+            db, identity.user.id, company_id, now=services.clock()
+        )
+    else:
+        if not taxonomy().label(role):
+            raise HTTPException(status_code=422, detail="Unknown role.")
+        explanation = explain_role(
+            db, identity.user.id, role, services.catalog, now=services.clock()
+        )
+    return MatchExplanationResponse(**explanation)
 
 
 def _owned_match(db: Session, user_id, match_id):

@@ -18,6 +18,7 @@ from internship_signal.domain.eligibility import (
     GRADUATE_ONLY,
 )
 from internship_signal.domain.jobs import CANONICAL_COLUMNS
+from internship_signal.domain.roles import EXPANDED_ROLE_ID, classify_tracks, normalize_role_title, taxonomy
 from watcher.filters import is_open
 from watcher.sources.registry import DIRECT_ATS
 
@@ -27,8 +28,10 @@ from .career_level import (
     PERSISTED_CAREER_LEVELS,
     UNKNOWN,
     classify_career_level,
+    classify_expanded_career_level,
 )
 from .catalog import CompanyCatalog
+from .settings import role_title_check_enabled
 
 MAX_POSTING_TEXT_LENGTH = 500_000
 MAX_SOURCE_METADATA_BYTES = 4_096
@@ -157,9 +160,12 @@ class MappedJob:
     explicitly_closed: bool = False
     # Bounded classifier verdict; None means unknown and is always permissive.
     student_eligibility: dict[str, str | None] | None = None
+    # Tracks beyond the legacy categories. None while the taxonomy is off: the
+    # stored value is then left alone.
+    role_tracks: tuple[str, ...] | None = None
 
     def business_values(self) -> dict[str, object]:
-        return {
+        values: dict[str, object] = {
             "company_id": self.company_id,
             "company_name": self.company_name,
             "title": self.title,
@@ -176,6 +182,19 @@ class MappedJob:
             "source_metadata": self.source_metadata,
             "student_eligibility": self.student_eligibility,
         }
+        if self.role_tracks is not None:
+            values["role_tracks"] = list(self.role_tracks)
+        return values
+
+
+@dataclass(frozen=True)
+class ReportedClosure:
+    """A source marked a posting inactive in a row the mapper does not store."""
+
+    watcher_job_id: str
+    company_id: str
+    application_url: str
+    title: str
 
 
 @dataclass(frozen=True)
@@ -183,6 +202,7 @@ class MappedJobs:
     jobs: tuple[MappedJob, ...]
     jobs_received: int
     skipped_reasons: dict[str, int]
+    closures: tuple[ReportedClosure, ...] = ()
 
     @property
     def jobs_skipped(self) -> int:
@@ -192,20 +212,28 @@ class MappedJobs:
 def map_final_jobs(
     final_jobs: Sequence[Mapping[str, object]],
     catalog: CompanyCatalog,
+    *,
+    expanded_roles: bool = False,
 ) -> MappedJobs:
+    """Map analyzed rows; ``expanded_roles`` also applies the new role tracks."""
+
     if isinstance(final_jobs, (str, bytes)) or not isinstance(final_jobs, Sequence):
         raise FinalJobsStructureError("final_jobs_not_sequence")
 
     mapped: list[MappedJob] = []
     skipped: Counter[str] = Counter()
     watcher_ids: set[str] = set()
+    closures: list[ReportedClosure] = []
     for value in final_jobs:
         if not isinstance(value, Mapping):
             raise FinalJobsStructureError("final_job_not_object")
         try:
-            job = _map_final_job(value, catalog)
+            job = _map_final_job(value, catalog, expanded_roles=expanded_roles)
         except _SkipJob as exc:
             skipped[exc.reason] += 1
+            closure = _reported_closure(value, catalog)
+            if closure is not None:
+                closures.append(closure)
             continue
         if job.watcher_job_id in watcher_ids:
             raise FinalJobsStructureError("duplicate_watcher_job_id")
@@ -215,7 +243,28 @@ def map_final_jobs(
         jobs=tuple(mapped),
         jobs_received=len(final_jobs),
         skipped_reasons=dict(sorted(skipped.items())),
+        closures=tuple(closures),
     )
+
+
+def _reported_closure(
+    job: Mapping[str, object], catalog: CompanyCatalog
+) -> ReportedClosure | None:
+    extra = job.get("extra")
+    watcher_job_id, name = job.get("id"), job.get("company")
+    title = job.get("title")
+    if not isinstance(extra, Mapping) or extra.get("active") is not False:
+        return None
+    if not all(isinstance(value, str) for value in (watcher_job_id, name, title)):
+        return None
+    company = catalog.resolve(name)
+    try:
+        url = _application_url(job.get("source_url"))
+    except _SkipJob:
+        return None
+    if company is None or url is None:
+        return None
+    return ReportedClosure(watcher_job_id, company.id, url, title.strip())
 
 
 class _RowFields(NamedTuple):
@@ -235,7 +284,12 @@ class _RowFields(NamedTuple):
     career_level: str
 
 
-def requires_analysis(job: Mapping[str, object], catalog: CompanyCatalog) -> bool:
+def requires_analysis(
+    job: Mapping[str, object],
+    catalog: CompanyCatalog,
+    *,
+    expanded_roles: bool = False,
+) -> bool:
     """Whether mapping ``job`` can depend on anything analysis would add.
 
     False only when the checks below, which read the collected row alone,
@@ -244,13 +298,25 @@ def requires_analysis(job: Mapping[str, object], catalog: CompanyCatalog) -> boo
     """
 
     try:
-        _row_fields(job, catalog)
+        _row_fields(job, catalog, expanded_roles=expanded_roles)
     except _SkipJob:
         return False
     return True
 
 
-def _row_fields(job: Mapping[str, object], catalog: CompanyCatalog) -> _RowFields:
+def _row_fields(
+    job: Mapping[str, object],
+    catalog: CompanyCatalog,
+    *,
+    expanded_roles: bool,
+) -> tuple[_RowFields, tuple[str, ...], str | None]:
+    """The row's fields, its new tracks, and any synonym-only stage.
+
+    The last item is the ordinary skip reason when only the expanded stage
+    wording admitted the row: such a row may be stored for its new tracks,
+    never as a legacy category.
+    """
+
     watcher_job_id = _bounded_text(
         job.get("id"),
         maximum=128,
@@ -301,10 +367,17 @@ def _row_fields(job: Mapping[str, object], catalog: CompanyCatalog) -> _RowField
         allow_relative=True,
     )
     deadline = _optional_date(job.get("deadline"), "invalid_deadline")
+    tracks = classify_tracks(title) if expanded_roles else ()
     career_level = classify_career_level(job)
+    synonym_only = None
     if career_level not in PERSISTED_CAREER_LEVELS:
-        raise _SkipJob(CAREER_LEVEL_SKIP_REASONS[career_level])
-    return _RowFields(
+        reason = CAREER_LEVEL_SKIP_REASONS[career_level]
+        if tracks:
+            career_level = classify_expanded_career_level(job)
+        if career_level not in PERSISTED_CAREER_LEVELS:
+            raise _SkipJob(reason)
+        synonym_only = reason
+    fields = _RowFields(
         watcher_job_id=watcher_job_id,
         company_id=company.id,
         company_name=company.name,
@@ -318,14 +391,232 @@ def _row_fields(job: Mapping[str, object], catalog: CompanyCatalog) -> _RowField
         deadline=deadline,
         career_level=career_level,
     )
+    return fields, tracks, synonym_only
+
+
+# Under the taxonomy the title has its say over the legacy technical verdicts,
+# which otherwise call almost any technical posting software.
+_TITLE_SOFTWARE_RE = re.compile(
+    # "Developer" and "program" also name jobs that are not software, and
+    # "computational" names a method rather than a computing job.
+    r"software|(?<!business )(?<!real estate )developer|programm(?:er|ing)|"
+    r"\bcomput(?:er|ing)\b|\bweb\b|full.?stack|back.?end|front.?end|"
+    r"\bios\b|android|\bmobile\b|\bsde\b|\bswe\b|dev.?ops|\bsdet\b|test automation|"
+    r"automation test|\bcompiler|\bkernel|platform engineer|applications? develop|"
+    r"\b(?:java|javascript|typescript|python|golang|kotlin|apis?)\b(?= (?:software )?(?:engineer|develop))|"
+    r"c\+\+|\.net\b"
+)
+_TITLE_TECHNICAL_RE = re.compile(
+    r"\bdata\b|cloud|\bit\b|information|\bsystems?\b|technolog|\btech\b|cyber|secur|"
+    r"\bapps?\b|platform|network|\bai\b|\bml\b|machine learning|automat|digital|analytics|"
+    r"quant|scien|research|engineer|devops|robot|firmware|embedded|middleware|autonom|"
+    r"\bqa\b|quality assurance|\bgame|perception|compiler|kernel|infrastructure|\bsre\b|"
+    r"database|\bapi\b"
+)
+# A profession the title names outright. Quantitative development and product
+# management are said whatever else the title says; the rest yield to a title
+# that also says software.
+_TITLE_QUANT_DEV_RE = re.compile(
+    r"\bquant(?:itative)?\b.{0,20}\b(?:develop(?:er|ment)|software|engineer)|"
+    r"\b(?:developer|software engineer)\b.{0,30}\bquant(?:itative)?\b"
+)
+_TITLE_PRODUCT_RE = re.compile(r"\bproduct manag(?:er|ement)\b")
+# "Developer" of deals or property, not of software.
+_TITLE_COMMERCIAL_RE = re.compile(r"\b(?:business|real estate|land|property) develop")
+# Words under which a product or data profession is what the work is about.
+# "Developer" counts only when it is the job: elsewhere ("developer tools",
+# "tools for developers") it names who the work is for.
+_TITLE_BUILDER_RE = re.compile(
+    r"engineer|"
+    r"(?:software|web|apps?|applications?|java|python|game|full.?stack|back.?end|front.?end|mobile|ios|android)"
+    r" developer(?![\w-])|"
+    r"developer(?= ?(?:(?:intern(?:ship)?|co-?op|summer|student|trainee)\b|$|[,(\[:|/]|- ))"
+)
+_TITLE_NAMED_ROLES = (
+    ("data_science", re.compile(r"\bdata scien(?:ce|tist)")),
+    (
+        "data_engineering",
+        re.compile(r"\bdata engineer|\banalytics engineer|\bdata (?:platform|infra)"),
+    ),
+    (
+        "machine_learning_ai",
+        re.compile(
+            r"\bmachine learning\b|\bdeep learning\b|\bml\b|\bapplied ai\b|"
+            r"\bartificial intelligence\b|\bai (?:engineer(?:ing)?|research(?:er)?|scientist)\b|"
+            r"\bapplied scientist\b"
+        ),
+    ),
+    (
+        "hardware_embedded",
+        re.compile(
+            r"\bfirmware\b|\bembedded\b|\bfpga\b|\basic\b|\bsilicon\b|\brtl\b|risc-?v|"
+            r"\bcpu\b|\bsoc\b|physical design|\bdft\b|emulation|design verification|"
+            r"\bhardware (?:design|engineer(?:ing)?|intern(?:ship)?|r&d|lab|test|development)\b|"
+            r"mixed[- ]signal|\banalog\b|\bchip\b"
+        ),
+    ),
+)
+# Words under which a title is not asking for someone who builds models.
+_TITLE_NOT_BUILDING_RE = re.compile(
+    r"strateg|governance|\bpolicy\b|program manag|project manag|marketing|\bsales\b|"
+    r"user experience|\bux\b|recruit(?!ment programm?e?\b)"
+)
+_TITLE_HARDWARE_RE = re.compile(
+    r"hardware|firmware|embedded|fpga|\basic\b|silicon|chip|\bsoc\b|\bcpu\b|pcb(?!a)|"
+    r"electronics?|circuit|\bboard\b|processor|comput"
+)
+# Not development work at all.
+_TITLE_SERVICE_RE = re.compile(
+    r"\bsupport\b|help ?desk|service desk|sales engineer|solutions? (?:engineer|consultant)|"
+    r"field service"
+)
+# Technical work of another discipline, when the title does not say software.
+_TITLE_OTHER_DISCIPLINE_RE = re.compile(
+    r"secur|cyber|infrastructure|reliability|\bsre\b|network|(?<!information )\bsystems?\b|"
+    r"\bit\b|operations|\btest\b|quality|optic|photonic|\bradar\b|\brf\b|electrical|"
+    r"electronic|mechanical|\bcivil\b|structur|aerospace|propulsion|flight|avionic|"
+    r"manufactur|industrial|process|chemical|material|biomedical|environmental|\brobot|"
+    r"control|autonom|\bgnc\b|harness|\bpower\b|equipment|\bweld|additive|facilit|"
+    r"validation|verification|hardware|laser|quantum|physics|\bfield\b|\bsolar\b"
+)
+_TITLE_NOT_SOFTWARE_RE = re.compile(r"\bresearch\b(?! engineer)|\bscientist\b|\banalyst\b|analytics")
+# Research on a computing subject is what an ML or software candidate applies to.
+_TITLE_RESEARCH_RE = re.compile(r"\bresearch\b|\bscientist\b")
+_TITLE_ML_SUBJECT_RE = re.compile(
+    r"machine learning|deep learning|\bml\b|\bllm|\bai\b|foundation model|multimodal|"
+    r"generative|computer vision"
+)
+_TITLE_SYSTEMS_SUBJECT_RE = re.compile(
+    r"database|distributed|\bcompiler|algorithm|operating system"
+)
+_CHECKED_ROLES = frozenset(
+    {"software_engineering", "data_engineering", "machine_learning_ai", "data_science",
+     "hardware_embedded", "other_engineering"}
+)
+
+
+def _weak_verdict(job: Mapping[str, object]) -> bool:
+    """A category read from the description, or from "Engineer" plus the body."""
+
+    classification = job["role_classification"]
+    confidence = classification.get("confidence")
+    evidence = classification.get("evidence") or [""]
+    return (
+        isinstance(confidence, (int, float)) and confidence <= 0.58
+    ) or str(evidence[0]).startswith("generic engineer title")
+
+
+def title_checked_role(
+    job: Mapping[str, object],
+    role_id: str,
+    *,
+    title: str,
+    tracks: Sequence[str],
+    career_level: str,
+) -> str:
+    """``role_id`` once the title has its say over the legacy technical verdict.
+
+    A profession the title names outright wins. Otherwise a software or data
+    verdict needs a title that names software, data or other technical work
+    and no other discipline; a posting naming another engineering discipline
+    is other engineering (an internship) or placed by its tracks alone.
+    """
+
+    if role_id not in _CHECKED_ROLES:
+        return role_id
+    text = normalize_role_title(title)
+    software = bool(_TITLE_SOFTWARE_RE.search(text))
+    if _TITLE_QUANT_DEV_RE.search(text):
+        return "quantitative_development"
+    builder = bool(_TITLE_BUILDER_RE.search(text))
+    if _TITLE_PRODUCT_RE.search(text) and not builder:
+        return "product_management"
+    if not software and _TITLE_COMMERCIAL_RE.search(text):
+        return EXPANDED_ROLE_ID
+    if not software:
+        for named, pattern in _TITLE_NAMED_ROLES:
+            if pattern.search(text) and not (
+                named == "machine_learning_ai" and _TITLE_NOT_BUILDING_RE.search(text)
+            ):
+                return named
+    elif re.search(r"\bdata scien(?:ce|tist)", text) and not builder:
+        return "data_science"
+
+    families = {track.family for track in taxonomy().tracks if track.id in tracks and not track.legacy}
+    engineering = "other_engineering" if career_level == INTERNSHIP else EXPANDED_ROLE_ID
+    if role_id == "other_engineering":
+        return "software_engineering" if software and not _TITLE_SERVICE_RE.search(text) else role_id
+    if role_id == "hardware_embedded":
+        if "engineering" in families and not _TITLE_HARDWARE_RE.search(text):
+            return engineering
+        return role_id
+    if role_id in {"machine_learning_ai", "data_science"}:
+        if not _weak_verdict(job):
+            return role_id
+        if _TITLE_NOT_BUILDING_RE.search(text):
+            return EXPANDED_ROLE_ID
+        if "engineering" in families:
+            return engineering
+        return EXPANDED_ROLE_ID if families else role_id
+    names_data = bool(re.search(r"\bdata\b|analytics|pipeline", text))
+    if software:
+        # A data verdict moves to software only when the title says software.
+        if role_id == "data_engineering" and _weak_verdict(job) and not names_data:
+            return "software_engineering"
+        return role_id
+    if role_id == "data_engineering" and names_data:
+        return role_id
+    if (
+        "engineering" not in families
+        and _TITLE_RESEARCH_RE.search(text)
+        and not _TITLE_NOT_BUILDING_RE.search(text)
+    ):
+        if _TITLE_ML_SUBJECT_RE.search(text):
+            return "machine_learning_ai" if _weak_verdict(job) else role_id
+        if role_id == "software_engineering" and _TITLE_SYSTEMS_SUBJECT_RE.search(text):
+            return role_id
+    discipline = "engineering" in families or _TITLE_OTHER_DISCIPLINE_RE.search(text)
+    engineer = bool(re.search(r"engineer|technician", text))
+    if discipline and engineer and not _TITLE_SERVICE_RE.search(text):
+        return engineering
+    if not _weak_verdict(job):
+        return role_id
+    if discipline or families or _TITLE_SERVICE_RE.search(text) or _TITLE_NOT_SOFTWARE_RE.search(text):
+        return EXPANDED_ROLE_ID
+    if not _TITLE_TECHNICAL_RE.search(text):
+        return EXPANDED_ROLE_ID
+    # "Engineer" on its own names no software: a body that mentions it is not enough.
+    return engineering if engineer else role_id
 
 
 def _map_final_job(
     job: Mapping[str, object],
     catalog: CompanyCatalog,
+    *,
+    expanded_roles: bool,
 ) -> MappedJob:
-    fields = _row_fields(job, catalog)
-    role_id = _hosted_role_id(job, career_level=fields.career_level)
+    fields, tracks, synonym_only = _row_fields(
+        job, catalog, expanded_roles=expanded_roles
+    )
+    try:
+        role_id = _hosted_role_id(job, career_level=fields.career_level)
+    except _SkipJob:
+        if not tracks:
+            raise
+        # A row only the tracks place must also name one stage, not two.
+        if classify_expanded_career_level(job) != fields.career_level:
+            raise _SkipJob("career_level_unknown") from None
+        role_id = EXPANDED_ROLE_ID
+    else:
+        if synonym_only is not None:
+            raise _SkipJob(synonym_only)
+        if expanded_roles and role_title_check_enabled():
+            role_id = title_checked_role(
+                job, role_id, title=fields.title, tracks=tracks, career_level=fields.career_level
+            )
+        # A title naming two stages says too little to place a new track.
+        if tracks and classify_expanded_career_level(job) != fields.career_level:
+            tracks = ()
     open_status = _open_status(job)
     explicitly_closed = job["extra"].get("active") is False
     source_metadata = safe_source_metadata(job.get("extra"))
@@ -333,6 +624,7 @@ def _map_final_job(
     return MappedJob(
         **fields._asdict(),
         role_id=role_id,
+        role_tracks=tracks if expanded_roles else None,
         is_open=open_status,
         source_metadata=source_metadata,
         explicitly_closed=explicitly_closed,

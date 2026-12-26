@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from collections import Counter
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -38,6 +39,7 @@ from watcher.source_health import (
     ERROR_UNEXPECTED,
     SOURCE_KIND_DIRECT,
     SOURCE_KIND_GITHUB_FEED,
+    SOURCE_RESTING_REASON,
     SOURCE_SUSPENDED_REASON,
     WORKDAY_HOLD_REASON,
     SourceAttempt,
@@ -248,8 +250,12 @@ def collect_batch(
     run_id: str | None = None,
     observed_at: datetime | None = None,
     captured_at: datetime | None = None,
+    resting: Collection[str] = (),
 ) -> CollectionBatch:
-    """Run normal live collection and return its complete replayable result."""
+    """Run normal live collection and return its complete replayable result.
+
+    ``resting`` names direct sources, by health key, to leave unrequested.
+    """
 
     active_stats = stats if stats is not None else CollectionStats()
     with _timed_stage("collection"):
@@ -260,6 +266,7 @@ def collect_batch(
             stats=active_stats,
             run_id=run_id,
             observed_at=observed_at,
+            resting=resting,
         )
     return CollectionBatch.create(
         captured_at=captured_at or datetime.now(timezone.utc),
@@ -387,6 +394,7 @@ def _collect_rows(
     stats: CollectionStats | None = None,
     run_id: str | None = None,
     observed_at: datetime | None = None,
+    resting: Collection[str] = (),
 ) -> tuple[list[dict], list[str]]:
     active_run_id = run_id or new_run_id(observed_at)
     active_observed_at = utc_datetime(observed_at or datetime.now(timezone.utc))
@@ -442,6 +450,9 @@ def _collect_rows(
                 # No task is scheduled, so no listing or detail request is sent.
                 planned.append(("held", company, None))
                 continue
+            if direct_health_key(company.name, company.ats) in resting:
+                planned.append(("resting", company, None))
+                continue
             if not source_provider.supports(company.ats):
                 planned.append(("missing_adapter", company, None))
                 continue
@@ -453,9 +464,12 @@ def _collect_rows(
         suspended_count = sum(1 for kind, _company, _index in planned if kind == "suspended")
         if suspended_count:
             LOGGER.warning("SOURCE SUSPENSION: suspended_sources=%d", suspended_count)
+        resting_count = sum(1 for kind, _company, _index in planned if kind == "resting")
+        if resting_count:
+            LOGGER.warning("SOURCE REST: resting_sources=%d", resting_count)
         direct_results = scheduler.run(direct_tasks)
         for kind, company, index in planned:
-            if kind in {"unsupported", "held", "suspended"}:
+            if kind in {"unsupported", "held", "suspended", "resting"}:
                 if kind == "unsupported":
                     LOGGER.info(
                         "Skipping direct fetch for %s (%s).", company.name, company.ats
@@ -474,6 +488,7 @@ def _collect_rows(
                         unsupported_reason={
                             "held": WORKDAY_HOLD_REASON,
                             "suspended": SOURCE_SUSPENDED_REASON,
+                            "resting": SOURCE_RESTING_REASON,
                         }.get(kind, company.ats),
                     )
                 )

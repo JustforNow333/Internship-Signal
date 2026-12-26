@@ -177,6 +177,7 @@ def _build_company(entry: dict, default_terms: tuple[str, ...]) -> CompanyCfg:
     talentbrew_site_id = str(entry.get("talentbrew_site_id") or "").strip()
     talentbrew_category_id = str(entry.get("talentbrew_category_id") or "").strip()
     talentbrew_category_name = str(entry.get("talentbrew_category_name") or "").strip()
+    talentbrew_listing = str(entry.get("talentbrew_listing") or "").strip().casefold()
     collection_suspended = (
         str(entry.get("collection_suspended") or "").strip().casefold()
     )
@@ -192,6 +193,7 @@ def _build_company(entry: dict, default_terms: tuple[str, ...]) -> CompanyCfg:
             site_id=talentbrew_site_id,
             category_id=talentbrew_category_id,
             category_name=talentbrew_category_name,
+            listing=talentbrew_listing,
             source_url=source_url,
         )
     elif ats == "alibaba":
@@ -332,6 +334,7 @@ def _build_company(entry: dict, default_terms: tuple[str, ...]) -> CompanyCfg:
         talentbrew_site_id=talentbrew_site_id,
         talentbrew_category_id=talentbrew_category_id,
         talentbrew_category_name=talentbrew_category_name,
+        talentbrew_listing=talentbrew_listing,
         collection_suspended=collection_suspended,
         icims_variant=icims_variant,
         icims_host=icims_host,

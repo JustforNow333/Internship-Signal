@@ -204,7 +204,7 @@ def test_empty_database_migrates_to_expected_postgresql_schema(
         )
         revision = connection.scalar(text("SELECT version_num FROM alembic_version"))
     assert data_type == "jsonb"
-    assert revision == "20261128_0013"
+    assert revision == "20261224_0014"
     database.dispose()
 
 
@@ -727,7 +727,9 @@ def test_preferences_watchlists_requests_and_two_user_isolation(hosted) -> None:
 
     companies = client_a.get("/api/companies").json()
     assert companies and all(
-        set(company) == {"id", "name", "aliases", "coverage", "selectable"}
+        set(company)
+        == {"id", "name", "aliases", "coverage", "selectable", "industry", "industry_label",
+            "hiring_families"}
         for company in companies
     )
     selectable = [company["id"] for company in companies if company["selectable"]]

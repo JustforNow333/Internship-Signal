@@ -8,11 +8,15 @@ import uuid
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session
 
+from internship_signal.domain.roles import taxonomy
+
+from .matching import REASON_ROLE_SELECTED, bounded_reasons
 from .models import (
+    HostedNotificationAttempt,
     HostedJob,
     HostedNotificationBatch,
     HostedNotificationItem,
@@ -20,7 +24,15 @@ from .models import (
     UserJobMatch,
     UserPreference,
 )
+from .delivery_policy import (
+    ANSWER_LOST_CODES,
+    DELAYED_AFTER,
+    QUOTA_ERROR_CODES,
+    SUSPENDED_CODE,
+    put_off,
+)
 from .notification_guard import SOURCE_CATCH_UP, SOURCE_IMPORT, NotificationGuard
+from .settings import role_track_emails_enabled
 
 DELIVERY_FREQUENCIES = frozenset({"as_detected", "three_hour", "daily"})
 ROLLING_DELAYS = {
@@ -34,6 +46,20 @@ CATCH_UP_KIND = "catch_up"
 # The bounded reason recorded on a batch that re-homing emptied. The moved
 # items stay pending; only the retired batch carries this code.
 REHOMED_BATCH_CODE = "frequency_changed"
+
+
+def placed_by_new_track(match_reasons: object) -> bool:
+    """Whether only a track beyond the legacy roles put this match there.
+
+    A legacy role the user chose is preferred as the recorded reason, so people
+    who follow today's categories are emailed exactly as before.
+    """
+
+    new = {track.id for track in taxonomy().tracks if not track.legacy}
+    return any(
+        reason["code"] == REASON_ROLE_SELECTED and reason.get("value") in new
+        for reason in bounded_reasons(match_reasons)
+    )
 
 
 def enqueue_import_notifications(
@@ -65,10 +91,12 @@ def enqueue_import_notifications(
         .where(UserJobMatch.id.in_(unique_ids))
         .order_by(UserJobMatch.user_id, UserJobMatch.id)
     ).all()
+    emails = role_track_emails_enabled()
     eligible = [
         (match, job, preference.alert_frequency)
         for match, job, user, preference in rows
         if user.is_active
+        and (emails or not placed_by_new_track(match.match_reasons))
         and user.email_verified_at is not None
         and not preference.globally_paused
         and preference.alert_frequency in DELIVERY_FREQUENCIES
@@ -140,6 +168,19 @@ def enqueue_catch_up_items(
     pairs = list(dict.fromkeys(items))
     if not pairs or frequency not in DELIVERY_FREQUENCIES:
         return {}
+    if not role_track_emails_enabled():
+        in_app = {
+            match_id
+            for match_id, reasons in db.execute(
+                select(UserJobMatch.id, UserJobMatch.match_reasons).where(
+                    UserJobMatch.id.in_([match_id for match_id, _request in pairs])
+                )
+            )
+            if placed_by_new_track(reasons)
+        }
+        pairs = [pair for pair in pairs if pair[0] not in in_app]
+        if not pairs:
+            return {}
     if guard is not None:
         suppressed = guard.evaluate(
             db, [match_id for match_id, _request in pairs], source=SOURCE_CATCH_UP, now=now
@@ -198,6 +239,21 @@ def rehome_pending_items(
 
     if frequency not in DELIVERY_FREQUENCIES or frequency == batch.frequency:
         return 0
+    attempt = HostedNotificationAttempt
+    if db.scalar(
+        select(
+            select(attempt.id)
+            .where(
+                attempt.batch_id == batch.id,
+                attempt.error_code.in_(sorted(ANSWER_LOST_CODES)),
+            )
+            .exists()
+        )
+    ):
+        # The email may have arrived. It is retried as it was, under its own
+        # key; a move would send the same postings again under another.
+        return 0
+    refused = batch.last_error_code if batch.last_error_code in QUOTA_ERROR_CODES else None
 
     items = list(
         db.scalars(
@@ -212,6 +268,17 @@ def rehome_pending_items(
             .with_for_update()
         )
     )
+    # A move gives the postings a new due time, so what a late batch is checked
+    # for before sending is checked here: the move would otherwise hide it. A
+    # batch already due and still waiting was held, whatever held it; the daily
+    # limit leaves no other mark.
+    if items and (
+        batch.due_at <= now
+        or put_off(batch.due_at, batch.next_attempt_at, batch.last_error_code, now)
+    ):
+        items = _withdraw_applied(db, items, now=now)
+    if items and now - batch.due_at >= DELAYED_AFTER:
+        items = _withdraw_unconfirmed(db, items, now=now)
     if not items:
         return 0
 
@@ -222,6 +289,8 @@ def rehome_pending_items(
         target, _created = _catch_up_batch(
             db, user_id=batch.user_id, frequency=frequency, now=now
         )
+        if refused:
+            target.last_error_code = refused
         for item in items:
             item.batch_id = target.id
             item.updated_at = now
@@ -246,6 +315,8 @@ def rehome_pending_items(
             )
             if target is None:
                 continue
+            if refused:
+                target.last_error_code = refused
             targets[key] = target
         item.batch_id = target.id
         item.updated_at = now
@@ -253,6 +324,68 @@ def rehome_pending_items(
     if moved:
         db.flush()
     return moved
+
+
+def _withdraw_applied(
+    db: Session, items: list[HostedNotificationItem], *, now: datetime
+) -> list[HostedNotificationItem]:
+    """Cancel the items whose match is marked applied and return the rest."""
+
+    applied = set(
+        db.scalars(
+            select(HostedNotificationItem.id)
+            .join(
+                UserJobMatch,
+                UserJobMatch.id == HostedNotificationItem.user_job_match_id,
+            )
+            .where(
+                HostedNotificationItem.id.in_([item.id for item in items]),
+                UserJobMatch.applied_at.is_not(None),
+            )
+        )
+    )
+    return _withdraw(db, items, applied, "match_applied", now=now)
+
+
+def _withdraw_unconfirmed(
+    db: Session, items: list[HostedNotificationItem], *, now: datetime
+) -> list[HostedNotificationItem]:
+    """Cancel the items whose posting is no longer confirmed listed."""
+
+    from .catch_up import unconfirmed_job_ids  # catch_up imports this module
+
+    jobs = dict(
+        db.execute(
+            select(HostedNotificationItem.id, UserJobMatch.job_id)
+            .join(
+                UserJobMatch,
+                UserJobMatch.id == HostedNotificationItem.user_job_match_id,
+            )
+            .where(HostedNotificationItem.id.in_([item.id for item in items]))
+        ).all()
+    )
+    unconfirmed = unconfirmed_job_ids(db, jobs.values(), now=now)
+    gone = {item_id for item_id, job_id in jobs.items() if job_id in unconfirmed}
+    return _withdraw(db, items, gone, "job_unconfirmed", now=now)
+
+
+def _withdraw(
+    db: Session,
+    items: list[HostedNotificationItem],
+    item_ids: set[uuid.UUID],
+    reason: str,
+    *,
+    now: datetime,
+) -> list[HostedNotificationItem]:
+    for item in items:
+        if item.id in item_ids:
+            item.status = "cancelled"
+            item.cancellation_reason = reason
+            item.cancelled_at = now
+            item.updated_at = now
+    if item_ids:
+        db.flush()
+    return [item for item in items if item.id not in item_ids]
 
 
 def rehome_user_pending_items(
@@ -391,6 +524,48 @@ def _rehome_target(
     return None
 
 
+def not_set_aside():
+    """SQL: whether a batch is not waiting for a suspended role family."""
+
+    return or_(
+        HostedNotificationBatch.last_error_code.is_(None),
+        HostedNotificationBatch.last_error_code != SUSPENDED_CODE,
+    )
+
+
+def set_aside_items(
+    db: Session,
+    source: HostedNotificationBatch,
+    items: list[HostedNotificationItem],
+    *,
+    now: datetime,
+) -> HostedNotificationBatch:
+    """Move ``items`` out of ``source`` into a batch of their own to wait in.
+
+    An import run has one as-detected batch per user, so those wait in a batch
+    shaped like a daily one; it is due when the source was, and is sent from
+    wherever delivery puts it once released.
+    """
+
+    frequency = source.frequency
+    if source.kind == IMPORT_KIND and frequency == "as_detected":
+        frequency = "daily"
+    batch = _new_batch(
+        db,
+        user_id=source.user_id,
+        frequency=frequency,
+        import_run_id=None,
+        due_at=source.due_at,
+        now=now,
+        kind=source.kind,
+    )
+    for item in items:
+        item.batch_id = batch.id
+        item.updated_at = now
+    db.flush()
+    return batch
+
+
 def _batch_for_item(
     db: Session,
     *,
@@ -433,6 +608,7 @@ def _batch_for_item(
             HostedNotificationBatch.frequency == frequency,
             HostedNotificationBatch.status == "pending",
             HostedNotificationBatch.attempt_count == 0,
+            not_set_aside(),
         )
         .order_by(HostedNotificationBatch.created_at, HostedNotificationBatch.id)
         .limit(1)
@@ -477,6 +653,7 @@ def _catch_up_batch(
             HostedNotificationBatch.frequency == frequency,
             HostedNotificationBatch.status == "pending",
             HostedNotificationBatch.attempt_count == 0,
+            not_set_aside(),
         )
         .order_by(HostedNotificationBatch.created_at, HostedNotificationBatch.id)
         .limit(1)

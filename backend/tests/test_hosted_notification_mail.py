@@ -378,6 +378,28 @@ def test_resend_transient_responses_retry(status_code: int, code: str) -> None:
     assert (result.outcome, result.error_code) == ("retryable_failure", code)
 
 
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        ({"name": "daily_quota_exceeded"}, "resend_daily_quota_exceeded"),
+        ({"type": "daily_quota_exceeded"}, "resend_daily_quota_exceeded"),
+        ({"name": "monthly_quota_exceeded"}, "resend_monthly_quota_exceeded"),
+        ({"name": "rate_limit_exceeded"}, "resend_rate_limited"),
+        ({"name": ["daily_quota_exceeded"]}, "resend_rate_limited"),
+        (["daily_quota_exceeded"], "resend_rate_limited"),
+        ("<html>slow down</html>", "resend_rate_limited"),
+    ],
+)
+def test_a_used_up_resend_quota_is_told_apart_from_a_burst_limit(body, code) -> None:
+    def respond(request: httpx.Request) -> httpx.Response:
+        if isinstance(body, str):
+            return httpx.Response(429, text=body)
+        return httpx.Response(429, json=body)
+
+    result = _transport(respond).send(notification())
+    assert (result.outcome, result.error_code) == ("retryable_failure", code)
+
+
 def test_an_unexpected_resend_status_is_never_treated_as_delivered() -> None:
     result = _transport(_responder(302)).send(notification())
     assert (result.outcome, result.error_code) == (
@@ -491,7 +513,7 @@ def test_the_delivery_cli_builds_its_transport_from_the_provider_selector(
             captured["disposed"] = True
 
     class StubWorker:
-        def __init__(self, _database, transport, _public_frontend_url) -> None:
+        def __init__(self, _database, transport, _public_frontend_url, **_options) -> None:
             captured["transport"] = transport
 
         def run(self, *, limit: int) -> WorkerSummary:

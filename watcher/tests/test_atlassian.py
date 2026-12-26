@@ -81,13 +81,82 @@ def test_globalmobility_portal_is_accepted():
     assert source.last_health_diagnostics.complete
 
 
-def test_one_unlisted_portal_still_fails_the_whole_inventory():
-    """The allowlist keeps its meaning: an off-portal URL is still rejected."""
+def test_australia_portal_is_accepted():
+    """The official careers page links Australian roles to their own iCIMS
+    portal (2026-12-23), which the allowlist did not carry."""
 
     data = records()
     data[0]['portalJobPost']['portalUrl'] = (
-        'https://careers.example.com/jobs/25583/a/job'
+        'https://careers-australia-atlassian.icims.com/jobs/25583/'
+        'software-engineer/job'
     )
+
+    source, rows = fetch(data)
+
+    assert len(rows) == 2
+    assert rows[0]['source_url'].startswith(
+        'https://careers-australia-atlassian.icims.com/jobs/25583/'
+    )
+    assert source.last_health_diagnostics.complete
+
+
+def inventory(total):
+    """``total`` distinct publishable postings shaped like the saved one."""
+
+    template = records()[0]
+    data = []
+    for number in range(total):
+        record = copy.deepcopy(template)
+        posting_id = 30000 + number
+        record['id'] = record['portalJobPost']['id'] = posting_id
+        record['portalJobPost']['portalUrl'] = (
+            f"https://globalcareers-atlassian.icims.com/jobs/{posting_id}/engineer/job"
+        )
+        data.append(record)
+    return data
+
+
+@pytest.mark.parametrize('url', [
+    'https://careers.example.com/jobs/30000/engineer/job',
+    'https://unlisted-portal.icims.com/jobs/30000/engineer/job',
+    'http://globalcareers-atlassian.icims.com/jobs/30000/engineer/job',
+    None,
+], ids=['foreign-host', 'unlisted-portal', 'not-https', 'missing'])
+def test_a_few_unpublishable_urls_skip_only_their_postings(url, caplog):
+    """One portal missing from the allowlist has cost every Atlassian posting
+    three times. The URL is still never published; the list is just not
+    complete."""
+
+    data = inventory(20)
+    data[0]['portalJobPost']['portalUrl'] = url
+
+    source, rows = fetch(data)
+
+    assert len(rows) == 19
+    assert all('/jobs/30000/' not in row['source_url'] for row in rows)
+    health = source.last_health_diagnostics
+    assert health.incomplete and health.degraded and not health.complete
+    assert health.schema_error_row_count == 1
+    assert 'unrecognised_posting_url' in health.reason_codes
+    assert 'Skipped 1 ' in caplog.text
+
+
+def test_the_skipped_portal_is_named_in_the_warning(caplog):
+    data = inventory(20)
+    data[0]['portalJobPost']['portalUrl'] = 'https://new-atlassian.icims.com/jobs/30000/engineer/job'
+
+    fetch(data)
+
+    assert 'new-atlassian.icims.com' in caplog.text
+
+
+@pytest.mark.parametrize('unpublishable', [3, 20], ids=['over-a-tenth', 'all'])
+def test_many_unpublishable_urls_still_fail_the_whole_inventory(unpublishable):
+    """A changed URL format is not a few odd records: publish nothing."""
+
+    data = inventory(20)
+    for record in data[:unpublishable]:
+        record['portalJobPost']['portalUrl'] = 'https://careers.example.com/jobs/1/a/job'
 
     with pytest.raises(SourceSchemaError):
         fetch(data)

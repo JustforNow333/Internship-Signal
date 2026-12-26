@@ -85,12 +85,15 @@ from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import NamedTuple
 from urllib.parse import parse_qs, unquote, urlsplit, urlunsplit
 
 from sqlalchemy import and_, literal_column, select, tuple_
 from sqlalchemy.orm import Session
+
+from watcher.config import load_watchlist
+from watcher.health.state import direct_health_key
 
 from ..dedupe import (
     icims_posting,
@@ -113,6 +116,7 @@ from ..places import (
     indexes_share_no_place,
     place_index,
 )
+from .delivery_policy import ALERT_MAX_AGE, DELAYED_AFTER, put_off
 from .models import (
     HostedJob,
     HostedJobIdentity,
@@ -1075,12 +1079,17 @@ def _load_priors(
                     UserJobMatch.user_id,
                     UserJobMatch.no_longer_matches_at,
                     UserJobMatch.dismissed_at,
+                    UserJobMatch.applied_at,
                     *_JOB_COLUMNS,
                     HostedJob.is_open,
+                    HostedNotificationItem.created_at.label("item_created_at"),
                     HostedNotificationItem.status.label("item_status"),
                     HostedNotificationItem.sent_at.label("item_sent_at"),
                     HostedNotificationBatch.status.label("batch_status"),
                     HostedNotificationBatch.kind.label("batch_kind"),
+                    HostedNotificationBatch.due_at.label("batch_due_at"),
+                    HostedNotificationBatch.next_attempt_at.label("batch_next_attempt_at"),
+                    HostedNotificationBatch.last_error_code.label("batch_error_code"),
                     HostedNotificationBatch.user_id.label("batch_user_id"),
                 )
                 .select_from(HostedNotificationItem)
@@ -1102,19 +1111,29 @@ def _load_priors(
         [
             row.job_id
             for row in rows
-            if row.batch_kind == "catch_up" and row.item_status == "pending"
+            if row.item_status == "pending" and _checked_for_listing(row, now)
         ],
         now=now,
     )
     priors: dict[tuple[uuid.UUID, str], list[_Prior]] = defaultdict(list)
     for row in rows:
         priors[(row.user_id, row.company_id)].append(
-            _Prior(_job(row), _prior_status(row, unconfirmed), row.item_sent_at)
+            _Prior(_job(row), _prior_status(row, unconfirmed, now), row.item_sent_at)
         )
     return priors
 
 
-def _prior_status(row, unconfirmed: set[uuid.UUID]) -> str:
+def _held_back(row, now: datetime) -> bool:
+    return now - row.batch_due_at >= DELAYED_AFTER
+
+
+def _checked_for_listing(row, now: datetime) -> bool:
+    """Whether the worker would confirm the posting is still listed."""
+
+    return row.batch_kind == "catch_up" or _held_back(row, now)
+
+
+def _prior_status(row, unconfirmed: set[uuid.UUID], now: datetime) -> str:
     """How an earlier item counts, matching what the worker would do with it.
 
     Failed and uncertain batches leave their items pending for good, and the
@@ -1136,8 +1155,14 @@ def _prior_status(row, unconfirmed: set[uuid.UUID]) -> str:
         or row.no_longer_matches_at is not None
         or row.dismissed_at is not None
         or not row.is_open
-        # The worker checks listing confirmation only for catch-up digests.
-        or (row.batch_kind == "catch_up" and row.job_id in unconfirmed)
+        or now - row.item_created_at >= ALERT_MAX_AGE
+        or (
+            row.applied_at is not None
+            and put_off(row.batch_due_at, row.batch_next_attempt_at, row.batch_error_code, now)
+        )
+        # The worker checks listing confirmation for catch-up digests and for
+        # alerts that were held back.
+        or (_checked_for_listing(row, now) and row.job_id in unconfirmed)
     ):
         return UNDELIVERABLE
     return PENDING
@@ -1244,6 +1269,19 @@ def _absence_window(older: _Job, newer: _Job) -> tuple[str, datetime, datetime] 
     return (older.source_key, older.last_direct_seen_at, newer.first_seen_at)
 
 
+@lru_cache(maxsize=1)
+def filtered_inventory_prefixes() -> tuple[str, ...]:
+    """Sources that read only part of what they list. A TalentBrew sitemap walk
+    opens early-career addresses only, so a posting that was renamed, or whose
+    page was missing, can be listed still although it was not returned."""
+
+    return tuple(
+        direct_health_key(company.name, company.ats).rsplit(":", 1)[0] + ":"
+        for company in load_watchlist().companies
+        if company.talentbrew_listing
+    )
+
+
 def _absence_observations(
     db: Session, pairs: Sequence[tuple[_Job, _Job]]
 ) -> dict[str, list[datetime]]:
@@ -1251,10 +1289,16 @@ def _absence_observations(
 
     Only an attempted, successful, complete observation of the direct source
     counts: a failed, incomplete, truncated, degraded or unknown one, or a
-    backstop feed's, says nothing about the posting.
+    backstop feed's, says nothing about the posting. Nor does a source that
+    reads only part of what it lists.
     """
 
-    windows = [w for w in (_absence_window(o, n) for o, n in pairs) if w]
+    partial = filtered_inventory_prefixes()
+    windows = [
+        w
+        for w in (_absence_window(o, n) for o, n in pairs)
+        if w and not w[0].startswith(partial)
+    ]
     if not windows:
         return {}
     earliest = min(window[1] for window in windows)

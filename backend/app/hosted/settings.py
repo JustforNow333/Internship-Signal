@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -11,7 +12,11 @@ from urllib.parse import SplitResult, urlsplit
 
 from email_validator import EmailNotValidError, validate_email
 
+from internship_signal.domain.roles import taxonomy
+
 from .database import database_url_from_env
+
+logger = logging.getLogger(__name__)
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -198,6 +203,86 @@ def _railway_production() -> bool:
     )
 
 
+ROLE_TAXONOMY_ENV = "HOSTED_ROLE_TAXONOMY"
+
+
+def role_taxonomy_enabled() -> bool:
+    """The tracks beyond the legacy roles; off unless the variable is "on".
+
+    The collector and the web app read it separately, so stored postings can be
+    tagged before anyone is offered the tracks that would match them.
+    """
+
+    return os.getenv(ROLE_TAXONOMY_ENV, "").strip().casefold() == "on"
+
+
+ROLE_TITLE_CHECK_ENV = "HOSTED_ROLE_TITLE_CHECK"
+ROLE_TRACK_EMAILS_ENV = "HOSTED_ROLE_TRACK_EMAILS"
+
+
+def role_title_check_enabled() -> bool:
+    """Whether titles may re-file a posting's legacy category.
+
+    Off unless "on": it moves postings out of categories people already follow,
+    so it is released separately from the new tracks.
+    """
+
+    return os.getenv(ROLE_TITLE_CHECK_ENV, "").strip().casefold() == "on"
+
+
+def role_track_emails_enabled() -> bool:
+    """Whether a match only a new track made may be emailed; off unless "on"."""
+
+    return os.getenv(ROLE_TRACK_EMAILS_ENV, "").strip().casefold() == "on"
+
+
+ROLE_TRACKS_ENV = "HOSTED_ROLE_TRACKS"
+ROLE_TRACKS_REMOVED_ENV = "HOSTED_ROLE_TRACKS_REMOVED"
+
+
+def offered_role_tracks() -> frozenset[str] | None:
+    """The new tracks that may be chosen, matched and sent, or ``None`` for all.
+
+    ``HOSTED_ROLE_TRACKS`` is a comma-separated list of family and track ids,
+    so that families can be released one at a time; one left out is suspended,
+    and its queued alerts wait. Legacy categories are never affected. A list
+    that names nothing known offers nothing.
+    """
+
+    named = _named_tracks(ROLE_TRACKS_ENV)
+    removed = _named_tracks(ROLE_TRACKS_REMOVED_ENV) or frozenset()
+    if named is None and not removed:
+        return None
+    return (_all_tracks() if named is None else named) - removed
+
+
+def kept_role_tracks() -> frozenset[str] | None:
+    """The tracks whose matches and queued alerts are kept: all but those in
+    ``HOSTED_ROLE_TRACKS_REMOVED``, or ``None`` when nothing is removed."""
+
+    removed = _named_tracks(ROLE_TRACKS_REMOVED_ENV)
+    return None if not removed else _all_tracks() - removed
+
+
+def _all_tracks() -> frozenset[str]:
+    return frozenset(track.id for track in taxonomy().tracks)
+
+
+def _named_tracks(variable: str) -> frozenset[str] | None:
+    """The tracks a variable names, by family or by id; ``None`` when unset."""
+
+    named = {part.strip().casefold() for part in os.getenv(variable, "").split(",")} - {""}
+    if not named:
+        return None
+    current = taxonomy()
+    unknown = named - {track.id for track in current.tracks} - {family.id for family in current.families}
+    if unknown:
+        logger.warning("%s names unknown families or tracks: %s", variable, sorted(unknown))
+    return frozenset(
+        track.id for track in current.tracks if track.id in named or track.family in named
+    )
+
+
 @dataclass(frozen=True)
 class HostedSettings:
     database_url: str | None = field(repr=False)
@@ -227,6 +312,8 @@ class HostedSettings:
     # Whether a Railway production signal is present (see
     # RAILWAY_PRODUCTION_SIGNALS). Only the web startup hook acts on it.
     railway_production: bool = False
+    # Whether users may choose role tracks beyond the legacy categories.
+    role_taxonomy: bool = False
 
     @classmethod
     def from_env(cls) -> HostedSettings:
@@ -265,6 +352,7 @@ class HostedSettings:
                 (os.getenv(SECURE_COOKIES_ENV) or "").strip()
             ),
             railway_production=_railway_production(),
+            role_taxonomy=role_taxonomy_enabled(),
         )
 
     @property

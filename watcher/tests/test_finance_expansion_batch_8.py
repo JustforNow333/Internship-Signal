@@ -7,7 +7,6 @@ import pytest
 from watcher.company_matching import company_matching_key, company_matches
 from watcher.config import load_watchlist
 from watcher.sources.registry import DIRECT_ATS, build_direct_sources
-from watcher.sources.talentbrew import TalentBrewSource
 from watcher.sources.workday import WorkdaySource
 from watcher.tests.tech_universe import (
     TECH_UNIVERSE_COMPANY_NAMES,
@@ -45,8 +44,6 @@ TALENTBREW_BATCH_CONFIG = {
     "Disney": (
         "www.disneycareers.com",
         "391",
-        "26715",
-        "Technology",
         "https://www.disneycareers.com/search-jobs",
     ),
 }
@@ -120,26 +117,24 @@ def test_workday_companies_use_first_party_published_tenants(
 
 
 @pytest.mark.parametrize(
-    ("name", "host", "site_id", "category_id", "category_name", "source_url"),
+    ("name", "host", "site_id", "source_url"),
     [(name, *values) for name, values in sorted(TALENTBREW_BATCH_CONFIG.items())],
 )
-def test_talentbrew_companies_pin_a_published_category_facet(
-    watchlist, name, host, site_id, category_id, category_name, source_url
+def test_talentbrew_companies_pin_the_official_sitemap_listing(
+    watchlist, name, host, site_id, source_url
 ):
+    """Read from the official sitemap since 2026-12-23: robots.txt disallows the
+    search path and the previous listing collected nothing."""
+
     cfg = company(watchlist, name)
 
     assert cfg.ats == "talentbrew"
-    assert (
-        cfg.talentbrew_host,
-        cfg.talentbrew_site_id,
-        cfg.talentbrew_category_id,
-        cfg.talentbrew_category_name,
-    ) == (host, site_id, category_id, category_name)
+    assert (cfg.talentbrew_host, cfg.talentbrew_site_id) == (host, site_id)
+    assert cfg.talentbrew_listing == "sitemap"
+    assert (cfg.talentbrew_category_id, cfg.talentbrew_category_name) == ("", "")
     assert cfg.source_url == source_url
-    endpoint = TalentBrewSource.search_endpoint(cfg, 1, 16)
-    assert endpoint.startswith(f"https://{host}/search-jobs/results?")
-    assert f"ID={category_id}" in endpoint
     assert cfg.ats in DIRECT_ATS
+    assert build_direct_sources()[cfg.ats] is not None
 
 
 @pytest.mark.parametrize(

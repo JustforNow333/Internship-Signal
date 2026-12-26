@@ -553,7 +553,7 @@ def test_the_notification_worker_runs_independently_after_a_collection(
     chosen: dict[str, object] = {}
 
     class StubWorker:
-        def __init__(self, _database, transport, _public_frontend_url) -> None:
+        def __init__(self, _database, transport, _public_frontend_url, **_options) -> None:
             chosen["transport"] = transport
 
         def run(self, *, limit: int) -> WorkerSummary:
@@ -659,6 +659,25 @@ def test_hosted_timing_covers_import_stages_without_identifiers(
         "batches": 1,
         "items": 1,
     }
+
+
+def test_a_collection_ends_with_the_source_coverage_summary(
+    database, watcher_config, watched_company, capsys
+) -> None:
+    batch = batch_for(
+        watcher_config, watched_company.name, posting_date=NOW.date().isoformat()
+    )
+
+    assert collect_main([], collector=collector_for(batch)) == 0
+    lines = [
+        line for line in capsys.readouterr().out.splitlines()
+        if line.startswith("HOSTED-COVERAGE")
+    ]
+
+    # Observations are recorded only while identity shadow runs.
+    assert lines == [
+        "HOSTED-COVERAGE kind=summary status=skipped reason=no_observations_this_run"
+    ]
 
 
 def test_a_standard_collection_prints_a_read_only_import_audit(
@@ -1698,3 +1717,116 @@ companies:
             db, [item.source_key for item in observations], now=datetime.now(UTC)
         )
         assert set(health.values()) == {True} and len(health) == len(names)
+
+
+REST_WATCHLIST = """
+defaults:
+  terms: ["Summer 2027"]
+  target_roles: ["swe"]
+  min_score:
+
+companies:
+  - name: "Failing Board"
+    ats: greenhouse
+    token: "failingboard"
+  - name: "Open Board"
+    ats: greenhouse
+    token: "openboard"
+"""
+
+
+def test_a_source_that_keeps_failing_rests_and_is_probed_again(
+    database, monkeypatch, tmp_path, capsys
+) -> None:
+    watchlist = tmp_path / "watchlist.yml"
+    watchlist.write_text(REST_WATCHLIST, encoding="utf-8")
+    monkeypatch.setenv("HOSTED_IDENTITY_SHADOW_ENABLED", "true")
+    monkeypatch.setenv("HOSTED_FAILING_SOURCE_REST", "on")
+    monkeypatch.setattr("watcher.sources.retry.retry_delay", lambda *_args: 0.0)
+    failing = {"on": False}
+    requested: list[str] = []
+
+    def fake_open(_opener, target, data=None, timeout=None):
+        url = getattr(target, "full_url", target)
+        requested.append(url)
+        board = "failingboard" if "failingboard" in url else "openboard"
+        if board == "failingboard" and failing["on"]:
+            raise URLError("unreachable")
+        posting = {
+            "id": 1 if board == "failingboard" else 2,
+            "title": "Software Engineer Intern, Summer 2027",
+            "absolute_url": f"https://boards.greenhouse.io/{board}/jobs/1",
+            "location": {"name": "New York, NY"},
+            "content": "Build backend APIs in Python.",
+            "updated_at": NOW.isoformat(),
+        }
+        response = io.BytesIO(json.dumps({"jobs": [posting]}).encode("utf-8"))
+        response.status = 200
+        response.headers = {}
+        response.getcode = lambda: 200
+        response.geturl = lambda: url
+        return response
+
+    monkeypatch.setattr(OpenerDirector, "open", fake_open)
+
+    def run() -> str:
+        requested.clear()
+        assert collect_main(["--watchlist", str(watchlist)]) == 0
+        return capsys.readouterr().out
+
+    def asked_failing_board() -> bool:
+        return any("failingboard" in url for url in requested)
+
+    def stored() -> list[tuple]:
+        with database.session_factory() as db:
+            return [
+                (job.id, job.is_open, job.closed_at, job.last_seen_at)
+                for job in db.scalars(
+                    select(HostedJob).where(HostedJob.company_name == "Failing Board")
+                )
+            ]
+
+    run()
+    before = stored()
+    assert len(before) == 1
+    failing["on"] = True
+    for _ in range(6):
+        out = run()
+        assert asked_failing_board() and "sources_resting" not in out
+
+    out = run()
+
+    assert not asked_failing_board()
+    assert " sources_resting=1" in out and " source_errors=0 " in out
+    assert stored() == before
+
+    # Once the last attempt is half a day old, one probe is made again.
+    with database.session_factory.begin() as db:
+        db.execute(
+            text(
+                "UPDATE hosted_source_observations "
+                "SET observed_at = observed_at - interval '12 hours'"
+            )
+        )
+    out = run()
+    assert asked_failing_board() and "sources_resting" not in out
+    run()
+    assert not asked_failing_board()
+
+    # A probe that succeeds ends the rest.
+    failing["on"] = False
+    with database.session_factory.begin() as db:
+        db.execute(
+            text(
+                "UPDATE hosted_source_observations "
+                "SET observed_at = observed_at - interval '12 hours'"
+            )
+        )
+    run()
+    out = run()
+    assert asked_failing_board() and "sources_resting" not in out
+    monkeypatch.delenv("HOSTED_FAILING_SOURCE_REST")
+    failing["on"] = True
+    for _ in range(8):
+        run()
+        assert asked_failing_board()

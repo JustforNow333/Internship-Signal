@@ -1932,6 +1932,30 @@ def test_unreliable_or_boundary_observations_are_not_absence(
     assert guard.counters["retitled"] == 1
 
 
+def test_a_board_read_only_in_part_never_proves_a_posting_gone(
+    database, catalog, clock, monkeypatch
+) -> None:
+    """A sitemap walk reads early-career addresses only, so a posting renamed
+    or whose page is missing is still listed although not returned."""
+
+    module = importlib.import_module("app.hosted.notification_guard")
+    monkeypatch.setattr(
+        module, "filtered_inventory_prefixes", lambda: ("company:stripe:direct:",)
+    )
+    guard, match_id, withheld = retitle_case(
+        database, catalog, clock, observation={"at": "mid"}
+    )
+    assert withheld == frozenset({match_id})
+    assert guard.counters["reject_requisition_reused"] == 0
+
+
+def test_sitemap_boards_are_known_to_be_read_in_part() -> None:
+    prefixes = ng.filtered_inventory_prefixes()
+
+    assert "company:citi:direct:" in prefixes
+    assert "company:stripe:direct:" not in prefixes
+
+
 @pytest.mark.parametrize("newer", ["direct", "backstop"])
 def test_a_reliable_absence_between_a_retitle_keeps_the_alert(
     database, catalog, clock, newer
@@ -3948,10 +3972,11 @@ def test_a_sent_repeat_withholds_even_beside_a_pending_repeat(database, catalog,
 def test_a_stale_catch_up_elsewhere_leaves_a_deliverable_import_alert_pending(
     database, catalog, clock
 ) -> None:
-    """Diagnostics follow the worker: listing confirmation applies to catch-up only.
+    """Diagnostics follow the worker: an alert that is not held back is sent
+    without a listing check, unlike a catch-up.
 
     User A's pending catch-up item for twin-a has gone stale, so the worker will
-    cancel it; user B's pending import item for the same job stays deliverable.
+    cancel it; user B's new import item for the same job stays deliverable.
     Neither decision changes: both twin-b items are created.
     """
 
@@ -3974,12 +3999,11 @@ def test_a_stale_catch_up_elsewhere_leaves_a_deliverable_import_alert_pending(
             .where(UserJobMatch.user_id == user_id, HostedJob.watcher_job_id == watcher_id)
         )
 
-    with database.session_factory.begin() as db:
-        b_old = match_of(db, second, "twin-a")
-        assert enqueue_import_notifications(db, [b_old], import_run_id=run_id, now=clock()) == 1
-
     clock.advance(days=8)
     now = clock()
+    with database.session_factory.begin() as db:
+        b_old = match_of(db, second, "twin-a")
+        assert enqueue_import_notifications(db, [b_old], import_run_id=run_id, now=now) == 1
     guard = ng.NotificationGuard(MODE_ENFORCED)
     with database.session_factory.begin() as db:
         fresh = db.scalar(select(HostedJob).where(HostedJob.watcher_job_id == "twin-b"))
@@ -4010,6 +4034,61 @@ def test_a_stale_catch_up_elsewhere_leaves_a_deliverable_import_alert_pending(
         )
         assert (a_item.status, a_item.cancellation_reason) == ("cancelled", "job_unconfirmed")
         assert b_item.status == "sent"
+
+
+@pytest.mark.parametrize("change", ["unlisted", "applied", "expired", "none"])
+def test_a_held_back_alert_promises_only_what_the_worker_would_send(
+    database, catalog, clock, change
+) -> None:
+    """A pending alert the worker will drop must not withhold its twin."""
+
+    add_user(database, clock)
+    run(database, catalog, clock, [twin_a()], "a", mode=MODE_ENFORCED)
+    clock.advance(days=15 if change == "expired" else 2)
+    with database.session_factory.begin() as db:
+        job = db.scalar(select(HostedJob).where(HostedJob.watcher_job_id == "twin-a"))
+        if change == "unlisted":
+            job.first_seen_at = clock() - timedelta(days=9)
+            job.last_seen_at = clock() - timedelta(days=8)
+        else:
+            job.last_seen_at = clock()
+        if change == "applied":
+            db.scalar(select(UserJobMatch)).applied_at = clock()
+
+    second = run(database, catalog, clock, [twin_b()], "b", mode=MODE_ENFORCED)
+
+    promised = change == "none"
+    counters = second.notification_guard.counters
+    assert counters["deferred_pending"] == (1 if promised else 0)
+    assert counters["ignored_undeliverable"] == (0 if promised else 1)
+    worker, transport = _worker(database, clock)
+    worker.run()
+    sent = {title for title, status, _batch in item_rows(database) if status == "sent"}
+    assert sent == ({"twin-a", "twin-b"} if promised else {"twin-b"})
+
+
+def test_an_applied_alert_waiting_for_quota_is_not_promised(
+    database, catalog, clock
+) -> None:
+    """Under a day past due, but refused for quota: the worker drops it."""
+
+    add_user(database, clock)
+    run(database, catalog, clock, [twin_a()], "a", mode=MODE_ENFORCED)
+    with database.session_factory.begin() as db:
+        batch = db.scalar(select(HostedNotificationBatch))
+        batch.last_error_code = "resend_daily_quota_exceeded"
+    clock.advance(hours=2)
+    with database.session_factory.begin() as db:
+        db.scalar(select(UserJobMatch)).applied_at = clock()
+
+    second = run(database, catalog, clock, [twin_b()], "b", mode=MODE_ENFORCED)
+
+    assert second.notification_guard.counters["deferred_pending"] == 0
+    assert second.notification_guard.counters["ignored_undeliverable"] == 1
+    worker, _transport = _worker(database, clock)
+    worker.run()
+    sent = {title for title, status, _batch in item_rows(database) if status == "sent"}
+    assert sent == {"twin-b"}
 
 
 HISTORY_TABLES = (

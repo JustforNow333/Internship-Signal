@@ -277,7 +277,7 @@ def test_phase2_migration_creates_postgresql_tables_and_jsonb(
             "SELECT version_num FROM alembic_version"
         ).scalar_one()
     assert source_metadata_type == "jsonb"
-    assert revision == "20261128_0013"
+    assert revision == "20261224_0014"
     database.dispose()
 
 

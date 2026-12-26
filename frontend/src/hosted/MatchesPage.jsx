@@ -2,17 +2,21 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
 import MatchCard from "./MatchCard.jsx";
 import MatchDrawer from "./MatchDrawer.jsx";
-import { ROLE_OPTIONS } from "./constants.js";
+import NoMatchExplanation from "./NoMatchExplanation.jsx";
+import {
+  DEFAULT_FILTERS,
+  FRESHNESS_OPTIONS,
+  companyNames,
+  countWhere,
+  hasRole,
+  matchesFilters,
+  roleOptions,
+  storeFilters,
+  storedFilters,
+  watchedCompanyNames,
+} from "./matchFilters.js";
 import { AsyncPanel, freshnessFor } from "./ui.jsx";
 import { newestFirst } from "./utils.js";
-
-const DEFAULT_FILTERS = {
-  search: "",
-  company: "all",
-  role: "all",
-  location: "all",
-  freshness: "all",
-};
 
 // Active is the workspace's own match list; Saved and Dismissed are loaded
 // from their API views when selected.
@@ -75,12 +79,26 @@ function eligibilityLabels(match, view) {
 
 const IDLE_VIEW = { view: "active", status: "ready", items: [], error: "" };
 
-export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
+export default function MatchesPage({
+  matches,
+  taxonomy,
+  updateMatch,
+  loadMatchView,
+  userId,
+  companies,
+  watchlist,
+  preferences,
+  explainMatches,
+  navigate,
+}) {
   const [view, setView] = useState("active");
   const [viewResource, setViewResource] = useState(IDLE_VIEW);
   // Only the latest view request may write viewResource.
   const viewRequest = useRef(0);
-  const [filters, setFilters] = useState(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState(() => storedFilters(userId));
+  useEffect(() => storeFilters(userId, filters), [userId, filters]);
+  // Why the chosen company or role has no match, once asked.
+  const [explained, setExplained] = useState(null);
   // The drawer shows the current record for this id, never a stale copy.
   const [selectedId, setSelectedId] = useState(null);
   const [actionError, setActionError] = useState("");
@@ -171,34 +189,116 @@ export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
   useEffect(() => {
     if (selectedId && !selectedMatch) setSelectedId(null);
   }, [selectedId, selectedMatch]);
-  // Options come from the selected view, keeping a current selection so the
-  // select never shows a value it has no option for.
-  const optionsFor = (key) =>
-    [
-      ...new Set([
-        ...(view === "active" ? matches : available).map((match) => match[key]),
-        ...(filters[key] === "all" ? [] : [filters[key]]),
-      ]),
-    ].sort();
-  const companies = optionsFor("company");
-  const locations = optionsFor("location");
+  // Every watched company and chosen role is offered with its count in this
+  // view, and a current selection stays listed so the select can show it.
+  const watched = watchedCompanyNames(watchlist, companies);
+  const offeredCompanies = companyNames(watched, available);
+  const companyOptions = companyNames(
+    filters.company === "all" ? watched : [...watched, filters.company],
+    available,
+  );
+  const roles = roleOptions(taxonomy, preferences, available, filters.role);
+  const locations = [
+    ...new Set([
+      ...available.map((match) => match.location),
+      ...(filters.location === "all" ? [] : [filters.location]),
+    ]),
+  ].sort();
   const visible = useMemo(
     () =>
-      newestFirst(available).filter((match) => {
-        const haystack =
-          `${match.title} ${match.company} ${match.location}`.toLowerCase();
-        return (
-          (!filters.search ||
-            haystack.includes(filters.search.toLowerCase())) &&
-          (filters.company === "all" || match.company === filters.company) &&
-          (filters.role === "all" || match.role_id === filters.role) &&
-          (filters.location === "all" || match.location === filters.location) &&
-          (filters.freshness === "all" ||
-            freshnessFor(match.detected_at).id === filters.freshness)
-        );
-      }),
+      newestFirst(available).filter((match) => matchesFilters(match, filters)),
     [available, filters],
   );
+
+  // A remembered company or role that is no longer watched, chosen or present
+  // would hide everything for no visible reason, so it is let go.
+  const companyGone =
+    filters.company !== "all" &&
+    watchlist !== undefined &&
+    !offeredCompanies.includes(filters.company) &&
+    !matches.some((match) => match.company === filters.company);
+  const roleGone =
+    filters.role !== "all" &&
+    Boolean(taxonomy && preferences) &&
+    !roleOptions(taxonomy, preferences, [...available, ...matches]).some(
+      (role) => role.id === filters.role,
+    );
+  useEffect(() => {
+    if (viewStatus !== "ready" || (!companyGone && !roleGone)) return;
+    setFilters((current) => ({
+      ...current,
+      company: companyGone ? "all" : current.company,
+      role: roleGone ? "all" : current.role,
+    }));
+  }, [viewStatus, companyGone, roleGone]);
+
+  // The chosen company or role that has nothing at all in this view.
+  const emptyChoice = (() => {
+    if (viewStatus !== "ready" || visible.length) return null;
+    const { company, role } = filters;
+    if (
+      company !== "all" &&
+      !available.some((match) => match.company === company)
+    ) {
+      const id = (companies || []).find((item) => item.name === company)?.id;
+      return { kind: "company", label: company, query: id && { company_id: id } };
+    }
+    if (role !== "all" && !available.some((match) => hasRole(match, role))) {
+      const label = roles.find((option) => option.id === role)?.name || role;
+      return { kind: "role", label, query: { role } };
+    }
+    return null;
+  })();
+  // A location or freshness window that nothing in this view falls in.
+  const emptyWindow = (() => {
+    if (viewStatus !== "ready" || visible.length || !available.length)
+      return null;
+    const { location, freshness } = filters;
+    const window = FRESHNESS_OPTIONS.find((option) => option.id === freshness);
+    if (
+      window &&
+      !available.some(
+        (match) => freshnessFor(match.detected_at).id === freshness,
+      )
+    )
+      return {
+        title: `No matches for ${window.name}`,
+        hint: "None of these matches were detected in that window. Choose Any time to see them all.",
+      };
+    if (
+      location !== "all" &&
+      !available.some((match) => match.location === location)
+    )
+      return {
+        title: `No matches in ${location}`,
+        hint: "None of these matches are there now. Choose All locations to see them all.",
+      };
+    return null;
+  })();
+  // Only Active is rebuilt by the matching rules; other views hold the user's
+  // own marks, so there is nothing to explain there.
+  const question =
+    view === "active" && explainMatches && emptyChoice?.query
+      ? JSON.stringify(emptyChoice.query)
+      : "";
+  useEffect(() => {
+    if (!question) return undefined;
+    let current = true;
+    setExplained({ question, status: "loading" });
+    Promise.resolve()
+      .then(() => explainMatches(JSON.parse(question)))
+      .then((explanation) => {
+        if (current)
+          setExplained({ question, status: "ready", explanation });
+      })
+      .catch(() => {
+        if (current) setExplained({ question, status: "error" });
+      });
+    return () => {
+      current = false;
+    };
+    // A saved preference or watchlist change can change the answer.
+  }, [question, explainMatches, matches, preferences, watchlist]);
   const filtersActive = Object.entries(filters).some(
     ([key, value]) => value !== DEFAULT_FILTERS[key],
   );
@@ -427,9 +527,12 @@ export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
               value={filters.company}
               onChange={(event) => update("company", event.target.value)}
             >
-              <option value="all">All companies</option>
-              {companies.map((company) => (
-                <option key={company}>{company}</option>
+              <option value="all">All companies ({available.length})</option>
+              {companyOptions.map((company) => (
+                <option key={company} value={company}>
+                  {company} (
+                  {countWhere(available, (match) => match.company === company)})
+                </option>
               ))}
             </select>
           </label>
@@ -440,10 +543,11 @@ export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
               value={filters.role}
               onChange={(event) => update("role", event.target.value)}
             >
-              <option value="all">All roles</option>
-              {ROLE_OPTIONS.map((role) => (
+              <option value="all">All roles ({available.length})</option>
+              {roles.map((role) => (
                 <option key={role.id} value={role.id}>
-                  {role.name}
+                  {role.name} (
+                  {countWhere(available, (match) => hasRole(match, role.id))})
                 </option>
               ))}
             </select>
@@ -455,9 +559,13 @@ export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
               value={filters.location}
               onChange={(event) => update("location", event.target.value)}
             >
-              <option value="all">All locations</option>
+              <option value="all">All locations ({available.length})</option>
               {locations.map((location) => (
-                <option key={location}>{location}</option>
+                <option key={location} value={location}>
+                  {location} (
+                  {countWhere(available, (match) => match.location === location)}
+                  )
+                </option>
               ))}
             </select>
           </label>
@@ -468,10 +576,17 @@ export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
               value={filters.freshness}
               onChange={(event) => update("freshness", event.target.value)}
             >
-              <option value="all">Any time</option>
-              <option value="just">Just detected</option>
-              <option value="today">New today</option>
-              <option value="older">Older</option>
+              <option value="all">Any time ({available.length})</option>
+              {FRESHNESS_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name} (
+                  {countWhere(
+                    available,
+                    (match) => freshnessFor(match.detected_at).id === option.id,
+                  )}
+                  )
+                </option>
+              ))}
             </select>
           </label>
         </div>
@@ -551,19 +666,43 @@ export default function MatchesPage({ matches, updateMatch, loadMatchView }) {
           ))
         ) : (
           <div className="empty-card large-empty">
-            <EmptyState
-              glyph="⌕"
-              title={
-                available.length
-                  ? "No matches fit these filters"
-                  : viewConfig.emptyTitle
-              }
-              hint={
-                available.length
-                  ? "Try clearing a filter or searching for a broader term."
-                  : viewConfig.emptyHint
-              }
-            />
+            {question ? (
+              <NoMatchExplanation
+                kind={emptyChoice.kind}
+                label={emptyChoice.label}
+                status={
+                  explained?.question === question ? explained.status : "loading"
+                }
+                explanation={
+                  explained?.question === question
+                    ? explained.explanation
+                    : undefined
+                }
+                onOpenWatchlist={
+                  navigate && (() => navigate("/app/watchlist"))
+                }
+              />
+            ) : (
+              <EmptyState
+                glyph="⌕"
+                title={
+                  emptyChoice
+                    ? `No ${view === "active" ? "" : `${viewConfig.label.toLowerCase()} `}matches for ${emptyChoice.label}`
+                    : emptyWindow
+                      ? emptyWindow.title
+                      : available.length
+                        ? "No matches fit these filters"
+                        : viewConfig.emptyTitle
+                }
+                hint={
+                  emptyWindow && !emptyChoice
+                    ? emptyWindow.hint
+                    : available.length
+                      ? "Try clearing a filter or searching for a broader term."
+                      : viewConfig.emptyHint
+                }
+              />
+            )}
             {filtersActive && (
               <button onClick={() => setFilters(DEFAULT_FILTERS)}>
                 Clear filters

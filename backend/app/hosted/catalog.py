@@ -15,6 +15,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.app.dedupe import norm_company
+from internship_signal.domain.employer_industries import industry_labels, industry_of
 from watcher.config import CompanyCfg, WatcherConfig, load_watchlist
 from watcher.sources.registry import DIRECT_ATS, DIRECT_PRACTICAL_PARTIAL_ATS
 
@@ -31,6 +32,8 @@ class PublicCompany:
     aliases: tuple[str, ...]
     coverage: str
     selectable: bool
+    # What the employer does; separate from the profession of any posting.
+    industry: str = ""
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -39,6 +42,8 @@ class PublicCompany:
             "aliases": list(self.aliases),
             "coverage": self.coverage,
             "selectable": self.selectable,
+            "industry": self.industry,
+            "industry_label": industry_labels().get(self.industry, ""),
         }
 
 
@@ -120,4 +125,5 @@ def _public_company(company: CompanyCfg, has_backstop: bool) -> PublicCompany:
         aliases=aliases,
         coverage=coverage,
         selectable=selectable,
+        industry=industry_of(company.name),
     )

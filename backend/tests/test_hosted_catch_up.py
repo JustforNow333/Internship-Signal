@@ -1195,7 +1195,7 @@ def test_migration_keeps_existing_notifications_and_queues_nothing(
         with database.engine.connect() as connection:
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "20261128_0013"
+            ) == "20261224_0014"
     finally:
         database.engine.dispose()
         command.upgrade(alembic, "head")
@@ -1213,6 +1213,7 @@ def observe(
     at: datetime,
     succeeded: bool = True,
     complete: bool | None = True,
+    rows: int = 1,
 ) -> None:
     """Record one import run in which ``source_key`` reported this outcome."""
 
@@ -1243,7 +1244,7 @@ def observe(
                 attempted=True,
                 succeeded=succeeded,
                 complete=complete if succeeded else None,
-                rows_returned=1 if succeeded else None,
+                rows_returned=rows if succeeded else None,
             )
         )
 
@@ -1338,6 +1339,34 @@ def test_failed_or_incomplete_collections_never_prove_a_posting_gone(
     onboard(account(hosted), "google")
 
     assert queued_titles(hosted) == ["Temporarily Missing"]
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "included"),
+    [
+        (40, 0, True),    # a board that had postings suddenly lists none
+        (200, 5, True),   # or a small fraction of them
+        (200, 150, False),
+        (0, 0, False),    # a board with no productive history may be empty
+    ],
+    ids=["zero-after-rows", "collapsed", "modest-drop", "never-productive"],
+)
+def test_an_unbelievable_full_result_does_not_prove_a_posting_gone(
+    hosted, before, after, included
+) -> None:
+    add_job(
+        hosted,
+        title="Missing From The Latest Result",
+        posting_date=days_ago(5),
+        last_seen_at=NOW - timedelta(days=2),
+        source_key=GOOGLE_SOURCE,
+    )
+    observe(hosted, at=NOW - timedelta(days=3), rows=before)
+    observe(hosted, at=NOW - timedelta(hours=2), rows=after)
+
+    onboard(account(hosted), "google")
+
+    assert queued_titles(hosted) == (["Missing From The Latest Result"] if included else [])
 
 
 def test_a_recovered_source_makes_its_postings_eligible_again(hosted) -> None:

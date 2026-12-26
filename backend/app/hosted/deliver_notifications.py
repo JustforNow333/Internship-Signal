@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from contextlib import suppress
@@ -23,6 +24,18 @@ def _limit(value: str) -> int:
             f"limit must be between {MIN_LIMIT} and {MAX_LIMIT}"
         )
     return parsed
+
+
+# Resend's free plan allows 100 emails a UTC day and 3,000 a month, shared with
+# account verification and password reset. This caps alerts only; nothing
+# reserves the rest for account email.
+DAILY_SEND_LIMIT_ENV = "HOSTED_NOTIFICATION_DAILY_SEND_LIMIT"
+DEFAULT_DAILY_SEND_LIMIT = 80
+
+
+def daily_send_limit() -> int:
+    value = os.getenv(DAILY_SEND_LIMIT_ENV, "").strip()
+    return int(value) if value.isascii() and value.isdigit() else DEFAULT_DAILY_SEND_LIMIT
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,6 +59,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             database,
             configured_notification_transport(settings),
             settings.public_frontend_url,
+            daily_send_limit=daily_send_limit(),
         )
         summary = worker.run(limit=args.limit)
     except (ValueError, RuntimeError):

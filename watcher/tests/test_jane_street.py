@@ -162,7 +162,6 @@ def test_empty_inventory_is_a_clean_terminal_result():
         pytest.param(lambda rec: rec.update(availability=None), id="no_availability"),
         pytest.param(lambda rec: rec.update(city=""), id="blank_city"),
         pytest.param(lambda rec: rec.update(team=None), id="no_team"),
-        pytest.param(lambda rec: rec.update(duration=None), id="no_duration"),
         pytest.param(lambda rec: rec.update(overview=""), id="blank_overview"),
         pytest.param(lambda rec: rec.update(min_salary=100000), id="numeric_salary"),
         pytest.param(lambda rec: rec.update(min_salary=None), id="one_sided_salary"),
@@ -179,6 +178,38 @@ def test_malformed_inventory_records_fail_closed(corrupt):
 
     with pytest.raises(SourceSchemaError):
         src.fetch(company())
+
+
+def test_an_internship_without_a_duration_still_fails_closed():
+    def mutate(url, payload, _call):
+        if url == INVENTORY_URL:
+            payload[1]["duration"] = None
+        return payload
+
+    src, _calls = source(mutate=mutate)
+
+    with pytest.raises(SourceSchemaError):
+        src.fetch(company())
+
+
+@pytest.mark.parametrize("duration", [None, "", "   "], ids=["null", "empty", "blank"])
+def test_a_full_time_posting_without_a_duration_is_retained(duration):
+    """The live inventory publishes full-time roles with a null duration; one
+    of them once withheld every other posting. Only internships need a
+    duration, to be matched against the closed-programme overlay."""
+
+    def mutate(url, payload, _call):
+        if url == INVENTORY_URL:
+            payload[0]["duration"] = duration
+        return payload
+
+    src, _calls = source(mutate=mutate)
+    rows = src.fetch(company())
+
+    assert len(rows) == 2
+    assert rows[0]["extra"]["duration"] == ""
+    assert rows[0]["extra"]["active"] is True
+    assert src.last_health_diagnostics.complete is True
 
 
 @pytest.mark.parametrize(

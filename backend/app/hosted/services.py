@@ -26,6 +26,9 @@ class HostedServices:
     # Time source for per-email send allowances. ``None`` selects the database's
     # ``clock_timestamp()`` on PostgreSQL (production); tests inject a fixed one.
     email_limit_time: Callable[[], datetime] | None = None
+    # Last read of which employers' sources cannot be believed, and when.
+    company_health: tuple[datetime, frozenset[str]] | None = None
+    company_families: tuple[datetime, dict[str, tuple[str, ...]]] | None = None
 
     @classmethod
     def build(

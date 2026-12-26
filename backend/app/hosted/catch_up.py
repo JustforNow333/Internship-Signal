@@ -29,8 +29,11 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, exists, not_, select
+from sqlalchemy import and_, exists, not_, or_, select, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session
+
+from internship_signal.domain.roles import EXPANDED_ROLE_ID
 
 from .match_service import CHUNK_SIZE, is_recent_opening
 from .models import (
@@ -43,6 +46,7 @@ from .models import (
     UserJobMatch,
     UserPreference,
 )
+from .source_coverage import suspect_result
 from .notification_enqueue import DELIVERY_FREQUENCIES, enqueue_catch_up_items
 from .notification_guard import MODE_OFF, NotificationGuard, notification_guard_mode
 
@@ -62,7 +66,8 @@ def listing_confirmed(now: datetime):
 
     Only a successful, complete observation of the source that owns the job,
     made after the job was last seen, proves the posting gone; failed,
-    incomplete, and unknown-completeness collections never do.
+    incomplete, and unknown-completeness collections never do, and neither does
+    an empty or collapsed result the source's history contradicts.
     """
 
     proven_gone = exists().where(
@@ -70,6 +75,7 @@ def listing_confirmed(now: datetime):
         HostedSourceObservation.succeeded.is_(True),
         HostedSourceObservation.complete.is_(True),
         HostedSourceObservation.observed_at > HostedJob.last_seen_at,
+        not_(suspect_result()),
     )
     return and_(
         HostedJob.last_seen_at >= now - UNCONFIRMED_LISTING_MAX_AGE,
@@ -273,10 +279,22 @@ def _resolve(
         guard=guard,
     )
 
+    # A posting stored only for tracks this user has not chosen says nothing
+    # about whether the company's collection has reached them.
+    theirs = HostedJob.role_id != EXPANDED_ROLE_ID
+    if preferences.role_tracks:
+        theirs = or_(
+            theirs,
+            type_coerce(HostedJob.role_tracks, JSONB).has_any(
+                array(sorted(preferences.role_tracks))
+            ),
+        )
     stored_companies = set(
         db.scalars(
             select(HostedJob.company_id)
-            .where(HostedJob.company_id.in_(sorted({r.company_id for r in live})))
+            .where(
+                HostedJob.company_id.in_(sorted({r.company_id for r in live})), theirs
+            )
             .distinct()
         )
     )

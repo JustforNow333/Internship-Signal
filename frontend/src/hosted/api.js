@@ -170,6 +170,7 @@ export function createHttpHostedApi({
         method: "POST",
         body: JSON.stringify(input),
       }),
+    getTaxonomy: () => call("/api/taxonomy"),
     getPreferences: () => call("/api/preferences"),
     updatePreferences: (input) =>
       call("/api/preferences", {
@@ -189,6 +190,9 @@ export function createHttpHostedApi({
     getMatchView: (view) => loadAllPages(getMatchPage, view),
     getMatch: (id) =>
       call(`/api/matches/${encodeURIComponent(id)}`).then(normalizeMatch),
+    // Why one company or one role has no match.
+    explainMatches: (scope) =>
+      call(`/api/match-explanation?${new URLSearchParams(scope)}`),
     updateMatch: (id, changes) =>
       call(`/api/matches/${encodeURIComponent(id)}`, {
         method: "PATCH",
@@ -254,6 +258,7 @@ export function createMockHostedApi({
   // would: the deleted session is no longer authenticated.
   const PUBLIC_KEYS = new Set([
     "companies",
+    "taxonomy",
     "signup",
     "login",
     "forgotPassword",
@@ -317,6 +322,18 @@ export function createMockHostedApi({
   return {
     mode: "mock",
     listCompanies: () => respond("companies", state.companies),
+    explainMatches: (scope) =>
+      respond("explainMatches", {
+        scope: scope.role ? "role" : "company",
+        watched: true,
+        paused: false,
+        recent_openings_enabled: true,
+        open_postings: 0,
+        matched: 0,
+        dismissed: 0,
+        blocked: {},
+        elsewhere: null,
+      }),
     getMe: () =>
       respond("me", {
         ...state.me,
@@ -350,6 +367,8 @@ export function createMockHostedApi({
     resetPassword: () => respond("resetPassword", { accepted: true }),
     resendVerification: () => respond("resendVerification", { accepted: true }),
     verifyEmail: () => respond("verifyEmail", { accepted: true }),
+    getTaxonomy: () =>
+      respond("taxonomy", state.taxonomy || { expanded: false, families: [] }),
     getPreferences: () => respond("preferences", state.preferences),
     updatePreferences: (input) => {
       state.preferences = { ...state.preferences, ...clone(input) };

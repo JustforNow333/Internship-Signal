@@ -8,6 +8,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from html import unescape
 from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import urlencode, urljoin, urlsplit
@@ -25,10 +26,20 @@ from watcher.sources.parsing import page_fingerprint
 from watcher.sources.retry import DEFAULT_MAX_ATTEMPTS, http_retry_delay
 from watcher.sources.rows import make_row
 from watcher.sources.sanitize import html_to_text
+from watcher.sources.sitemap import sitemap_locations
 from watcher.sources.transport import get_json_response, get_text_response
 
 DEFAULT_PAGE_SIZE = 16
 DEFAULT_MAX_PAGES = 100
+DEFAULT_MAX_JOB_PAGES = 250
+SITEMAP_LISTING = "sitemap"
+_LOCALE_SEGMENT = re.compile(r"[a-z]{2}(?:[-_][a-z]{2})?", re.IGNORECASE)
+_IDENTITY_CONFLICT = "job_identity_conflict"
+_EARLY_CAREER_SLUG = re.compile(
+    r"(?<![a-z])(?:intern(?:ship)?s?|co-?op|(?:under|post)?graduates?|students?"
+    r"|apprentice(?:ship)?s?|trainees?|placement|summer-(?:analyst|associate)"
+    r"|early-careers?|new-grad|campus)(?![a-z])"
+)
 _REFERENCE_CODE = re.compile(r"JR-[A-Z0-9-]+", re.IGNORECASE)
 # Concrete access interstitials only. "security check" is deliberately absent:
 # it is a UK clearance level named in ordinary defence and aerospace postings.
@@ -77,6 +88,11 @@ class _Listing:
     href: str
     location: str = ""
     date_label: str = ""
+    early_career: bool = False
+
+
+class _IdentityConflict(SourceSchemaError):
+    """A job page that says it is a different posting from the one requested."""
 
 
 @dataclass(frozen=True)
@@ -95,6 +111,12 @@ class TalentBrewSource(DirectDiagnosticsMixin):
     ``/search-jobs/results``. Its ``results`` member is a platform-owned HTML
     fragment with pagination metadata and stable posting IDs; official detail
     pages add schema.org JobPosting JSON-LD and labelled job facts.
+
+    ``talentbrew_listing: sitemap`` enumerates ``/sitemap.xml`` instead and
+    reads the job pages whose title slug is early-career. It exists because
+    several tenants' robots.txt disallows ``/search-jobs/``, and because a
+    configured category that a tenant has retired makes the search answer with
+    a zero that looks like an empty board.
     """
 
     name = "talentbrew"
@@ -109,6 +131,7 @@ class TalentBrewSource(DirectDiagnosticsMixin):
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         page_size: int = DEFAULT_PAGE_SIZE,
         max_pages: int = DEFAULT_MAX_PAGES,
+        max_job_pages: int = DEFAULT_MAX_JOB_PAGES,
     ) -> None:
         if not 1 <= max_attempts <= DEFAULT_MAX_ATTEMPTS:
             raise ValueError("max_attempts is outside the supported retry bound")
@@ -123,6 +146,9 @@ class TalentBrewSource(DirectDiagnosticsMixin):
         self._max_attempts = max_attempts
         self.page_size = page_size
         self.max_pages = max_pages
+        if not 1 <= max_job_pages <= DEFAULT_MAX_JOB_PAGES:
+            raise ValueError("max_job_pages is outside the supported safeguard")
+        self.max_job_pages = max_job_pages
         self.last_response_metadata: dict[str, object] = {}
         self.last_diagnostics = TalentBrewDiagnostics()
         self._reset_diagnostics()
@@ -179,6 +205,8 @@ class TalentBrewSource(DirectDiagnosticsMixin):
 
     def fetch(self, company: CompanyCfg) -> list[dict]:
         self._reset_diagnostics()
+        if company.talentbrew_listing == SITEMAP_LISTING:
+            return self._fetch_sitemap(company)
         listings: list[_Listing] = []
         seen_ids: set[str] = set()
         seen_pages: set[str] = set()
@@ -234,6 +262,63 @@ class TalentBrewSource(DirectDiagnosticsMixin):
                 )
         raise AssertionError("unreachable TalentBrew pagination state")
 
+    def _fetch_sitemap(self, company: CompanyCfg) -> list[dict]:
+        host, site = _site_config(company)
+        self._listing_pages_requested += 1
+        sitemap = self._fetch_text(f"https://{host}/sitemap.xml")
+        try:
+            listings = _sitemap_listings(sitemap, host, site)
+        except SourceSchemaError:
+            self._snapshot()
+            raise
+        if not listings:
+            # An error page or an index file is not evidence of an empty board.
+            self._snapshot()
+            raise SourceSchemaError(
+                "talentbrew sitemap lists no job pages for the configured site"
+            )
+        self._raw_postings_seen = len(listings)
+        candidates = [listing for listing in listings if listing.early_career]
+        rows: list[dict] = []
+        missing = unreadable = unavailable = conflicting = 0
+        tolerated = max(2, len(candidates) // 10)
+        for listing in candidates[: self.max_job_pages]:
+            try:
+                rows.append(self._detail(listing, company))
+            except SourceFetchError as exc:
+                if exc.status_code in (404, 410):
+                    missing += 1  # removed since the sitemap was built
+                    continue
+                # A refusal, a challenge or a rate limit stops the source. A
+                # page that stays down costs only itself, up to a point.
+                if not exc.retryable or exc.status_code == 429:
+                    raise
+                unavailable += 1
+                if unavailable > tolerated:
+                    raise
+            except _IdentityConflict:
+                conflicting += 1
+            except SourceSchemaError:
+                unreadable += 1
+        if candidates and not rows:
+            self._snapshot()
+            raise SourceSchemaError(
+                "talentbrew could not read any job page listed in the sitemap"
+            )
+        # On a small board, two removed pages may be most of it.
+        many_missing = missing > min(tolerated, len(candidates) // 2)
+        if unreadable:
+            self._record_parse_diagnostics(0, unreadable, ("unreadable_job_page",))
+        self._finish(
+            rows,
+            incomplete=bool(unreadable or unavailable or conflicting) or many_missing,
+            truncated=len(candidates) > self.max_job_pages,
+            reason_codes=(("job_pages_missing",) if many_missing else ())
+            + (("job_pages_unavailable",) if unavailable else ())
+            + ((_IDENTITY_CONFLICT,) if conflicting else ()),
+        )
+        return rows
+
     def parse(self, payload: Any, company: CompanyCfg) -> list[dict]:
         self._reset_diagnostics()
         page = self._search_page(payload, company)
@@ -275,12 +360,30 @@ class TalentBrewSource(DirectDiagnosticsMixin):
         return page
 
     def _details(self, listings: list[_Listing], company: CompanyCfg) -> list[dict]:
-        rows = [self._detail(listing, company) for listing in listings]
-        self._finish(rows)
+        rows: list[dict] = []
+        conflict: _IdentityConflict | None = None
+        for listing in listings:
+            try:
+                rows.append(self._detail(listing, company))
+            except _IdentityConflict as exc:
+                conflict = exc
+        if conflict is not None and not rows:
+            self._snapshot()
+            raise conflict
+        self._finish(
+            rows,
+            incomplete=conflict is not None,
+            reason_codes=(_IDENTITY_CONFLICT,) if conflict is not None else (),
+        )
         return rows
 
     def _detail(self, listing: _Listing, company: CompanyCfg) -> dict:
-        host, site, _category_id, category_name = _required_config(company)
+        host, site = _site_config(company)
+        category_name = (
+            ""
+            if company.talentbrew_listing == SITEMAP_LISTING
+            else _required_config(company)[3]
+        )
         listing_url = urljoin(f"https://{host}/", listing.href)
         self._detail_pages_requested += 1
         try:
@@ -291,7 +394,14 @@ class TalentBrewSource(DirectDiagnosticsMixin):
                     error_code="html_challenge",
                     retryable=False,
                 )
-            data, facts = _detail_data(html)
+            data, facts, block_id = _detail_data(html)
+            named = _named_postings(data, host)
+            if block_id:
+                named.add(block_id)
+            if named - {listing.posting_id}:
+                raise _IdentityConflict(
+                    f"talentbrew detail {listing.posting_id} describes another posting"
+                )
         except SourceFetchError as exc:
             raise SourceFetchError(
                 f"talentbrew detail {listing.posting_id} failed: {exc}",
@@ -301,6 +411,8 @@ class TalentBrewSource(DirectDiagnosticsMixin):
                 response_metadata=exc.response_metadata,
                 attempt_count=exc.attempt_count,
             ) from exc
+        except _IdentityConflict:
+            raise
         except SourceSchemaError as exc:
             self._snapshot()
             raise SourceSchemaError(
@@ -410,30 +522,40 @@ class TalentBrewSource(DirectDiagnosticsMixin):
         self.last_diagnostics = TalentBrewDiagnostics()
         self._begin_direct_diagnostics()
 
-    def _finish(self, rows: list[dict]) -> None:
+    def _finish(
+        self,
+        rows: list[dict],
+        *,
+        incomplete: bool = False,
+        truncated: bool = False,
+        reason_codes: tuple[str, ...] = (),
+    ) -> None:
         self._valid_rows_retained = len(rows)
+        self._walk_outcome = (incomplete, truncated, reason_codes)
         self._snapshot()
         self._publish_health_diagnostics(rows)
 
     def _publish_health_diagnostics(self, rows: list[dict]) -> None:
         """Publish the shared health contract from TalentBrew's own counters.
 
-        Pagination is validated strictly and raises rather than returning a
-        partial board, so a completed fetch is always complete. Duplicate
-        listings across pages are expected and never degrade the collection; a
-        recovered transport retry does.
+        Search pagination is validated strictly and raises rather than returning
+        a partial board, so a completed search is always complete. A sitemap
+        walk can finish with unreadable or unvisited job pages, and says so.
+        Duplicate listings across pages are expected and never degrade the
+        collection; a recovered transport retry does.
         """
 
+        incomplete, truncated, reason_codes = self._walk_outcome
         self._finish_direct_diagnostics(
             rows,
             duplicate_row_count=self._duplicate_postings_skipped,
             failed_request_count=self._retry_attempts,
-            incomplete=False,
-            degraded=bool(self._retry_attempts),
-            complete=True,
-            reason_codes=(
-                ("request_retry_recovered",) if self._retry_attempts else ()
-            ),
+            incomplete=incomplete,
+            truncated=truncated,
+            degraded=bool(self._retry_attempts) or incomplete or truncated,
+            complete=not (incomplete or truncated),
+            reason_codes=reason_codes
+            + (("request_retry_recovered",) if self._retry_attempts else ()),
         )
 
     def _snapshot(self) -> None:
@@ -562,7 +684,7 @@ def _posting_href(href: str, host: str, site: str, posting_id: str) -> bool:
         or parsed.fragment
     ):
         return False
-    segments = [segment for segment in parsed.path.split("/") if segment]
+    segments = _path_segments(parsed.path)
     return (
         len(segments) >= 2
         and segments[-2] == site
@@ -574,6 +696,9 @@ class _DetailParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.json_scripts: list[str] = []
+        self.job_block: dict[str, str] = {}
+        self.job_date = ""
+        self._date_span = False
         self._script: list[str] | None = None
         self._fact: dict[str, str] | None = None
         self._fact_field = ""
@@ -581,6 +706,10 @@ class _DetailParser(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         values = {key: value or "" for key, value in attrs}
+        if values.get("data-selector-name") == "jobdetails" and values.get("data-tm-job-name"):
+            self.job_block = values
+        if tag == "span" and "job-date" in values.get("class", "").split():
+            self._date_span = True
         if tag == "script" and values.get("type", "").casefold() == "application/ld+json":
             self._script = []
         elif tag == "p":
@@ -596,10 +725,14 @@ class _DetailParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._script is not None:
             self._script.append(data)
+        if self._date_span:
+            self.job_date += data
         if self._fact is not None and self._fact_field:
             self._fact[self._fact_field] = self._fact.get(self._fact_field, "") + data
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "span":
+            self._date_span = False
         if tag == "script" and self._script is not None:
             self.json_scripts.append("".join(self._script))
             self._script = None
@@ -613,9 +746,12 @@ class _DetailParser(HTMLParser):
             self._fact = None
 
 
-def _detail_data(html: str) -> tuple[dict[str, Any], dict[str, str]]:
+def _detail_data(html: str) -> tuple[dict[str, Any], dict[str, str], str]:
+    """The page's posting data, labelled facts and job-module posting ID."""
+
     parser = _DetailParser()
     parser.feed(html)
+    block_id = parser.job_block.get("data-job-id", "").strip()
     for script in parser.json_scripts:
         try:
             # ``strict=False`` only tolerates raw control characters inside
@@ -634,8 +770,146 @@ def _detail_data(html: str) -> tuple[dict[str, Any], dict[str, str]]:
             ):
                 if not item.get("title"):
                     raise SourceSchemaError("talentbrew JobPosting JSON-LD lacks a title")
-                return item, parser.facts
+                return item, parser.facts, block_id
+    # Only a page that publishes no structured data at all is read from its
+    # rendered job block; broken structured data stays a failure.
+    if not parser.json_scripts:
+        rendered = _rendered_job(html, parser)
+        if rendered is not None:
+            return rendered, parser.facts, block_id
     raise SourceSchemaError("talentbrew detail lacks valid JobPosting JSON-LD")
+
+
+def _rendered_job(html: str, parser: _DetailParser) -> dict[str, Any] | None:
+    """The platform's job-details module, shaped like its JSON-LD."""
+
+    block = parser.job_block
+    description = _inner_html(html, "ats-description")
+    title = block.get("data-tm-job-name", "").strip()
+    if not title or not description:
+        return None
+    posted = re.sub(r"(?i)^\s*date posted\s*|\.", "", parser.job_date).strip()
+    posted = posted.replace("Sept ", "Sep ")
+    location = block.get("data-tm-job-location", "").strip()
+    return {
+        "title": title,
+        "description": description,
+        "datePosted": _date(posted),
+        "jobLocation": [{"address": {"addressLocality": location}}],
+        "occupationalCategory": block.get("data-tm-job-category", "").strip(),
+    }
+
+
+def _inner_html(html: str, class_name: str) -> str:
+    """The contents of the first ``div`` carrying ``class_name``, if it closes."""
+
+    opening = re.search(
+        r'<div\b[^>]*\bclass="(?:[^"]*\s)?' + re.escape(class_name) + r'(?:\s[^"]*)?"[^>]*>',
+        html,
+    )
+    if not opening:
+        return ""
+    depth = 1
+    for tag in re.compile(r"<(/?)div\b[^>]*>", re.IGNORECASE).finditer(html, opening.end()):
+        depth += -1 if tag.group(1) else 1
+        if not depth:
+            return html[opening.end() : tag.start()].strip()
+    return ""
+
+
+def _site_config(company: CompanyCfg) -> tuple[str, str]:
+    values = (
+        str(company.talentbrew_host or "").strip().casefold(),
+        str(company.talentbrew_site_id or "").strip(),
+    )
+    if not all(values):
+        raise SourceError(f"talentbrew configuration is incomplete for {company.name}")
+    return values
+
+
+def _path_segments(path: str) -> list[str]:
+    return [segment for segment in path.split("/") if segment]
+
+
+def _sitemap_listings(text: str, host: str, site: str) -> list[_Listing]:
+    """Return this site's job pages, ``[/locale]/job/city/title/site/id``.
+
+    One listing a posting. It is early-career when any language's title slug
+    says so, and it is read from its unprefixed page where there is one.
+    """
+
+    pages: dict[str, list[tuple[bool, str, str]]] = {}
+    for url in sitemap_locations(text):
+        try:
+            parsed = urlsplit(url)
+            port = parsed.port
+        except ValueError:
+            continue
+        segments = _path_segments(parsed.path)
+        localised = len(segments) == 6 and bool(_LOCALE_SEGMENT.fullmatch(segments[0]))
+        job = segments[1:] if localised else segments
+        if (
+            parsed.scheme not in {"http", "https"}
+            or (parsed.hostname or "") != host
+            or port not in (None, 443 if parsed.scheme == "https" else 80)
+            or parsed.username is not None
+            or parsed.query
+            or parsed.fragment
+            or len(job) != 5
+            or job[0] != "job"
+            or job[3] != site
+            or not job[4].isdigit()
+        ):
+            continue
+        pages.setdefault(job[4], []).append(
+            (localised, "/" + "/".join(segments), job[2])
+        )
+    listings = []
+    for posting_id, variants in pages.items():
+        _localised, href, slug = min(variants, key=lambda variant: variant[0])
+        listings.append(
+            _Listing(
+                posting_id=posting_id,
+                title=slug.replace("-", " "),
+                href=href,
+                early_career=any(
+                    _EARLY_CAREER_SLUG.search(variant[2].casefold()) for variant in variants
+                ),
+            )
+        )
+    return listings
+
+
+def _named_postings(data: dict[str, Any], host: str) -> set[str]:
+    """Posting IDs the structured data's own URLs name on this careers host.
+
+    Only a job-page address, ``.../site/id``, on the same host (with or without
+    ``www.``) names a posting. A translated or renamed title, a trailing slash
+    or a query leaves the ID alone, and an apply link elsewhere names nothing.
+    """
+
+    named: set[str] = set()
+    entity = data.get("mainEntityOfPage")
+    for value in (
+        data.get("url"),
+        data.get("@id"),
+        entity.get("@id") if isinstance(entity, dict) else entity,
+    ):
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            parsed = urlsplit(urljoin(f"https://{host}/", value.strip()))
+        except ValueError:
+            continue
+        segments = _path_segments(parsed.path)
+        if (
+            (parsed.hostname or "").removeprefix("www.") == host.removeprefix("www.")
+            and len(segments) >= 4
+            and segments[-1].isdigit()
+            and segments[-2].isdigit()
+        ):
+            named.add(segments[-1])
+    return named
 
 
 def _required_config(company: CompanyCfg) -> tuple[str, str, str, str]:
@@ -682,7 +956,7 @@ def _canonical_url(
         parsed = urlsplit(candidate)
     except ValueError:
         parsed = urlsplit(fallback)
-    segments = [segment for segment in parsed.path.split("/") if segment]
+    segments = _path_segments(parsed.path)
     if (
         parsed.scheme.casefold() != "https"
         or (parsed.hostname or "").casefold() != host
@@ -698,7 +972,9 @@ def _date(value: Any) -> str:
     raw = str(value or "").strip()
     if not raw:
         return ""
-    for pattern in ("%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%m/%d/%Y", "%d/%m/%Y"):
+    for pattern in (
+        "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%m/%d/%Y", "%d/%m/%Y", "%b %d, %Y", "%B %d, %Y",
+    ):
         try:
             return datetime.strptime(raw, pattern).date().isoformat()
         except ValueError:
