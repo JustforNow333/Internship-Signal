@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
+import { CompanyFilterSelects, useCompanyFilters } from "./CompanyFilters.jsx";
 import { CompanyMark } from "./ui.jsx";
 
 export default function CompanyCatalog({
@@ -7,16 +7,10 @@ export default function CompanyCatalog({
   selectedIds,
   onToggle,
   heading = "Supported companies",
+  taxonomy,
 }) {
-  const [query, setQuery] = useState("");
-  const visible = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return needle
-      ? companies.filter((company) =>
-          company.name.toLowerCase().includes(needle),
-        )
-      : companies;
-  }, [companies, query]);
+  const filters = useCompanyFilters(companies, taxonomy);
+  const { query, setQuery, visible } = filters;
 
   return (
     <section
@@ -52,6 +46,7 @@ export default function CompanyCatalog({
           )}
         </label>
       </div>
+      <CompanyFilterSelects filters={filters} total={companies.length} />
       {visible.length ? (
         <div className="company-list">
           {visible.map((company) => {
@@ -65,6 +60,9 @@ export default function CompanyCatalog({
                 <CompanyMark company={company} />
                 <div className="company-identity">
                   <h3>{company.name}</h3>
+                  {company.industry_label && (
+                    <p className="company-industry">{company.industry_label}</p>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -98,7 +96,11 @@ export default function CompanyCatalog({
         <EmptyState
           glyph="⌕"
           title="No supported companies match your search"
-          hint="Try a shorter name, or clear the search to browse the full catalog."
+          hint={
+            filters.narrowed
+              ? "No company in this view. Clear a filter, or try a shorter name."
+              : "Try a shorter name, or clear the search to browse the full catalog."
+          }
         />
       )}
     </section>

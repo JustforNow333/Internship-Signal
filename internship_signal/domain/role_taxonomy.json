@@ -1,0 +1,998 @@
+{
+  "version": 1,
+  "families": [
+    {
+      "id": "technology",
+      "label": "Software, data & product"
+    },
+    {
+      "id": "finance",
+      "label": "Finance",
+      "blocked_by": [
+        "\\b(?:engineer|engineering|developer|programmer|software|swe|architect|technician)\\b",
+        "\\b(?:administrative|executive) assistant\\b|\\badministrative support\\b|\\breceptionist\\b",
+        "\\b(?:legal|counsel|attorney|paralegal)\\b",
+        "\\bdata scien(?:ce|tist)\\b",
+        "\\b(?:marketing|recruit(?:er|ing|ment)?|talent acquisition|human resources)\\b",
+        "\\bsecurity (?:analyst|intern(?:ship)?)\\b"
+      ]
+    },
+    {
+      "id": "marketing",
+      "label": "Marketing & communications",
+      "blocked_by": [
+        "\\b(?:engineer|engineering|developer|programmer|software|swe|architect|technician)\\b",
+        "\\b(?:administrative|executive) assistant\\b|\\badministrative support\\b|\\breceptionist\\b",
+        "\\b(?:legal|counsel|attorney|paralegal)\\b"
+      ]
+    },
+    {
+      "id": "engineering",
+      "label": "Engineering",
+      "blocked_by": [
+        "\\btechnician\\b",
+        "\\b(?:software|swe|developer|programmer|devops|full[- ]?stack|cyber ?security|security engineer|data (?:engineer|scientist|science))\\b",
+        "^(?!.*\\bengineer).*\\b(?:legal|counsel|attorney|paralegal|litigation|marketing|finance|financial|recruit(?:er|ing|ment)?|talent acquisition|human resources|technical writer)\\b",
+        "\\b(?:sales engineer|engineering sales)"
+      ]
+    },
+    {
+      "id": "business",
+      "label": "Business & consulting",
+      "blocked_by": [
+        "\\b(?:engineer|engineering|developer|programmer|software|swe|architect|technician)\\b",
+        "\\b(?:administrative|executive) assistant\\b|\\badministrative support\\b|\\breceptionist\\b",
+        "\\b(?:legal|counsel|attorney|paralegal)\\b",
+        "\\b(?:data scien(?:ce|tist)|machine learning)\\b"
+      ]
+    }
+  ],
+  "tracks": [
+    {
+      "id": "software_engineering",
+      "family": "technology",
+      "label": "Software Engineering",
+      "description": "Backend, frontend, mobile, platform, and full-stack roles.",
+      "legacy": true
+    },
+    {
+      "id": "machine_learning_ai",
+      "family": "technology",
+      "label": "Machine Learning / AI",
+      "description": "Applied AI, ML engineering, research engineering, and model infrastructure.",
+      "legacy": true
+    },
+    {
+      "id": "data_science",
+      "family": "technology",
+      "label": "Data Science",
+      "description": "Analytics, experimentation, modeling, and decision science roles.",
+      "legacy": true
+    },
+    {
+      "id": "data_engineering",
+      "family": "technology",
+      "label": "Data Engineering",
+      "description": "Data platforms, pipelines, infrastructure, and analytics engineering.",
+      "legacy": true
+    },
+    {
+      "id": "product_management",
+      "family": "technology",
+      "label": "Product Management",
+      "description": "Technical product, product strategy, and program roles.",
+      "legacy": true
+    },
+    {
+      "id": "hardware_embedded",
+      "family": "technology",
+      "label": "Hardware / Embedded",
+      "description": "Firmware, embedded systems, silicon, robotics, and computer hardware.",
+      "legacy": true
+    },
+    {
+      "id": "other_engineering",
+      "family": "technology",
+      "label": "Other Engineering",
+      "description": "Security, cloud, developer tools, and other technical engineering roles.",
+      "legacy": true
+    },
+    {
+      "id": "quantitative_development",
+      "family": "finance",
+      "label": "Quantitative Development",
+      "description": "Quant software engineering, trading infrastructure, and developer roles.",
+      "legacy": true
+    },
+    {
+      "id": "quantitative_trading_research",
+      "family": "finance",
+      "label": "Quantitative Trading & Research",
+      "description": "Quant trading, quant research, strategist, and systematic trading roles.",
+      "legacy": true
+    },
+    {
+      "id": "investment_banking",
+      "family": "finance",
+      "label": "Investment Banking",
+      "description": "M&A, capital markets, and leveraged finance.",
+      "legacy": false,
+      "include": [
+        "\\binvestment bank(?:ing|er)\\b",
+        "\\bleveraged finance\\b",
+        "\\b(?:equity|debt) capital markets\\b",
+        "\\bib (?:summer )?analyst\\b",
+        "\\bm&a\\b",
+        "\\bmergers (?:and|&) acquisitions\\b",
+        "\\bdebt advisory\\b",
+        "\\bfinancial sponsors\\b",
+        "\\badvisory summer analyst\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\b(?:integration|tax)\\b",
+        "\\b(?:people|hr) m&a\\b"
+      ]
+    },
+    {
+      "id": "corporate_finance",
+      "family": "finance",
+      "label": "Corporate Finance & FP&A",
+      "description": "Planning, analysis, treasury, and investor relations inside a company.",
+      "legacy": false,
+      "include": [
+        "\\bcorporate finance\\b",
+        "\\bfp ?& ?a\\b",
+        "\\bfinancial planning (?:and|&) analysis\\b",
+        "\\bfinancial analyst\\b",
+        "\\bfinance (?:intern(?:ship)?|analyst|associate|co-?op|rotation(?:al)?|development program|leadership|summer)\\b",
+        "\\b(?:intern(?:ship)?|analyst|co-?op),? (?:- )?finance\\b",
+        "\\btreasury\\b",
+        "\\binvestor relations\\b",
+        "\\bprogram(?:me)?\\b[\\s,:-]+finance\\b",
+        "\\bfinancial analysis\\b",
+        "\\bfinance business partner\\b",
+        "\\bstrategic finance\\b",
+        "\\bfinance (?:and|&) strategy\\b",
+        "\\bfinance development\\b",
+        "\\bcapital markets (?:analyst|specialist|manager)\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\bfinance (?:systems?|technology|transformation)\\b"
+      ]
+    },
+    {
+      "id": "asset_wealth_management",
+      "family": "finance",
+      "label": "Asset & Wealth Management",
+      "description": "Portfolio management, private banking, and wealth advice.",
+      "legacy": false,
+      "include": [
+        "\\bwealth management\\b",
+        "\\bprivate (?:wealth|banking|bank)\\b",
+        "\\bfinancial advis[eo]r\\b",
+        "\\basset management\\b(?!,? (?:specialist|technician|coordinator|clerk|associate asset))",
+        "\\basset (?:and|&) wealth management\\b",
+        "\\bportfolio (?:manag(?:er|ement)|analyst|associate|implementation)\\b",
+        "\\binvestment (?:analyst|associate)\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\b(?:it|hardware|software|digital|physical|data) asset\\b",
+        "\\bassociate asset management\\b",
+        "\\b(?:product|project|programm?e?|brand|solutions?|content|marketing|application|patent) portfolio\\b",
+        "\\b(?:procurement|it|technology|ai|data) portfolio\\b",
+        "\\bportfolio manag\\w*, (?:agentic|ai|data|technology)\\b",
+        "\\bit (?:operations|asset)\\b"
+      ]
+    },
+    {
+      "id": "equity_research",
+      "family": "finance",
+      "label": "Equity & Investment Research",
+      "description": "Company, sector, credit, and investment research.",
+      "legacy": false,
+      "include": [
+        "\\bequity research\\b",
+        "\\b(?:investment|credit|macro) research\\b",
+        "\\binvestment analyst\\b",
+        "\\bequity analyst\\b",
+        "\\bresearch analyst,? (?:equit(?:y|ies)|credit)\\b",
+        "\\b(?:sector|macro) analyst\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b"
+      ]
+    },
+    {
+      "id": "sales_trading",
+      "family": "finance",
+      "label": "Sales & Trading",
+      "description": "Trading desks and institutional sales.",
+      "legacy": false,
+      "include": [
+        "\\bsales (?:and|&) trading\\b",
+        "\\btrader\\b",
+        "\\btrading (?:intern(?:ship)?|analyst|associate|assistant|summer|desk)\\b",
+        "\\b(?:rates|commodities|equities|fx|fixed income) (?:summer )?(?:intern(?:ship)?|analyst program(?:me)?)\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\btrading (?:systems?|platform|technology)\\b",
+        "\\bsports?\\b"
+      ]
+    },
+    {
+      "id": "risk_management",
+      "family": "finance",
+      "label": "Risk Management",
+      "description": "Credit, market, operational, and enterprise risk.",
+      "legacy": false,
+      "include": [
+        "\\brisk (?:management|analyst|analytics|intern(?:ship)?)\\b",
+        "\\b(?:credit|market|operational|liquidity|enterprise|financial) risk\\b",
+        "\\brisk oversight\\b",
+        "\\bcapital risk\\b",
+        "\\brisk (?:specialist|associate|manager|officer)\\b",
+        "\\bunderwrit(?:er|ers|ing)\\b",
+        "\\bactuar(?:y|ies|ial)\\b",
+        "\\bcredit analyst\\b",
+        "\\brisk (?:services|partnerships)\\b",
+        "\\brisk\\b[\\s,/&a-z-]{0,30}?\\bintern(?:ship)?\\b",
+        "\\b(?:investment|portfolio|counterparty|model) risk\\b",
+        "\\brisk (?:and|&) (?:compliance|controls?)\\b",
+        "\\bgovernance,? risk\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\b(?:cyber|security|information|it|technology|clinical|health|safety|trust)\\b",
+        "\\bsupply chain\\b",
+        "\\bprobabilistic\\b"
+      ]
+    },
+    {
+      "id": "private_equity_vc",
+      "family": "finance",
+      "label": "Private Equity & Venture Capital",
+      "description": "Buyout, growth, venture, and private credit investing.",
+      "legacy": false,
+      "include": [
+        "\\bprivate equity\\b",
+        "\\bventure capital\\b",
+        "\\bgrowth equity\\b",
+        "\\bprivate (?:credit|markets)\\b",
+        "\\bventures? (?:intern(?:ship)?|analyst|associate)\\b",
+        "\\bventure (?:and|&) growth\\b",
+        "\\bnew ventures\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\b(?:partner development|account|sales)\\b",
+        "\\b(?:advisory|due diligence|fp ?& ?a|consult\\w*|relations|talent|fund finance|services|operations)\\b",
+        "\\b(?:transformation|product manag\\w*)\\b|\\bsteuer"
+      ]
+    },
+    {
+      "id": "accounting_audit",
+      "family": "finance",
+      "label": "Accounting & Audit",
+      "description": "Accounting, audit, assurance, and tax.",
+      "legacy": false,
+      "include": [
+        "\\baccounting\\b",
+        "\\baccountant\\b",
+        "\\baudit(?:or)?\\b",
+        "\\btax (?:intern(?:ship)?|analyst|associate|staff|consultant|co-?op|summer)\\b",
+        "\\b(?:intern(?:ship)?|associate),? (?:- )?tax\\b",
+        "\\bassurance (?:intern(?:ship)?|associate|staff|analyst)\\b",
+        "\\bfinancial controller\\b",
+        "\\bcontrollership\\b",
+        "\\baccounts? (?:payable|receivable)\\b",
+        "\\bassistant controller\\b",
+        "\\bfinancial reporting\\b",
+        "\\btax consulting\\b",
+        "\\bfinancial due diligence\\b",
+        "\\bfund (?:accounting|finance)\\b",
+        "\\bvaluations? (?:intern(?:ship)?|analyst|consultant|associate)\\b",
+        "\\bdamages (?:and|&) valuations?\\b",
+        "\\btax\\b[^|]{0,30}?\\bintern(?:ship)?\\b",
+        "\\bsteuer(?:assistent|berat)"
+      ],
+      "exclude": [
+        "\\bquality assurance\\b",
+        "\\b(?:quality|safety|security|energy|food|clinical|night) audit"
+      ]
+    },
+    {
+      "id": "commercial_banking",
+      "family": "finance",
+      "label": "Commercial Banking",
+      "description": "Business, commercial, and corporate banking and lending.",
+      "legacy": false,
+      "include": [
+        "\\bcommercial bank(?:ing|er)\\b",
+        "\\bcorporate bank(?:ing|er)\\b",
+        "\\bbusiness bank(?:ing|er)\\b",
+        "\\bcommercial (?:lending|credit)\\b",
+        "\\bcredit analyst\\b",
+        "\\bloan officer\\b",
+        "\\bcommercial bank\\b"
+      ],
+      "exclude": [
+        "\\bquant(?:itative)?\\b",
+        "\\badministrative\\b"
+      ]
+    },
+    {
+      "id": "digital_marketing",
+      "family": "marketing",
+      "label": "Digital & Performance Marketing",
+      "description": "Paid media, search, email, and lifecycle.",
+      "legacy": false,
+      "include": [
+        "\\bdigital marketing\\b",
+        "\\bperformance marketing\\b",
+        "\\bpaid (?:media|search|social)\\b",
+        "\\b(?:seo|sem)\\b",
+        "\\bemail marketing\\b",
+        "\\blifecycle marketing\\b",
+        "\\be-?commerce marketing\\b",
+        "\\baffiliate marketing\\b",
+        "\\bdisplay marketing\\b",
+        "\\bmarketing\\b.{0,40}\\blifecycle\\b",
+        "\\bmarketing\\b.{0,30}\\be-?commerce\\b",
+        "\\be-?commerce intern(?:ship)?\\b",
+        "\\bbrand media\\b",
+        "\\bmedia (?:operations|buying|planning)\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "product_marketing",
+      "family": "marketing",
+      "label": "Product Marketing",
+      "description": "Positioning, launches, and go-to-market.",
+      "legacy": false,
+      "include": [
+        "\\bproduct marketing\\b",
+        "\\bpmm\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "brand_management",
+      "family": "marketing",
+      "label": "Brand Management",
+      "description": "Brand strategy and brand marketing.",
+      "legacy": false,
+      "include": [
+        "\\bbrand (?:management|manager|marketing|strategy|intern(?:ship)?)\\b",
+        "\\bassistant brand manager\\b",
+        "\\bbrand (?:and|&) communications?\\b",
+        "\\b(?:associate|manager|director),? brand\\b",
+        "\\bbrand (?:lead|programs?|creative|narrative|communications?|activation)\\b",
+        "\\bmarketing (?:and|&) brand\\b",
+        "\\bpaid (?:and|&) brand\\b"
+      ],
+      "exclude": [
+        "\\bambassador\\b",
+        "\\bemployer brand"
+      ]
+    },
+    {
+      "id": "market_research",
+      "family": "marketing",
+      "label": "Market Research",
+      "description": "Consumer and market insights.",
+      "legacy": false,
+      "include": [
+        "\\bmarket(?:ing)? research\\b",
+        "\\bconsumer (?:insights?|research)\\b",
+        "\\bmarket intelligence\\b",
+        "\\bcompetitive intelligence\\b",
+        "\\bmarket insights?\\b",
+        "\\bmarket researcher\\b",
+        "\\bmedia intelligence\\b"
+      ],
+      "exclude": [
+        "\\bmacro\\b"
+      ]
+    },
+    {
+      "id": "growth_marketing",
+      "family": "marketing",
+      "label": "Growth Marketing",
+      "description": "Demand generation and user acquisition.",
+      "legacy": false,
+      "include": [
+        "\\bgrowth marketing\\b",
+        "\\bdemand gen(?:eration)?\\b",
+        "\\buser acquisition\\b",
+        "\\bacquisition marketing\\b",
+        "\\bperformance marketing\\b",
+        "\\borganic growth\\b",
+        "\\bgrowth (?:marketer|lead)\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "communications_pr",
+      "family": "marketing",
+      "label": "Communications & PR",
+      "description": "Corporate communications and media relations.",
+      "legacy": false,
+      "include": [
+        "\\bpublic relations\\b",
+        "\\bcommunications? (?:intern(?:ship)?|specialist|associate|coordinator|analyst|assistant|co-?op)\\b",
+        "\\b(?:corporate|marketing|internal|external) communications?\\b",
+        "\\bmedia relations\\b",
+        "\\bintern(?:ship)?,? (?:- )?communications\\b",
+        "\\bpr (?:intern(?:ship)?|coordinator|associate)\\b",
+        "\\bstrategic communications?\\b",
+        "\\bbrand (?:and|&) communications?\\b",
+        "\\benterprise communications\\b",
+        "\\bcommunity relations\\b",
+        "\\bmarcom\\b",
+        "\\bcommunications?\\b.{0,20}\\bintern(?:ship)?\\b",
+        "\\bintern(?:ship)?\\b.{0,30}\\bcommunications?\\b",
+        "\\bcommunications? (?:manager|lead|director|officer|executive)\\b",
+        "\\b(?:policy|executive) communications?\\b",
+        "\\bpublic affairs\\b",
+        "\\bcommunity engagement\\b",
+        "\\bmedia intelligence\\b"
+      ],
+      "exclude": [
+        "\\b(?:optical|wireless|satellite|rf|data|network|radio|tactical|secure|quantum) communications?\\b",
+        "\\bcommunications? (?:systems?|protocols?|hardware)\\b",
+        "\\b(?:cellular|wireless|optical|satellite|radio|rf|network|data) communications?\\b"
+      ]
+    },
+    {
+      "id": "social_content",
+      "family": "marketing",
+      "label": "Social Media & Content",
+      "description": "Social channels, content, and copywriting.",
+      "legacy": false,
+      "include": [
+        "\\bsocial media\\b",
+        "\\bcontent (?:marketing|creator|creation|strategist|strategy|writer|intern(?:ship)?|specialist|coordinator|producer)\\b",
+        "\\bcopywrit",
+        "\\bcreator marketing\\b",
+        "\\bsocial (?:marketing|studio|team)\\b",
+        "\\bpaid social\\b",
+        "\\bcontent (?:and|&) communications?\\b",
+        "\\bcontent (?:research|production)\\b",
+        "\\bcreator\\b.{0,20}\\bmarketing\\b",
+        "\\baudience (?:team )?intern(?:ship)?\\b",
+        "\\bphoto(?:graphy)? intern(?:ship)?\\b",
+        "\\bcommunity manager\\b",
+        "\\bcreative (?:media|services|strategist)\\b",
+        "\\bsocial content\\b",
+        "\\bvisuals intern(?:ship)?\\b",
+        "\\beditorial (?:intern(?:ship)?|assistant|associate|co-?op)\\b",
+        "\\bbrand (?:and|&) editorial\\b"
+      ],
+      "exclude": [
+        "\\bcontent (?:moderation|review|safety)\\b",
+        "\\btrust (?:and|&) safety\\b"
+      ]
+    },
+    {
+      "id": "marketing_analytics",
+      "family": "marketing",
+      "label": "Marketing Analytics",
+      "description": "Measurement and analysis of marketing.",
+      "legacy": false,
+      "include": [
+        "\\bmarketing (?:data )?(?:analytics|analyst|analysis|science|scientist|measurement|insights)\\b",
+        "\\bmedia analytics\\b",
+        "\\bmarketing\\b.*\\banalytics\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "general_marketing",
+      "family": "marketing",
+      "label": "General Marketing",
+      "description": "Marketing roles that name no specialty.",
+      "legacy": false,
+      "include": [
+        "\\bmarketing\\b"
+      ],
+      "exclude": [
+        "\\b(?:affiliate|display) marketing\\b"
+      ],
+      "only_if_no_other_in_family": true
+    },
+    {
+      "id": "mechanical_engineering",
+      "family": "engineering",
+      "label": "Mechanical",
+      "description": "Mechanical design, thermal, and fluids.",
+      "legacy": false,
+      "include": [
+        "\\bmechanical (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|design(?:er)?|intern(?:ship)?|co-?op)\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?mechanical\\b",
+        "\\bthermal (?:engineer(?:ing)?|analysis|design)\\b",
+        "\\bhvac engineer",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?hvac\\b",
+        "\\bmechanical\\b[\\s/,&-]{1,3}(?:[a-z0-9&.()-]+[\\s/]+){0,3}?(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\b(?:fluids?|turbomachinery|combustion|mechanisms|tooling|plumbing|vacuum|loads (?:and|&) dynamics|vehicle dynamics|cfd|computational fluid dynamics)\\b[^|]{0,40}?\\b(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bmeche\\b",
+        "\\bnaval architect",
+        "\\bmechatronics engineer"
+      ],
+      "exclude": [
+        "\\b(?:civil|geotechnical|transportation)\\b"
+      ]
+    },
+    {
+      "id": "electrical_engineering",
+      "family": "engineering",
+      "label": "Electrical & Electronics",
+      "description": "Circuits, power, RF, and silicon.",
+      "legacy": false,
+      "include": [
+        "\\belectrical (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|design(?:er)?|intern(?:ship)?|co-?op)\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?electrical\\b",
+        "\\belectronics? (?:engineer(?:ing)?|design|intern(?:ship)?)\\b",
+        "\\b(?:rf|analog|mixed[- ]signal|power electronics|asic|fpga|vlsi) (?:design |hardware )?(?:engineer(?:ing)?|intern(?:ship)?|design)\\b",
+        "\\bpcb design\\b",
+        "\\bphased array\\b.*\\bengineer",
+        "\\bpower electronics\\b",
+        "\\bpcb\\b.*\\b(?:engineer|intern|new grad)",
+        "\\bengineer(?:ing)?\\b.*\\bpcb\\b",
+        "\\b(?:ams|analog mixed[- ]signal|mixed[- ]signal)\\b.*\\b(?:engineer|intern)",
+        "\\bhigh[- ]voltage\\b.*\\bengineer",
+        "\\b(?:signal integrity|physical design|design verification|dft|serdes|silicon|chip (?:design|architecture)|fpga|asic|vlsi|rf|emc|harness design|pcba|pulsed power|instrumentation (?:and|&) controls?)\\b[^|]{0,40}?\\b(?:engineer(?:ing)?|intern(?:ship)?|co-?op|new grad)\\b",
+        "\\bhardware (?:design |lab )?engineer(?:ing)?\\b",
+        "\\b(?:radar|lidar|emulation|digital design|analog|substation|solar|power systems|ate|electronics)\\b[^|]{0,40}?\\b(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bharness (?:engineer|design)",
+        "\\bavionics\\b[^|]{0,40}?\\belectrical\\b"
+      ],
+      "exclude": [
+        "\\b(?:data|software|marketing) analyst\\b"
+      ]
+    },
+    {
+      "id": "civil_structural_engineering",
+      "family": "engineering",
+      "label": "Civil & Structural",
+      "description": "Buildings, infrastructure, and geotechnical work.",
+      "legacy": false,
+      "include": [
+        "\\bcivil (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|design(?:er)?|intern(?:ship)?|co-?op)\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?civil\\b",
+        "\\bstructural (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|design|analysis|intern(?:ship)?)\\b",
+        "\\bgeotechnical\\b",
+        "\\btransportation engineer(?:ing)?\\b",
+        "\\bbridge (?:engineer(?:ing)?|design)\\b",
+        "\\bconstruction (?:engineer(?:ing)?|management intern(?:ship)?)\\b",
+        "\\b(?:wastewater|water resources|stormwater|drainage|hydrology|land/?site development|land development|public works)\\b",
+        "\\btransportation\\b[\\s,-]{1,3}(?:design|intern(?:ship)?|new grad|engineering)\\b",
+        "\\bconstruction management\\b",
+        "\\bsurvey(?:ing)? intern(?:ship)?\\b",
+        "\\bintern(?:ship)?,? (?:- )?survey\\b",
+        "\\bsurvey,? intern(?:ship)?\\b",
+        "\\btunnel engineer\\b",
+        "\\bwater infrastructure\\b",
+        "\\bconstruction (?:intern(?:ship)?|manager|superintendent)\\b",
+        "\\bintern(?:ship)?,? (?:- )?construction\\b",
+        "\\bsite development\\b"
+      ],
+      "exclude": [
+        "\\bstructural biology\\b",
+        "\\b(?:spacecraft|aircraft|airframe|satellite|launch vehicle|vehicle|rocket)\\b",
+        "\\bcivil (?:rights|liberties|litigation|law|service)\\b",
+        "\\b(?:sales|software|safety) (?:engineer|intern)"
+      ]
+    },
+    {
+      "id": "aerospace_engineering",
+      "family": "engineering",
+      "label": "Aerospace",
+      "description": "Aerodynamics, propulsion, avionics, and guidance.",
+      "legacy": false,
+      "include": [
+        "\\baerospace (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|design(?:er)?|intern(?:ship)?|co-?op)\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?aerospace\\b",
+        "\\baerodynamics?\\b",
+        "\\bpropulsion\\b",
+        "\\bavionics\\b",
+        "\\bflight (?:test|dynamics|sciences?|mechanics)\\b",
+        "\\bastrodynamics\\b",
+        "\\borbital mechanics\\b",
+        "\\bgnc\\b",
+        "\\bguidance,? navigation\\b",
+        "\\b(?:spacecraft|satellite|launch vehicle)\\b.*\\bengineer",
+        "\\baircraft (?:[a-z&/,-]+ ){0,2}?engineer",
+        "\\baerostructures?\\b",
+        "\\bturbomachinery\\b",
+        "\\bcombustion devices\\b",
+        "\\b(?:spacecraft|satellite|launch vehicle)\\b.{0,40}\\bintern(?:ship)?\\b",
+        "\\b(?:spacecraft|satellite|launch vehicle|rocket|flight|airframe|radiation effects|orbital)\\b[^|]{0,40}?\\b(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bloads (?:and|&) dynamics\\b",
+        "\\bmission (?:systems|reliability|operations) engineer"
+      ],
+      "exclude": [
+        "\\bflight software\\b",
+        "\\bflight (?:attendant|operations)\\b"
+      ]
+    },
+    {
+      "id": "chemical_engineering",
+      "family": "engineering",
+      "label": "Chemical",
+      "description": "Chemical and process chemistry engineering.",
+      "legacy": false,
+      "include": [
+        "\\bchemical (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?chemical\\b",
+        "\\bchemicals? manufacturing\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "industrial_manufacturing_engineering",
+      "family": "engineering",
+      "label": "Industrial & Manufacturing",
+      "description": "Manufacturing, process, and quality.",
+      "legacy": false,
+      "include": [
+        "\\bindustrial engineer(?:ing)?\\b",
+        "\\bmanufacturing (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?(?:manufacturing|industrial)\\b",
+        "\\bprocess engineer(?:ing)?\\b",
+        "\\b(?:supplier |manufacturing )?quality engineer(?:ing)?\\b",
+        "\\bcontinuous improvement\\b",
+        "\\blean manufacturing\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+quality\\b(?! assurance)",
+        "\\bengineer(?:ing)?\\b.*\\badvanced? manufactur",
+        "\\b(?:npi|tooling|industrialization|nde) engineer(?:ing)?\\b",
+        "\\bquality intern(?:ship)?\\b",
+        "\\bintern(?:ship)?, quality\\b",
+        "\\bmanufacturing automation\\b",
+        "\\bbuild reliability\\b",
+        "\\bprocess improvement\\b",
+        "\\bmanufacturing (?:and|&) production\\b",
+        "\\b(?:weld|equipment|print process|additive(?: manufacturing)?) (?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bnde\\b"
+      ],
+      "exclude": [
+        "\\b(?:software|sdet|qa|data|test automation|devops)\\b",
+        "\\b(?:video|content|tv|broadcast|film|event) production\\b"
+      ]
+    },
+    {
+      "id": "biomedical_engineering",
+      "family": "engineering",
+      "label": "Biomedical",
+      "description": "Bioengineering and medical devices.",
+      "legacy": false,
+      "include": [
+        "\\bbiomedical (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|design(?:er)?|intern(?:ship)?|co-?op)\\b",
+        "\\bbioengineer(?:ing)?\\b",
+        "\\bmedical device (?:engineer(?:ing)?|design)\\b",
+        "\\bbiomechanic",
+        "\\bmedical devices?\\b.{0,40}\\b(?:engineer(?:ing)?|intern(?:ship)?)\\b",
+        "\\b(?:engineer(?:ing)?|intern(?:ship)?)\\b.{0,40}\\bmedical devices?\\b",
+        "\\bneuroengineer",
+        "\\bclinical development engineer",
+        "\\bmechanical/biomedical\\b",
+        "\\bclinical engineer",
+        "\\bbrain interfaces?\\b[^|]{0,40}?\\b(?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "environmental_engineering",
+      "family": "engineering",
+      "label": "Environmental",
+      "description": "Water, air, and environmental engineering.",
+      "legacy": false,
+      "include": [
+        "\\benvironmental (?:[a-z0-9&/,.()-]+ ){0,2}?engineer(?:ing)?\\b",
+        "\\bengineer(?:ing)?\\b(?:[\\s,]+(?:i{1,3}|iv|[1-4])\\b)?[\\s,:()/-]+(?:(?:intern(?:ship)?|co-?op)[\\s,:()/-]+)?environmental\\b",
+        "\\b(?:water resources|wastewater|air quality|sustainability) engineer(?:ing)?\\b",
+        "\\benvironmental (?:services?)\\b.{0,30}\\b(?:intern(?:ship)?|new grad)\\b",
+        "\\bwater resources\\b",
+        "\\bwastewater\\b",
+        "\\b(?:ehs|environmental health (?:and|&) safety) engineer"
+      ],
+      "exclude": [
+        "\\benvironmental controls?\\b",
+        "\\benvironmental (?:test|testing|qualification)\\b"
+      ]
+    },
+    {
+      "id": "materials_engineering",
+      "family": "engineering",
+      "label": "Materials",
+      "description": "Materials science, metallurgy, polymers, and composites.",
+      "legacy": false,
+      "include": [
+        "\\bmaterials? (?:engineer(?:ing)?|science|scientist)\\b",
+        "\\bmaterials (?:[a-z0-9&/,.()-]+ ){0,2}?engineer(?:ing)?\\b",
+        "\\bmetallurg",
+        "\\bpolymer (?:engineer(?:ing)?|science)\\b",
+        "\\bcomposites? (?:engineer(?:ing)?|design)\\b",
+        "\\bmaterials? (?:and|&) process(?:es)? engineer",
+        "\\bmaterials intern(?:ship)?\\b",
+        "\\bweld(?:ing)? engineer",
+        "\\bmaterials (?:and|&) process(?:es)? engineer",
+        "\\bnde engineer"
+      ],
+      "exclude": [
+        "\\bmaterials (?:management|handler|handling|planner|planning|coordinator)\\b"
+      ]
+    },
+    {
+      "id": "robotics_controls",
+      "family": "engineering",
+      "label": "Robotics & Controls",
+      "description": "Robotics, mechatronics, autonomy, and control systems.",
+      "legacy": false,
+      "include": [
+        "\\brobotics (?:[a-z0-9&/,.()-]+ ){0,2}?(?:engineer(?:ing)?|intern(?:ship)?|co-?op|developer)\\b",
+        "\\bmechatronics\\b",
+        "\\bcontrols? (?:systems? )?(?:engineer(?:ing)?|intern(?:ship)?|design)\\b",
+        "\\bautomation engineer(?:ing)?\\b",
+        "\\bautonomy (?:engineer|intern)",
+        "\\bmotion planning\\b",
+        "\\brobotics (?:and|&) autonom",
+        "\\brobotics\\b.*\\bengineer(?:ing)?\\b",
+        "\\brobot(?:ic|ics)?\\b[^|]{0,60}?\\bintern(?:ship)?\\b",
+        "\\bautonom(?:y|ous)\\b[^|]{0,40}?\\b(?:engineer(?:ing)?|intern(?:ship)?)\\b",
+        "\\bautomated driving\\b",
+        "\\bgnc\\b",
+        "\\brobot(?:ic|ics)?\\b[^|]{0,40}?\\b(?:co-?op|optics)\\b",
+        "\\bperception (?:engineer(?:ing)?|intern(?:ship)?|co-?op)\\b",
+        "\\bpath planning\\b"
+      ],
+      "exclude": [
+        "\\b(?:quality|document|access|inventory|financial|export|internal|cost|project|production) controls?\\b",
+        "\\b(?:test|qa|software|quality|sdet|it|marketing|sales|office|finance|business) automation\\b",
+        "\\b(?:intelligent|security|cloud|infrastructure|network|devops|data) automation\\b",
+        "\\biac\\b",
+        "\\boperator\\b"
+      ]
+    },
+    {
+      "id": "management_consulting",
+      "family": "business",
+      "label": "Management Consulting",
+      "description": "Strategy and management consulting.",
+      "legacy": false,
+      "include": [
+        "\\bmanagement consult",
+        "\\bstrategy consult",
+        "\\bconsulting (?:analyst|associate|intern(?:ship)?|co-?op|summer)\\b",
+        "\\bbusiness consult(?:ant|ing)\\b",
+        "\\bconsultant intern(?:ship)?\\b",
+        "\\bassociate consultant\\b",
+        "\\bconsulting,? (?:summer )?(?:analyst|associate|intern)\\b",
+        "\\b(?:graduate|analyst) program(?:me)?\\b.*\\bconsulting\\b",
+        "\\b(?:private equity|transaction) advisory\\b",
+        "\\b(?:research|life sciences|economics?|analytics|financial services|senior data|capital markets) consultant\\b",
+        "\\bconsultant\\*",
+        "\\bassociates (?:and|&) consultants\\b",
+        "\\b(?:managing )?principal consultant\\b",
+        "\\beconomics? consult",
+        "\\b(?:strategie)?beratung\\b",
+        "\\barbitration\\b",
+        "\\bdamages (?:and|&) valuations?\\b",
+        "\\bcompetition practice\\b",
+        "\\bconsultant\\b[^|]{0,20}?\\((?:entry|graduate|new grad)"
+      ],
+      "exclude": [
+        "\\b(?:technical|implementation|solutions?|sap|oracle|salesforce|servicenow|sales|beauty|loan|wellness|travel|leasing|fitness)\\b",
+        "\\blearning business consultant\\b",
+        "\\b(?:cyber ?security|incident response)\\b",
+        "\\b(?:e[- ]?discovery|forensics?|cyber|tax)\\b",
+        "\\bdata warehouse\\b"
+      ]
+    },
+    {
+      "id": "strategy",
+      "family": "business",
+      "label": "Strategy",
+      "description": "Corporate strategy, planning, and corporate development.",
+      "legacy": false,
+      "include": [
+        "\\b(?:corporate|business) strategy\\b",
+        "\\bstrategy (?:intern(?:ship)?|analyst|associate|co-?op)\\b",
+        "\\bstrategy (?:and|&) (?:operations|planning|analytics|business)\\b",
+        "\\bstrategic planning\\b",
+        "\\bcorporate development\\b",
+        "\\bstrategy,? (?:intern|analyst)\\b",
+        "\\bstrategy (?:lead|director|manager)\\b",
+        "\\benterprise strategy\\b",
+        "\\b(?:associate|analyst),? (?:- )?strategy\\b",
+        "\\bcompetitive intelligence\\b",
+        "\\bsales strategy\\b",
+        "\\bstrategy (?:and|&) governance\\b",
+        "\\bstrategy\\b[^|]{0,20}?\\bintern(?:ship)?\\b",
+        "\\boffice of the (?:president|ceo)\\b",
+        "\\bstrategic (?:intern(?:ship)?|analyst)\\b"
+      ],
+      "exclude": [
+        "\\b(?:content|brand|product|trading|investment|marketing|sourcing|pricing|talent|people) strategy\\b",
+        "\\bquant(?:itative)?\\b"
+      ]
+    },
+    {
+      "id": "business_operations",
+      "family": "business",
+      "label": "Business Operations",
+      "description": "Business, revenue, and strategy operations.",
+      "legacy": false,
+      "include": [
+        "\\bbusiness operations\\b",
+        "\\bbiz ?ops\\b",
+        "\\bstrategy (?:and|&) operations\\b",
+        "\\b(?:revenue|sales|gtm|go[- ]to[- ]market|commercial) operations\\b",
+        "\\b(?:core|trade|trading|financial services|institutional|investment|digital|workplace|strategic|global) operations\\b",
+        "\\bbusiness process\\b",
+        "\\bprocess improvement\\b",
+        "\\boperations (?:strategy|readiness|excellence)\\b",
+        "\\b(?:marketing|program|project|market|fund|creator|portfolio|enterprise) operations\\b",
+        "\\boperations leadership\\b",
+        "\\bchief of staff\\b",
+        "\\bmiddle office\\b",
+        "\\bproject management office\\b",
+        "\\bpmo\\b"
+      ],
+      "exclude": [
+        "\\b(?:it|cloud|network|security|dev|data center) operations\\b"
+      ]
+    },
+    {
+      "id": "business_analytics",
+      "family": "business",
+      "label": "Business Analytics",
+      "description": "Business analysis and intelligence.",
+      "legacy": false,
+      "include": [
+        "\\bbusiness (?:analyst|analytics|analysis|intelligence)\\b",
+        "\\bbi (?:analyst|intern(?:ship)?)\\b",
+        "\\bdecision (?:analytics|science)\\b",
+        "\\banalytics consult",
+        "\\bbi (?:consultant|developer)\\b",
+        "\\bbusiness (?:and|&) market insights\\b",
+        "\\bbusiness (?:solutions|process) (?:consultant|analyst)\\b",
+        "\\banalytics (?:intern(?:ship)?|analyst|associate|co-?op)\\b",
+        "\\bdata analyst\\b",
+        "\\b(?:product|commercial|market data) analyst\\b",
+        "\\bdata analysis intern(?:ship)?\\b"
+      ],
+      "exclude": [
+        "\\b(?:it|sap|systems?|salesforce)\\b",
+        "\\bmarketing\\b",
+        "\\b(?:risk|safety|consumer)\\b"
+      ]
+    },
+    {
+      "id": "supply_chain_logistics",
+      "family": "business",
+      "label": "Supply Chain & Logistics",
+      "description": "Procurement, planning, and logistics.",
+      "legacy": false,
+      "include": [
+        "\\bsupply chain\\b",
+        "\\blogistics?\\b",
+        "\\bprocurement\\b",
+        "\\bstrategic sourcing\\b",
+        "\\bsourcing (?:analyst|intern(?:ship)?|specialist|associate|coordinator)\\b",
+        "\\bpurchasing (?:intern(?:ship)?|analyst|coordinator|agent)\\b",
+        "\\b(?:demand|supply) planning\\b",
+        "\\binventory (?:planning|analyst|control)\\b",
+        "\\bmaterials? (?:planner|management|planning)\\b",
+        "\\b(?:supply (?:and|&) demand|demand (?:and|&) supply) plan",
+        "\\bsupply management\\b",
+        "\\b(?:supply|sourcing) manager\\b",
+        "\\bsourcing lead\\b",
+        "\\bbuyer\\b",
+        "\\bmaterials? (?:handler|coordinator|flow|analyst)\\b",
+        "\\bindirect materials\\b",
+        "\\bsupply planner\\b",
+        "\\bfleet operations\\b",
+        "\\bmaterials? program manager\\b",
+        "\\bfuel delivery\\b",
+        "\\bglobal sourcing\\b"
+      ],
+      "exclude": [
+        "\\btalent sourcing\\b",
+        "\\brecruit",
+        "\\b(?:sap|salesforce|erp)\\b",
+        "\\bcustomer (?:success|activation)\\b",
+        "\\baccount (?:executive|manager)\\b",
+        "\\b(?:media|home) buyer\\b",
+        "\\bbuyer (?:support|experience|success|operations)\\b",
+        "\\blogistic regression\\b"
+      ]
+    },
+    {
+      "id": "human_resources",
+      "family": "business",
+      "label": "Human Resources",
+      "description": "People operations, talent, and recruiting.",
+      "legacy": false,
+      "include": [
+        "\\bhuman resources?\\b",
+        "\\bhr (?:intern(?:ship)?|generalist|analyst|coordinator|business partner|associate|co-?op|assistant|operations)\\b",
+        "\\bintern(?:ship)?,? (?:- )?hr\\b",
+        "\\btalent (?:acquisition|management|development)\\b",
+        "\\brecruit(?:er|ing)\\b|\\brecruitment\\b(?!\\s+programm?e?\\b)",
+        "\\bpeople (?:operations|team|partner|analytics|experience)\\b",
+        "\\bcompensation (?:and|&) benefits\\b",
+        "\\blearning (?:and|&) development\\b",
+        "\\bhrbp\\b",
+        "\\bpeople (?:and|&) culture\\b",
+        "\\btotal rewards\\b",
+        "\\bhr\\b[^|]{0,30}?\\bintern(?:ship)?\\b",
+        "\\bcompensation (?:analyst|intern(?:ship)?)\\b",
+        "\\bemployer brand\\b"
+      ],
+      "exclude": []
+    },
+    {
+      "id": "sales_business_development",
+      "family": "business",
+      "label": "Sales & Business Development",
+      "description": "Sales, partnerships, and account management.",
+      "legacy": false,
+      "include": [
+        "\\bbusiness development\\b",
+        "\\bsales (?:intern(?:ship)?|development|representative|associate|analyst|trainee|co-?op|executive)\\b",
+        "\\bintern(?:ship)?,? (?:- )?sales\\b",
+        "\\baccount executive\\b",
+        "\\b(?:sdr|bdr)\\b",
+        "\\baccount manag(?:er|ement)\\b",
+        "\\binside sales\\b",
+        "\\bsales (?:and|&) marketing\\b",
+        "\\bsales enablement\\b",
+        "\\bkey account\\b",
+        "\\btechnical sales\\b",
+        "\\bstrategic partnerships\\b",
+        "\\bhead of sales\\b",
+        "\\bsales director\\b",
+        "\\bstrategic sales\\b",
+        "\\bstrategic accounts?\\b",
+        "\\baccount development\\b",
+        "\\bpartnerships? (?:intern(?:ship)?|manager|associate)\\b",
+        "\\bsales (?:talent|manager)\\b",
+        "\\bpartner sales\\b",
+        "\\bloan originator\\b",
+        "\\brelationship manager\\b",
+        "\\bpre-?sales\\b"
+      ],
+      "exclude": [
+        "\\bsales (?:and|&) trading\\b",
+        "\\bsales operations\\b",
+        "\\(account management team\\)",
+        "\\brisk\\b",
+        "\\b(?:marketing|sem|seo),? account manag"
+      ]
+    }
+  ],
+  "career_synonyms": {
+    "internship": [
+      "\\b(?:summer|spring|winter|fall|autumn|off[- ]cycle) (?:\\d{4} )?(?:analyst|associate)\\b",
+      "\\b(?:analyst|associate),? (?:summer|off[- ]cycle)\\b"
+    ],
+    "new_grad_junior": [
+      "\\b(?:analyst|associate) program(?:me)?\\b",
+      "\\bgraduate (?:program(?:me)?|scheme|analyst|rotation)\\b",
+      "\\brotational (?:program(?:me)?|analyst|associate)\\b",
+      "(?<!business )(?<!software )\\bdevelopment program(?:me)?\\b",
+      "\\bnew (?:analyst|associate)\\b",
+      "\\bfull[- ]time (?:analyst|associate)\\b"
+    ],
+    "not_a_stage": [
+      "\\bseasonal\\b",
+      "\\bcoordinator\\b",
+      "\\b\\d+\\+? ?(?:(?:-|to) ?\\d+ )?(?:years?|yrs?)\\b"
+    ]
+  }
+}

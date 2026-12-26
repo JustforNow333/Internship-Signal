@@ -40,8 +40,12 @@ DIRECT_STATUS_NOT_CONFIGURED = "not_configured"
 WORKDAY_HOLD_REASON = "workday_hold"
 # A source the watchlist suspends because its site's rules do not allow it.
 SOURCE_SUSPENDED_REASON = "source_suspended"
+# A source left alone for a while after failing repeatedly.
+SOURCE_RESTING_REASON = "source_resting"
 # Deliberately not requested: not evidence about the source either way.
-HOLD_REASONS = frozenset({WORKDAY_HOLD_REASON, SOURCE_SUSPENDED_REASON})
+HOLD_REASONS = frozenset(
+    {WORKDAY_HOLD_REASON, SOURCE_SUSPENDED_REASON, SOURCE_RESTING_REASON}
+)
 
 
 DIRECT_STATUS_HEALTHY_WITH_LISTINGS = "healthy_with_listings"

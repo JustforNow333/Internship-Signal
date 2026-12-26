@@ -107,6 +107,15 @@ HELD = {"attempted": False, "succeeded": None, "complete": None}
         ([({"complete": None, "degraded": True}, 2)], True),
         ([(FAILED, 72)], False),
         ([], False),
+        # A full result the source's own history contradicts is no evidence.
+        ([({"rows_returned": 0}, 2), ({"rows_returned": 40}, 48)], True),
+        ([({"rows_returned": 0}, 2), ({"rows_returned": 40}, 24 * 60)], True),
+        ([({"rows_returned": 0}, 2), ({"rows_returned": 0}, 48)], False),
+        ([({"rows_returned": 40}, 2), ({"rows_returned": 0}, 4), ({"rows_returned": 40}, 48)], False),
+        ([({"rows_returned": 5}, 2), ({"rows_returned": 100}, 48)], True),
+        ([({"rows_returned": 60}, 2), ({"rows_returned": 100}, 48)], False),
+        ([({"rows_returned": 1}, 2), ({"rows_returned": 8}, 48)], False),
+        ([({"rows_returned": 5}, 2), ({"rows_returned": 100}, 24 * 20)], False),
     ],
     ids=[
         "healthy", "all-failed", "one-success-in-window", "recovered", "held",
@@ -114,6 +123,9 @@ HELD = {"attempted": False, "succeeded": None, "complete": None}
         "completeness-unreported", "explicitly-incomplete",
         "incomplete-only", "truncated-only", "degraded-completeness-unknown",
         "only-old-attempts", "never-observed",
+        "zero-after-rows", "zero-long-after-rows", "never-productive-zero",
+        "rows-back-after-zero", "collapsed", "modest-drop", "small-board-drop",
+        "collapse-older-than-baseline",
     ],
 )
 def test_a_source_is_degraded_only_when_no_recent_attempt_was_good(
@@ -596,3 +608,83 @@ def test_a_failed_rollback_never_fails_a_saved_change(
     assert patched.status_code == 200, patched.text
     assert datetime.fromisoformat(patched.json()["applied_at"]) == clock()
     assert patched.json()["listing_freshness"] is None
+
+
+# --- the company list (PostgreSQL) ---------------------------------------------
+
+
+def _coverage(client) -> dict[str, str]:
+    response = client.get("/api/companies")
+    assert response.status_code == 200
+    return {company["id"]: company["coverage"] for company in response.json()}
+
+
+@pytest.mark.parametrize(
+    ("observations", "coverage"),
+    [
+        ([], "direct"),
+        ([({}, 1)], "direct"),
+        ([(FAILED, 1)], "delayed"),
+        ([(HELD, 1)], "delayed"),
+        ([({"rows_returned": 0}, 1), ({"rows_returned": 9}, 48)], "delayed"),
+        ([(FAILED, 1), ({}, 3)], "direct"),
+        ([(FAILED, 48)], "direct"),
+        # A capped or partial list is still delivering openings.
+        ([({"complete": False, "truncated": True, "rows_returned": 200}, 1)], "direct"),
+        ([({"complete": False, "incomplete": True, "rows_returned": 0}, 1)], "delayed"),
+    ],
+    ids=["unrecorded", "healthy", "failing", "held", "suspect-empty",
+         "one-success-today", "only-old-evidence", "partial-with-rows",
+         "partial-without-rows"],
+)
+def test_the_company_list_says_when_an_employer_source_is_delayed(
+    hosted, make_client, observations, coverage
+) -> None:
+    services, _mailer, clock = hosted
+    with services.database.session_factory.begin() as db:
+        for flags, hours in observations:
+            _observe(db, DIRECT_KEY, clock() - timedelta(hours=hours), **flags)
+
+    listed = _coverage(make_client())
+
+    assert listed["stripe"] == coverage
+    assert listed["capital-one"] == "direct"
+
+
+def test_one_working_source_is_enough_for_a_company(hosted, make_client) -> None:
+    services, _mailer, clock = hosted
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, clock() - timedelta(hours=1), **FAILED)
+        _observe(db, direct_health_key("Stripe", "greenhouse"), clock() - timedelta(hours=1))
+
+    assert _coverage(make_client())["stripe"] == "direct"
+
+
+def test_company_health_is_read_once_per_interval(hosted, make_client) -> None:
+    services, _mailer, clock = hosted
+    client = make_client()
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, clock() - timedelta(hours=1), **FAILED)
+    assert _coverage(client)["stripe"] == "delayed"
+
+    with services.database.session_factory.begin() as db:
+        _observe(db, DIRECT_KEY, clock() - timedelta(minutes=1))
+    statements, _body = _count_statements(
+        services.database, lambda: client.get("/api/companies")
+    )
+    assert statements == []
+    assert _coverage(client)["stripe"] == "delayed"
+
+    clock.advance(minutes=6)
+    assert _coverage(client)["stripe"] == "direct"
+
+
+def test_a_failed_health_read_keeps_the_company_list(
+    hosted, make_client, monkeypatch
+) -> None:
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr("app.hosted.router.delayed_companies", broken)
+
+    assert _coverage(make_client())["stripe"] == "direct"

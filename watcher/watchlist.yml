@@ -36,6 +36,7 @@ companies:
     collection_suspended: terms_require_permission
     talentbrew_host: "careers.arm.com"
     talentbrew_site_id: "33099"
+    talentbrew_listing: sitemap
     talentbrew_category_id: "8097056"
     talentbrew_category_name: "Graduate"
     alumni_match: ["arm"]
@@ -47,6 +48,7 @@ companies:
     collection_suspended: robots_disallow
     talentbrew_host: "careers.synopsys.com"
     talentbrew_site_id: "44408"
+    talentbrew_listing: sitemap
     talentbrew_category_id: "8675664"
     talentbrew_category_name: "Interns/Temp"
     aliases: ["Synopsys, Inc."]
@@ -2147,15 +2149,14 @@ companies:
 
   - name: "Citi"
     ats: talentbrew
-    collection_suspended: terms_prohibit_automation
     talentbrew_host: "jobs.citi.com"
     talentbrew_site_id: "287"
-    talentbrew_category_id: "9378912"
-    talentbrew_category_name: "Student and Grad Programs"
+    collection_suspended: terms_prohibit_automation
+    talentbrew_listing: sitemap
     aliases: ["Citigroup"]
     alumni_match: ["citi", "citigroup"]
     source_url: "https://jobs.citi.com/search-jobs"
-    note: "Official Radancy TalentBrew board; Student and Grad Programs is the published category facet for early-career roles"
+    note: "Official sitemap; early-career titles (the search path is disallowed by robots.txt and the old category was retired)"
 
   - name: "Wells Fargo"
     ats: workday
@@ -2219,15 +2220,14 @@ companies:
 
   - name: "Moody's"
     ats: talentbrew
-    collection_suspended: terms_prohibit_automation
     talentbrew_host: "careers.moodys.com"
     talentbrew_site_id: "49841"
-    talentbrew_category_id: "9383648"
-    talentbrew_category_name: "Students & Early Careers"
+    collection_suspended: terms_prohibit_automation
+    talentbrew_listing: sitemap
     aliases: ["Moody's Corporation", "Moodys"]
     alumni_match: ["moody's", "moodys"]
     source_url: "https://careers.moodys.com/en/search-jobs"
-    note: "Official TalentBrew Students & Early Careers category"
+    note: "Official sitemap; early-career titles (the search path is disallowed by robots.txt and the old category was retired)"
 
   - name: "Nasdaq"
     ats: workday
@@ -2276,15 +2276,14 @@ companies:
 
   - name: "Disney"
     ats: talentbrew
-    collection_suspended: terms_prohibit_automation
     talentbrew_host: "www.disneycareers.com"
     talentbrew_site_id: "391"
-    talentbrew_category_id: "26715"
-    talentbrew_category_name: "Technology"
+    collection_suspended: terms_prohibit_automation
+    talentbrew_listing: sitemap
     aliases: ["The Walt Disney Company", "Walt Disney", "Disney Entertainment"]
     alumni_match: ["disney", "the walt disney company", "walt disney"]
     source_url: "https://www.disneycareers.com/search-jobs"
-    note: "Official Radancy TalentBrew board; Technology is the published category facet covering engineering roles"
+    note: "Official sitemap; early-career titles (the search path is disallowed by robots.txt and every category search failed on an unreadable job page)"
 
   - name: "Nike"
     ats: workday
@@ -2345,9 +2344,10 @@ companies:
 
   - name: "Ford"
     ats: talentbrew
-    collection_suspended: terms_unverified
     talentbrew_host: "www.careers.ford.com"
     talentbrew_site_id: "48560"
+    talentbrew_listing: sitemap
+    collection_suspended: terms_unverified
     talentbrew_category_id: "9255664"
     talentbrew_category_name: "Enterprise Technology"
     aliases: ["Ford Motor Company"]
@@ -2437,21 +2437,21 @@ companies:
 
   - name: "Boeing"
     ats: talentbrew
-    collection_suspended: terms_prohibit_automation
     talentbrew_host: "jobs.boeing.com"
     talentbrew_site_id: "185"
-    talentbrew_category_id: "9287"
-    talentbrew_category_name: "Internship"
+    collection_suspended: terms_prohibit_automation
+    talentbrew_listing: sitemap
     aliases: ["The Boeing Company"]
     alumni_match: ["boeing", "the boeing company"]
     source_url: "https://jobs.boeing.com/search-jobs"
-    note: "Official Radancy TalentBrew board; Internship is the published category facet for early-career roles"
+    note: "Official sitemap; early-career titles (the search path is disallowed by robots.txt and the old category was retired)"
 
   - name: "L3Harris"
     ats: talentbrew
-    collection_suspended: terms_prohibit_automation
     talentbrew_host: "careers.l3harris.com"
     talentbrew_site_id: "4832"
+    talentbrew_listing: sitemap
+    collection_suspended: terms_prohibit_automation
     talentbrew_category_id: "62394"
     talentbrew_category_name: "Co-Op/Intern"
     aliases: ["L3Harris Technologies"]
@@ -2506,9 +2506,10 @@ companies:
 
   - name: "UnitedHealth Group"
     ats: talentbrew
-    collection_suspended: terms_prohibit_automation
     talentbrew_host: "careers.unitedhealthgroup.com"
     talentbrew_site_id: "34088"
+    talentbrew_listing: sitemap
+    collection_suspended: terms_prohibit_automation
     talentbrew_category_id: "81405"
     talentbrew_category_name: "Technology"
     aliases: ["Optum", "UnitedHealth", "UHG"]
@@ -2538,9 +2539,10 @@ companies:
 
   - name: "Chevron"
     ats: talentbrew
-    collection_suspended: terms_unverified
     talentbrew_host: "careers.chevron.com"
     talentbrew_site_id: "38138"
+    talentbrew_listing: sitemap
+    collection_suspended: terms_unverified
     talentbrew_category_id: "8271696"
     talentbrew_category_name: "Interns"
     aliases: ["Chevron Corporation"]

@@ -5,11 +5,14 @@ all search, filters and result counts are computed locally from that array.
 There is no offset, cursor, or server-side result limit in this contract. The
 complete array is the inventory bound; [] is an empty board only when an
 immediate second request also returns []. The sampled native
-iCIMS listing portal redirects to this frontend. Fail on malformed or conflicting records, never silently
-shrink this inventory. No detail requests or updatedDate-as-posted-date mapping.
+iCIMS listing portal redirects to this frontend. Fail on malformed or
+conflicting records. A posting whose URL is not on a known portal is never
+published: a few are skipped and the list reported incomplete, more than a tenth
+fails the inventory. No detail requests or updatedDate-as-posted-date mapping.
 """
 from __future__ import annotations
 
+import logging
 import re
 from urllib.parse import urlsplit
 
@@ -20,7 +23,9 @@ from watcher.sources.rows import make_row
 from watcher.sources.sanitize import html_to_text
 from watcher.sources.transport import get_json_response
 
+LOGGER = logging.getLogger(__name__)
 MAX_POSTINGS = 10_000
+MAX_UNPUBLISHABLE_SHARE = 0.1
 # Official Atlassian iCIMS portals, as published by the first-party all-jobs
 # endpoint itself. One unlisted portal fails the whole atomic inventory, so a
 # portal Atlassian starts serving must be added here or every posting is lost.
@@ -30,8 +35,17 @@ PORTALS = frozenset({
     'campus-americas.icims.com',
     'careers-americas.icims.com',
     'careers-apac-atlassian.icims.com',
+    'careers-australia-atlassian.icims.com',
     'globalmobility-careers-atlassian.icims.com',
 })
+
+
+class _UnpublishableURL(SourceSchemaError):
+    """A sound posting whose URL is not one this adapter will publish."""
+
+    def __init__(self, host: str) -> None:
+        super().__init__('atlassian invalid posting URL')
+        self.host = host
 
 
 class AtlassianSource(DirectDiagnosticsMixin):
@@ -60,8 +74,13 @@ class AtlassianSource(DirectDiagnosticsMixin):
             raise SourceSchemaError('atlassian empty inventory was not confirmed')
         rows, ids, urls = [], {}, set()
         duplicates = 0
+        skipped: list[str] = []
         for record in records:
-            row = _posting(record, company)
+            try:
+                row = _posting(record, company)
+            except _UnpublishableURL as exc:
+                skipped.append(exc.host)
+                continue
             identity = row['extra']['source_requisition_id']
             if identity in ids:
                 if ids[identity] != record:
@@ -73,7 +92,19 @@ class AtlassianSource(DirectDiagnosticsMixin):
             ids[identity] = record
             urls.add(row['source_url'])
             rows.append(row)
-        self._finish_direct_diagnostics(rows, duplicate_row_count=duplicates)
+        if skipped:
+            if len(skipped) > MAX_UNPUBLISHABLE_SHARE * len(records):
+                raise SourceSchemaError('atlassian invalid posting URL')
+            # Name the hosts: an unrecognised one is usually a new portal.
+            LOGGER.warning(
+                'Skipped %d atlassian record(s) with an unrecognised posting URL (%s); '
+                '%d valid record(s) retained.',
+                len(skipped), ', '.join(sorted(set(skipped))[:3]), len(rows),
+            )
+            self._record_parse_diagnostics(0, len(skipped), ('unrecognised_posting_url',))
+        self._finish_direct_diagnostics(
+            rows, duplicate_row_count=duplicates, incomplete=bool(skipped)
+        )
         return rows
 
     def _inventory(self):
@@ -107,17 +138,6 @@ def _posting(record, company):
     ):
         raise SourceSchemaError('atlassian invalid locations')
     url = post.get('portalUrl')
-    if not isinstance(url, str):
-        raise SourceSchemaError('atlassian missing posting URL')
-    try:
-        parsed = urlsplit(url)
-        valid = (parsed.scheme == 'https' and parsed.netloc in PORTALS
-                 and not parsed.query and not parsed.fragment
-                 and re.fullmatch(r'/jobs/' + str(posting_id) + r'/[^/]+/job', parsed.path))
-    except ValueError:
-        valid = False
-    if not valid:
-        raise SourceSchemaError('atlassian invalid posting URL')
     texts = []
     for field in ('overview', 'responsibilities', 'qualifications'):
         # The official board omits all three text fields on some live
@@ -128,6 +148,19 @@ def _posting(record, company):
         elif not isinstance(value, str):
             raise SourceSchemaError('atlassian invalid posting text')
         texts.append(html_to_text(value))
+    # Checked last: only a posting that is otherwise sound may be skipped.
+    host = 'missing'
+    try:
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        valid = bool(parsed and parsed.scheme == 'https' and parsed.netloc in PORTALS
+                     and not parsed.query and not parsed.fragment
+                     and re.fullmatch(r'/jobs/' + str(posting_id) + r'/[^/]+/job', parsed.path))
+        if parsed and parsed.netloc:
+            host = parsed.netloc if re.fullmatch(r'[a-z0-9.-]{1,100}', parsed.netloc) else 'unsafe'
+    except ValueError:
+        valid = False
+    if not valid:
+        raise _UnpublishableURL(host)
     return make_row(
         company=company.name, title=title.strip(), location='; '.join(locations),
         description='\n\n'.join(t for t in texts[:2] if t),

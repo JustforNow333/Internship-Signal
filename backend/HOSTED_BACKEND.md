@@ -219,18 +219,72 @@ same reason as before. Industry and role are decided after analysis, never by
 this filter. The `HOSTED-TIMING kind=cache` line adds `prefiltered=N`; `rows`
 counts analyzed rows only. `HOSTED_ANALYSIS_PREFILTER=off` analyzes every row.
 
+### Source coverage and observation retention
+
+These read `hosted_source_observations`, so they see nothing new while identity
+shadow tracking is off.
+
+A result is **suspect** when it claims a full inventory that the source's own
+history contradicts: empty after the source ever returned rows, or under 30% of
+its 14-day mean of full results when that mean is at least 10. A suspect result
+never confirms that a posting is gone and never keeps a source or listing
+healthy. It closes and deletes nothing. The notification guard is the one
+exception, on purpose: it still counts a suspect result as an absence, because
+an absence only stops an alert being withheld and applying the rule there would
+withhold more.
+
+After each import the collector prints one `HOSTED-COVERAGE kind=summary` line
+and a `kind=change` line only when a source (or three or more of one adapter)
+starts or stops being `suspect_empty`, `suspect_collapse`, `failing` or
+`unattempted`, compared with the previous collection. One suspect result is
+never counted as trusted; it is counted as `unconfirmed` and announced only if
+repeated. A report failure never fails the run. To list every source that is
+not currently trusted, including one not collected for up to 30 days:
+
+```bash
+python -m app.hosted.coverage_report
+```
+
+A board that was already empty before recording began cannot be detected, and a
+genuinely emptied board is reported as suspect until it has rows again.
+
+Observation retention is manual. It counts unless `--apply` is given, keeps at
+least 35 days (90 by default) measured from the newest observation, plus each
+source's last row with postings and every backstop-feed row:
+
+```bash
+python -m app.hosted.observation_retention --keep-days 90
+```
+
+Deleting does not return space to the operating system; freed pages are reused.
+Export the table before the first `--apply` if older history should be kept.
+
 ### Suspending a source
 
 `collection_suspended` in `watcher/watchlist.yml` stops every request to one
 employer's own source. The value records why: `terms_prohibit_automation`,
-`terms_require_permission`, `terms_unverified` (nobody has read the site's
-terms) or `robots_disallow`. The source is recorded
-as unattempted, so its stored jobs are neither closed nor called recovered, and
-they age into "stale". Job-list feeds still cover the employer. The run line
-reports `sources_suspended=N`. Lift it by deleting the line.
+`terms_require_permission` (written permission is needed to copy content),
+`terms_unverified` (nobody has read the site's terms) or `robots_disallow` (the
+collection path is disallowed). The source is recorded as unattempted, so its
+stored jobs are neither closed nor called recovered, and they age into "stale".
+The catalog shows the employer as backstop coverage; job-list feeds still cover
+it. The run line reports `sources_suspended=N`. Lift it by deleting the line;
+keep `talentbrew_listing: sitemap` so a disallowed search path is never used
+again.
 
 robots.txt permission is not permission to reuse content. Read a site's terms
 before adding or restoring a source.
+
+### Resting a source that keeps failing
+
+With `HOSTED_FAILING_SOURCE_REST=on` (off by default), a direct source whose
+last six attempts all failed is attempted again only about every 12 hours. In
+between it is recorded as not attempted, exactly like a suspended or held one:
+nothing is requested, nothing stored is closed or called recovered, and the run
+line reports `sources_resting=N`. One successful attempt ends the rest, so a
+recovered source can be picked up to 12 hours late. The history comes from the
+source observations, so it needs identity shadow tracking. If the history cannot
+be read, every source is collected.
 
 ### Guarded identity resolution
 
@@ -335,6 +389,15 @@ Authenticated endpoints are `GET /api/matches`, `GET /api/matches/{id}`, and
 `PATCH /api/matches/{id}`. Every lookup is ownership-scoped; another user's ID
 returns the ordinary not-found response.
 
+`GET /api/match-explanation` takes exactly one of `company_id` or `role` (a
+catalog company or taxonomy track, else 422) and says why it has no match. It
+is read only and counts each open stored posting in scope once, under the first
+rule that keeps it out: `role`, `career_level`, `location`, `season`,
+`education`, then dismissed, matched, `not_watched`, `paused`, `not_recent`, or
+`pending`. A role covers watched, unpaused companies, and names up to three
+other companies with recent openings for it (only while recent openings are
+included).
+
 Match responses include nullable `saved_at`, `dismissed_at`, and `applied_at`.
 `GET /api/matches` accepts `view` = `active` (default: current, undismissed),
 `saved`, `dismissed`, `historical`, `applied`, or `all`; any other view is HTTP
@@ -378,6 +441,129 @@ Saved, Dismissed, and Applied are independent. Applied changes never touch
 An applied match that is still active and undismissed stays in the active view.
 Applied status never creates, cancels, or changes notifications and never
 affects matching or reconciliation, which preserve `applied_at`.
+
+### Role tracks (disabled by default)
+
+Professions beyond the nine `role_id` categories (finance, marketing,
+non-software engineering, business and consulting) are *tracks*. Their one
+definition is `internship_signal/domain/role_taxonomy.json`; the API, mapper and
+matching read it and `GET /api/taxonomy` serves it, so the frontend hardcodes no
+track. Alembic revision `20261224_0014` adds `role_tracks` (JSONB, default `[]`)
+to `hosted_jobs` and `hosted_user_preferences`, adds `legacy_first_seen_at`
+and `legacy_first_seen_in_backfill` to `hosted_jobs`, and allows
+`role_id = 'expanded'`. The schema release carries the whole revision; an
+applied revision is never re-run, so it must not be edited afterwards.
+
+- Legacy `role_id` values are assigned as before, except for the title check below. A row only the new
+  taxonomy can place gets `role_id = 'expanded'`, which nobody can select.
+- Tracks come from the title alone and the employer's industry is never used.
+  A title may carry several tracks; the posting is still stored once. Ambiguous
+  titles (Analyst, Associate, Engineer, Operations Intern) get none. A word
+  naming the job's function wins over a word naming its team or field
+  ("Aerospace Finance Intern" is finance, not aerospace).
+- Extra stage wording ("Summer Analyst", "Graduate Program") applies only to
+  rows the new tracks alone can place, so no existing user receives more. A
+  title naming two stages or a number of years has no stage, and gets no track.
+- A user receives a track only after choosing it. Nothing is preselected.
+
+With the taxonomy on, the title has its say over a legacy technical category
+(`job_mapper.title_checked_role`): a profession the title names outright or
+another engineering discipline decides for every verdict, and a verdict that
+rests only on the description (or on "Engineer" plus the body) also needs a
+title that agrees, else the posting is `'expanded'`. It places new postings only:
+a stored row keeps its category. On the Task 012 labelled set this changed 358 of 1,155 early-career
+categories, 11 of them wanted. Turning the variable off restores the old verdicts
+for new rows.
+
+Stored rows are protected from the new rules:
+
+- A posting stored under a legacy category is never turned into an `'expanded'`
+  one. When an `'expanded'` posting first earns a legacy category, that time is
+  kept in `legacy_first_seen_at`: for the category it is first seen then, so
+  legacy users are told about it as they would have been; for the tracks it
+  keeps the date it was stored.
+- A stored track matches only while the current title still names it.
+- A source marking a posting inactive closes its `'expanded'` rows (same company
+  and address, and the same source ID or title) even when the row would no
+  longer be stored.
+
+Families are released one at a time with `HOSTED_ROLE_TRACKS`, a comma-separated
+list of family and track ids (`engineering,accounting_audit`). Unset offers every
+new track; a list naming nothing known offers none. It limits what is listed, what
+can be newly chosen and what matches, never a legacy category. Set it to the same
+value on the collection, web and notification services. Postings are tagged
+regardless, so releasing a family needs no new collection, and nobody is alerted
+until they choose a track.
+
+Leaving a family out of the list **suspends** it: users' stored choices stay
+visible and removable, existing matches stay, and nothing from it is sent. Its
+queued alerts wait in batches marked `family_suspended`, apart from the rest of
+each user's mail, and are sent once it is offered again, unless they have passed
+the 14-day limit or the user or employer has since ruled them out (dismissed,
+applied, closed, unwatched, paused, opted out, or no longer matching). An email
+whose answer was lost is never rebuilt: it waits whole, and is not sent again if
+the provider may have forgotten its key. A posting first collected while a
+family is off is not matched then, and switching it on sends no alert for it, so
+a suspension builds no backlog.
+
+`HOSTED_ROLE_TRACKS_REMOVED` takes the same ids and **removes** them for good:
+they are not offered, their matches end when next reconciled, and their queued
+alerts are cancelled. Set both variables alike on the collection, web and
+notification services, and set a removal before clearing the suspension list.
+
+`HOSTED_ROLE_TAXONOMY=on` enables it, separately per service. First release the
+schema on its own (revision `20261224_0014` with a preferences response that
+accepts an empty `role_ids`). Then release this code, turn the variable on for
+collection (rows are tagged while no user has a track, so nothing is announced),
+and then for the web service, which offers the choice.
+
+Two further switches are off unless "on", so that an optional beta leaves people
+who follow today's categories as they were:
+
+- `HOSTED_ROLE_TITLE_CHECK` (collection): a newly collected posting whose title
+  contradicts a technical verdict is no longer filed under that category. Stored
+  rows keep theirs. Release it on its own; it changes what current users get.
+- `HOSTED_ROLE_TRACK_EMAILS` (collection and web, which queue alerts): a match
+  that only a new track made may be emailed. Off, it appears in the app and is
+  never queued, and turning the variable on later does not send it. A match
+  through a category the user follows today is emailed as before.
+
+Turning the variable off, or rolling back, moves no row stored as `'expanded'`
+into a legacy category: it may have been kept out of one by the title check, and
+moving it back would announce it as new.
+
+Rollback, smallest first:
+
+1. Unset the variable (web first). No new role can be chosen and no new posting
+   is tagged. Chosen roles stay visible and removable, and postings already
+   tagged keep matching them.
+2. Redeploy the schema-only release. It reads neither column and `'expanded'`
+   matches no preference, so no new role-track alert is queued; choices stay
+   stored. It does not process closures of `'expanded'` rows, so first cancel
+   what is already queued for them:
+
+   ```sql
+   UPDATE hosted_notification_items i
+      SET status = 'cancelled', cancellation_reason = 'match_inactive',
+          cancelled_at = now(), updated_at = now()
+     FROM hosted_user_job_matches m JOIN hosted_jobs j ON j.id = m.job_id
+    WHERE i.user_job_match_id = m.id AND i.status = 'pending'
+      AND j.role_id = 'expanded';
+   ```
+
+   Do not go further back: an older release cannot run its pre-deploy migration
+   against this database and fails to load a user who has only new roles.
+
+Downgrading below `20261224_0014` locks both tables and refuses while any
+posting or preference uses a track.
+
+To change the rules, edit the JSON, add cases to
+`backend/tests/test_hosted_role_tracks.py`, and measure on saved titles that
+were not used while editing. Adding a track needs no migration.
+
+From this release on, a stored posting keeps its category while its title does:
+a re-import with a different analysis or release does not move it (and so does
+not announce it again). A changed title is classified afresh.
 
 ### Career levels
 
@@ -1105,14 +1291,78 @@ and never retries automatically because provider acceptance cannot be proven.
 Explicit retryable failures wait 1 minute, 5 minutes, 15 minutes, then 1 hour.
 The fifth failed attempt becomes `permanent_failed` with `retry_exhausted`.
 
+A used-up Resend sending quota is different. The batch stays pending with
+`resend_daily_quota_exceeded` or `resend_monthly_quota_exceeded`, waits until
+00:05 UTC (daily) or six hours (monthly, or just after the month turns if that
+is sooner), and the refusal does not count toward the five attempts. The rest of that pass is put back without being submitted.
+
+The batch is no longer abandoned after a week. Each posting expires instead:
+
+- a posting queued 14 days ago is dropped (`alert_expired`);
+- an email going out late drops postings the user has since marked applied
+  (`match_applied`). Late means held for quota or retried, due before today's
+  daily limit started, more than three hours past due, or holding a posting queued more than 30 minutes longer than
+  its frequency's window (nothing, three hours or a day), however that came
+  about: the daily limit, an outage or a frequency change. A frequency change
+  made once a batch is due drops those postings at the move, and one made
+  more than a day past due drops unconfirmed postings there too;
+- an alert more than a day past due also drops postings no longer confirmed
+  listed (`job_unconfirmed`); closed, dismissed, no-longer-matching and
+  unsubscribed alerts are dropped as before. An alert sent on time is
+  unchanged: it still includes a posting marked applied after it was queued;
+- a batch left with nothing is cancelled as `no_valid_items`.
+
+When the oldest due batch was held for quota, was due before today's daily limit
+started, or is more than three hours past due, the user's other due batches of the same kind and frequency go in the same
+email. Each keeps its own rows and attempts and records the same result, so an
+ambiguous or permanent failure is never resent from any of them. An email
+whose answer was lost (408, 5xx, a key still in progress) may have been
+accepted: its postings move to the batch whose key it used, and it is retried
+alone, so the same key is never dropped for a new one. A frequency change leaves
+such a batch where it is. Once its first unanswered attempt is 23 hours old the
+provider may have forgotten the key, so the batch ends as `uncertain`
+(`idempotency_window_passed`) instead of being sent again. If the batch whose key
+was used has already run out of attempts, the others end as `uncertain` too.
+
+Alerts are capped at `HOSTED_NOTIFICATION_DAILY_SEND_LIMIT` emails per UTC day
+(default 80). Delivery passes take turns (a PostgreSQL advisory lock; a second
+pass logs `held reason=another_pass` and does nothing). An email whose result is
+not recorded yet already counts, and so does one the provider may have accepted
+without answering. One user takes at most a tenth of the limit
+(8 by default); the rest of their mail leaves combined the next day. Users who
+have had fewer alert emails that day go first. A backlog that keeps growing
+means demand is above the plan's quota.
+
+The count comes from the attempts on record, so deleting an account also drops
+the emails it received that day: each deletion can let up to one user's share
+more go out. The provider's own limit still holds. A pass checks its lock
+session again after recording an attempt and submits nothing if it is lost
+(`pass_lock_lost`).
+
+The 20 left of Resend's 100 a day (at least 520 of 3,000 a month) is what alerts
+do not use, not a reservation at the provider: verification and password-reset mail
+is not capped by it and draws on the same quota, as does anything else on the
+same Resend account. It is limited per address only. When the quota is gone a
+reset or verification request fails and has to be made again.
+
+The notification guard applies the same expiry rules, so it never withholds an
+email on the strength of one the worker would drop. It cannot foresee an alert
+that expires later, which matters before enforcement is ever considered.
+
 Both transports classify conservatively and by phase, so the retry and
 uncertainty guarantees are identical:
 
 - **SMTP.** Authentication, sender rejection, definitive recipient rejection,
   and SMTP 5xx data rejection are permanent. Safe pre-submission connection
   failures and SMTP 4xx rejection retry. Disconnects, timeouts, and unexpected
-  errors after submission may have begun become terminal `uncertain`.
-- **Resend.** A 2xx is `sent`. 401/403 is permanent
+  errors after submission may have begun become terminal `uncertain`. An error
+  while closing the connection after the server accepted the message is still
+  `sent`.
+- **Resend.** Every attempt at one batch carries the same `Idempotency-Key`,
+  so a retry within 24 hours of an accepted request is not sent again. A 409
+  `concurrent_idempotent_requests` retries; `invalid_idempotent_request` (the
+  body changed since a request with this key) becomes terminal `uncertain`
+  (`resend_idempotency_conflict`). A 2xx is `sent`. 401/403 is permanent
   (`resend_authentication_failed`); other 4xx is permanent
   (`resend_request_rejected`). 408, 429, and 5xx retry
   (`resend_request_timeout`, `resend_rate_limited`, `resend_server_error`).
@@ -1121,7 +1371,8 @@ uncertainty guarantees are identical:
   have reached the wire and becomes `resend_uncertain_after_submission`; an
   unrecognized status becomes `resend_response_unknown`.
 
-Only the exception type and the HTTP status are ever consulted. API keys,
+Only the exception type, the HTTP status and, on a 429 or 409, an error name
+compared with a fixed list are ever consulted. API keys,
 recipient addresses, message bodies, and provider response bodies never reach a
 log, an exception message, or a persisted error code.
 
@@ -1380,6 +1631,16 @@ volume. A hit is now rewritten only once its stamp is 5 to 10 days old (spread
 by key); retention is 30 days, so an entry in use is never expired.
 `HOSTED_ANALYSIS_CACHE_TOUCH_DAYS` sets the lower bound (at most 10); `0`
 rewrites every hit, as before. It has no effect when chunking is off.
+
+**Compressed entries (off by default).** An entry holds the description twice
+(qualification segments and normalized evidence), so the cache is large for its
+content. `HOSTED_ANALYSIS_CACHE_COMPRESS=on` stores new entries zlib level 1,
+about a third of the size, and compresses an older text entry when its access
+stamp is next refreshed. Both formats are read whatever the setting, so turning
+it off needs no conversion. An earlier release reads a compressed entry as
+invalid, analyzes that row again and overwrites it: after a rollback the first
+run is as slow as a cold one, and nothing is lost. The file does not shrink;
+freed pages are reused. It has no effect when chunking is off.
 
 **Analysis-cache housekeeping (off by default).** Each code-version change
 orphans every existing cache row: lookups never read another version, and the
@@ -1673,6 +1934,8 @@ runs the full suite on the new set before Railway deploys it.
   `off` for one transaction; see "Chunked cache transactions" above)
 - `HOSTED_ANALYSIS_CACHE_TOUCH_DAYS` (optional; 5 by default, `0` rewrites
   every hit's access stamp; see "Refreshing only stale stamps")
+- `HOSTED_ANALYSIS_CACHE_COMPRESS` (optional; off unless `on`; see "Compressed
+  entries")
 - `HOSTED_ANALYSIS_PREFILTER` (optional; on unless `off`; see "Analysis only
   where the mapper needs it")
 - `HOSTED_ANALYSIS_CACHE_PRUNE` (optional; `off` by default, `report`, or

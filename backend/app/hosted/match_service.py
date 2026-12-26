@@ -9,16 +9,19 @@ actions (``saved_at`` / ``dismissed_at``) are never modified here.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, type_coerce
+from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.orm import Session, defer
 
 from .matching import (
+    MatchJob,
     MatchDecision,
+    MatchPreferences,
     evaluate_match,
     job_from_model,
     needs_job_description,
@@ -30,6 +33,7 @@ from .models import (
     UserJobMatch,
     UserPreference,
 )
+from .settings import kept_role_tracks, offered_role_tracks
 
 # Bounds the identifier lists sent in a single statement during large imports.
 CHUNK_SIZE = 500
@@ -106,6 +110,7 @@ def admission_kind(
     *,
     include_recent_openings: bool,
     now: datetime,
+    role_ids: Collection[str] = (),
 ) -> str | None:
     """Why an otherwise-matching job may become a *new* match row, if at all.
 
@@ -120,6 +125,9 @@ def admission_kind(
     newer ``first_seen_at``, and a job first stored by an explicit backfill
     import was already posted before it was stored, so its ``first_seen_at``
     never makes it a new opening.
+
+    ``role_ids`` are the legacy categories the user chose: a posting that only
+    later fitted one of them was first seen then, as far as that choice goes.
     """
 
     if watch is None or not job.is_open:
@@ -130,11 +138,13 @@ def admission_kind(
         if job.posting_date >= watch_started.date():
             # Posted on or after the watch began: an ordinary new opening.
             return ADMISSION_NEW_OPENING
-    elif (
-        not job.first_seen_in_backfill
-        and _aware(job.first_seen_at) >= watch_started
-    ):
-        return ADMISSION_NEW_OPENING
+    else:
+        first_seen, backfill = job.first_seen_at, job.first_seen_in_backfill
+        if job.role_id in role_ids and job.legacy_first_seen_at is not None:
+            first_seen = job.legacy_first_seen_at
+            backfill = job.legacy_first_seen_in_backfill
+        if not backfill and _aware(first_seen) >= watch_started:
+            return ADMISSION_NEW_OPENING
 
     if not include_recent_openings:
         return None
@@ -213,9 +223,11 @@ def reconcile_user(
         else list(watches)
     )
 
-    pure_preferences = preferences_from_model(preferences)
+    pure_preferences = preferences_from_model(preferences, offered=offered_role_tracks())
+    standing = _standing_preferences(preferences)
     candidate_ids: list[uuid.UUID] = []
-    if scoped and pure_preferences.role_ids and pure_preferences.career_levels:
+    chosen_roles = pure_preferences.role_ids or pure_preferences.role_tracks
+    if scoped and chosen_roles and pure_preferences.career_levels:
         # Only an open job in a selected role and career stage can create or
         # keep a match, so the rest never leaves the database. Existing match
         # rows are added below regardless, so stale ones still deactivate.
@@ -227,7 +239,7 @@ def reconcile_user(
                         HostedJob.career_level.in_(
                             sorted(pure_preferences.career_levels)
                         ),
-                        HostedJob.role_id.in_(sorted(pure_preferences.role_ids)),
+                        _in_chosen_roles(pure_preferences),
                         HostedJob.is_open.is_(True),
                     )
                 )
@@ -267,12 +279,15 @@ def reconcile_user(
             if job is None:
                 continue
             watch = watches.get(job.company_id)
+            posting = job_from_model(job, include_description=include_description)
             decision = evaluate_match(
-                job_from_model(job, include_description=include_description),
+                posting,
                 pure_preferences,
                 watching=watch is not None,
                 watch_paused=bool(watch is not None and watch.paused),
             )
+            if not decision.matches and _only_suspended(existing.get(job_id), posting, standing, watch):
+                continue
             outcome = outcome.merged(
                 _apply(
                     db,
@@ -285,6 +300,7 @@ def reconcile_user(
                         watch,
                         include_recent_openings=include_recent_openings,
                         now=now,
+                        role_ids=pure_preferences.role_ids,
                     ),
                     now=now,
                 )
@@ -352,8 +368,13 @@ def _reconcile_job_chunk(
             select(UserPreference).where(UserPreference.user_id.in_(chunk))
         ):
             preferences[row.user_id] = row
+    offered = offered_role_tracks()
     pure_preferences = {
-        user_id: preferences_from_model(row) for user_id, row in preferences.items()
+        user_id: preferences_from_model(row, offered=offered)
+        for user_id, row in preferences.items()
+    }
+    standing = {
+        user_id: _standing_preferences(row) for user_id, row in preferences.items()
     }
     # The same admission gate must apply here, or an old pre-watch posting
     # could slip in as a new match simply because a later import touched it.
@@ -368,18 +389,27 @@ def _reconcile_job_chunk(
     }
 
     outcome = ReconciliationOutcome()
+    # Built once per posting: it reads the title against the taxonomy.
+    postings: dict[uuid.UUID, MatchJob] = {}
     for user_id, job_id in pairs:
         user_preferences = pure_preferences.get(user_id)
         if user_preferences is None:
             continue
         job = jobs[job_id]
         watch = watch_index.get((user_id, job.company_id))
+        posting = postings.get(job_id)
+        if posting is None:
+            posting = postings[job_id] = job_from_model(job)
         decision = evaluate_match(
-            job_from_model(job),
+            posting,
             user_preferences,
             watching=watch is not None,
             watch_paused=bool(watch is not None and watch.paused),
         )
+        if not decision.matches and _only_suspended(
+            existing.get((user_id, job_id)), posting, standing.get(user_id), watch
+        ):
+            continue
         outcome = outcome.merged(
             _apply(
                 db,
@@ -392,11 +422,47 @@ def _reconcile_job_chunk(
                     watch,
                     include_recent_openings=recent_openings.get(user_id, True),
                     now=now,
+                    role_ids=user_preferences.role_ids,
                 ),
                 now=now,
             )
         )
     return outcome
+
+
+def _standing_preferences(row: UserPreference) -> MatchPreferences | None:
+    """The preferences with switched-off families included, or ``None`` when
+    every family that is kept is also offered."""
+
+    kept = kept_role_tracks()
+    if offered_role_tracks() == kept:
+        return None
+    return preferences_from_model(row, offered=kept)
+
+
+def _only_suspended(
+    existing: UserJobMatch | None,
+    posting: MatchJob,
+    standing: MatchPreferences | None,
+    watch: UserCompanyWatch | None,
+) -> bool:
+    """Whether an active match fails only because its family is switched off.
+
+    Such a match is left as it is, so that switching the family back on loses
+    nothing.
+    """
+
+    return (
+        standing is not None
+        and existing is not None
+        and existing.no_longer_matches_at is None
+        and evaluate_match(
+            posting,
+            standing,
+            watching=watch is not None,
+            watch_paused=bool(watch is not None and watch.paused),
+        ).matches
+    )
 
 
 def _apply(
@@ -465,6 +531,20 @@ def _apply(
         existing.updated_at = now
         return ReconciliationOutcome(deactivated=1)
     return ReconciliationOutcome()
+
+
+def _in_chosen_roles(preferences: MatchPreferences):
+    """The SQL form of the role rule in ``matching.evaluate_match``."""
+
+    by_role = HostedJob.role_id.in_(sorted(preferences.role_ids))
+    if not preferences.role_tracks:
+        return by_role
+    return or_(
+        by_role,
+        type_coerce(HostedJob.role_tracks, JSONB).has_any(
+            array(sorted(preferences.role_tracks))
+        ),
+    )
 
 
 def _job_rows(job_ids: Sequence[uuid.UUID], *, include_description: bool):

@@ -182,6 +182,11 @@ class UserPreference(TimestampMixin, Base):
         ForeignKey("hosted_users.id", ondelete="CASCADE"), primary_key=True
     )
     role_ids: Mapped[list[str]] = mapped_column(JsonList, nullable=False, default=list)
+    # Chosen tracks beyond the legacy categories, kept apart from ``role_ids``
+    # so a release that predates them never reads an ID it does not know.
+    role_tracks: Mapped[list[str]] = mapped_column(
+        JsonList, nullable=False, default=list, server_default=text("'[]'")
+    )
     # Selectable career stages; values are validated by the API schema. Rows
     # created before career stages existed were internship-only.
     career_levels: Mapped[list[str]] = mapped_column(
@@ -267,7 +272,7 @@ class HostedJob(TimestampMixin, Base):
             "role_id IN ('software_engineering', 'machine_learning_ai', "
             "'data_science', 'data_engineering', 'quantitative_development', "
             "'quantitative_trading_research', 'product_management', "
-            "'hardware_embedded', 'other_engineering')",
+            "'hardware_embedded', 'other_engineering', 'expanded')",
             name="role_id",
         ),
         CheckConstraint(
@@ -331,6 +336,11 @@ class HostedJob(TimestampMixin, Base):
         String(120), nullable=False, default=""
     )
     role_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Professions beyond the legacy categories named by the title; a posting is
+    # one row however many it has. ``role_id`` "expanded" means only these.
+    role_tracks: Mapped[list[str]] = mapped_column(
+        JsonList, nullable=False, default=list, server_default=text("'[]'")
+    )
     career_level: Mapped[str] = mapped_column(String(32), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     requirements: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -349,6 +359,15 @@ class HostedJob(TimestampMixin, Base):
     # already posted before FindSooner began storing it, so its first_seen_at
     # is never evidence that it was newly posted.
     first_seen_in_backfill: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    # Set when a posting only the role tracks placed later fits a legacy
+    # category. For that category it is first seen then; for the tracks it was
+    # seen when stored (revision 20261224_0014).
+    legacy_first_seen_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    legacy_first_seen_in_backfill: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
     source_metadata: Mapped[dict[str, object]] = mapped_column(

@@ -28,13 +28,14 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, tuple_
+from sqlalchemy import and_, func, not_, or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from watcher.health.models import SOURCE_KIND_GITHUB_FEED
 from watcher.health.state import direct_health_key
 
 from .models import HostedJob, HostedJobImportRun, HostedSourceObservation
+from .source_coverage import full_result, suspect_result
 
 
 # Collection runs about every two hours, so this tolerates roughly a day of
@@ -165,29 +166,63 @@ def _current_key(source_key: str | None, adapter: object) -> str | None:
     return source_key if source_key.endswith(f":direct:{suffix}") else None
 
 
+def delayed_companies(
+    db: Session, companies: Iterable[tuple[str, str]], *, now: datetime
+) -> frozenset[str]:
+    """IDs of the ``(id, name)`` companies whose own sources deliver nothing usable.
+
+    A company is delayed when its sources were recorded in the coverage window
+    and none returned a believable result: a success that is either a full list
+    or has rows in it. Unlike a listing's degraded flag, a capped or partial
+    list does not count against a company. One query, whatever the count.
+    """
+
+    observation = HostedSourceObservation
+    usable = and_(
+        observation.attempted.is_(True),
+        observation.succeeded.is_(True),
+        not_(suspect_result(observation)),
+        or_(full_result(observation), func.coalesce(observation.rows_returned, 0) > 0),
+    )
+    rows = db.execute(
+        select(observation.source_key, func.bool_or(usable))
+        .where(
+            observation.source_kind == _DIRECT,
+            observation.observed_at >= now - COVERAGE_WINDOW,
+            observation.observed_at <= now + CLOCK_SKEW,
+        )
+        .group_by(observation.source_key)
+    ).all()
+    usable_by_company: dict[str, bool] = {}
+    for key, is_usable in rows:
+        company = key.partition(f":{_DIRECT}:")[0]
+        usable_by_company[company] = usable_by_company.get(company, False) or bool(is_usable)
+    return frozenset(
+        company_id
+        for company_id, name in companies
+        if usable_by_company.get(
+            direct_health_key(name, "any").partition(f":{_DIRECT}:")[0]
+        )
+        is False
+    )
+
+
 def recent_source_health(
     db: Session, source_keys: Iterable[str | None], *, now: datetime
 ) -> dict[str, bool]:
     """Map each recently attempted employer source to "is it degraded".
 
     A source is degraded only when none of its recorded attempts in the window
-    was good: attempted, succeeded, not partial and not truncated. A source
-    with no recorded attempt is absent. One query, whatever the key count.
+    was good: a full result (attempted, succeeded, not partial or truncated)
+    that the source's history does not contradict. A source with no recorded
+    attempt is absent. One query, whatever the key count.
     """
 
     keys = sorted({key for key in source_keys if key})
     if not keys:
         return {}
     observation = HostedSourceObservation
-    good = and_(
-        observation.attempted.is_(True),
-        observation.succeeded.is_(True),
-        observation.complete.is_not(False),
-        observation.incomplete.is_not(True),
-        observation.truncated.is_not(True),
-        # A recovered retry reports degraded yet complete.
-        or_(observation.complete.is_(True), observation.degraded.is_not(True)),
-    )
+    good = and_(full_result(observation), not_(suspect_result(observation)))
     rows = db.execute(
         select(observation.source_key, func.bool_or(good))
         .where(

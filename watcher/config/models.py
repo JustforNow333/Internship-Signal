@@ -179,6 +179,7 @@ class CompanyCfg:
     aliases: Sequence[str] = field(default_factory=tuple)
     alumni_match: Sequence[str] = field(default_factory=tuple)
     terms: Sequence[str] = field(default_factory=tuple)
+    talentbrew_listing: str = ""
     # Why this source must not be requested; empty collects it.
     collection_suspended: str = ""
 

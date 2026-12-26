@@ -13,6 +13,11 @@ import {
   Toggle,
 } from "./ui.jsx";
 import EducationFields from "./EducationFields.jsx";
+import RolePicker, {
+  NO_TAXONOMY,
+  StoredTracks,
+  selectedTrackIds,
+} from "./RolePicker.jsx";
 import {
   careerLevelsOrDefault,
   educationOrDefault,
@@ -30,6 +35,7 @@ function withCareerLevels(preferences) {
 export default function SettingsPage({
   me,
   preferences,
+  taxonomy = NO_TAXONOMY,
   savePreferences,
   deleteAccount,
 }) {
@@ -177,24 +183,33 @@ export default function SettingsPage({
                 <p>Choose all role categories that should match.</p>
               </div>
             </div>
-            <div className="settings-role-grid">
-              {ROLE_OPTIONS.map((role) => (
-                <label
-                  key={role.id}
-                  className={form.role_ids.includes(role.id) ? "selected" : ""}
-                >
-                  <input
-                    type="checkbox"
-                    checked={form.role_ids.includes(role.id)}
-                    onChange={() => toggleRole(role.id)}
-                  />
-                  <span aria-hidden="true">
-                    {form.role_ids.includes(role.id) ? "✓" : ""}
-                  </span>
-                  {role.name}
-                </label>
-              ))}
-            </div>
+            <StoredTracks
+              value={form}
+              onChange={setForm}
+              offered={taxonomy.expanded ? taxonomy : null}
+            />
+            {taxonomy.expanded ? (
+              <RolePicker taxonomy={taxonomy} value={form} onChange={setForm} />
+            ) : (
+              <div className="settings-role-grid">
+                {ROLE_OPTIONS.map((role) => (
+                  <label
+                    key={role.id}
+                    className={form.role_ids.includes(role.id) ? "selected" : ""}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={form.role_ids.includes(role.id)}
+                      onChange={() => toggleRole(role.id)}
+                    />
+                    <span aria-hidden="true">
+                      {form.role_ids.includes(role.id) ? "✓" : ""}
+                    </span>
+                    {role.name}
+                  </label>
+                ))}
+              </div>
+            )}
           </section>
           <section className="settings-card">
             <div className="settings-card-heading">
@@ -308,7 +323,9 @@ export default function SettingsPage({
             <button
               className="primary large"
               disabled={
-                saving || !form.role_ids.length || !form.career_levels.length
+                saving ||
+                !selectedTrackIds(form).length ||
+                !form.career_levels.length
               }
             >
               {saving ? "Saving…" : "Save changes"}

@@ -940,3 +940,34 @@ def test_deleting_an_account_removes_its_match_rows(hosted) -> None:
     with services.database.session_factory() as db:
         assert db.scalars(select(UserJobMatch)).all() == []
         assert db.scalar(select(HostedJob.id)) == job_id
+
+
+def test_a_watch_this_release_does_not_support_stays_editable(hosted, make_client) -> None:
+    """A later release may have added the company before this one was restored."""
+
+    services, _mailer, clock = hosted
+    client = make_client()
+    signup(client, "owner@example.com")
+    client.put(
+        "/api/watchlist",
+        json={"companies": [{"company_id": "stripe", "paused": False}]},
+    )
+    with services.database.session_factory.begin() as db:
+        user_id = db.scalar(select(UserCompanyWatch.user_id))
+        db.add(
+            UserCompanyWatch(
+                user_id=user_id,
+                company_id="added-later",
+                paused=False,
+                created_at=clock(),
+                updated_at=clock(),
+            )
+        )
+
+    kept = {"company_id": "added-later", "paused": False}
+    edited = {"companies": [kept, {"company_id": "stripe", "paused": True}]}
+    assert client.put("/api/watchlist", json=edited).status_code == 200
+    assert client.put("/api/watchlist", json={"companies": [kept]}).status_code == 200
+    assert client.put("/api/watchlist", json={"companies": []}).status_code == 200
+    # Adding one is still refused.
+    assert client.put("/api/watchlist", json={"companies": [kept]}).status_code == 400

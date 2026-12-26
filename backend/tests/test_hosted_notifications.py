@@ -270,12 +270,14 @@ def worker(
     database: HostedDatabase,
     clock: MutableClock,
     transport: RecordingTransport,
+    **options,
 ) -> NotificationDeliveryWorker:
     return NotificationDeliveryWorker(
         database,
         transport,
         "https://internships.example",
         clock=clock,
+        **options,
     )
 
 
@@ -985,6 +987,376 @@ def test_retries_stable_message_id_attempt_history_and_exhaustion(
         ] * 5
         assert [attempt.attempt_number for attempt in attempts] == [1, 2, 3, 4, 5]
     assert len({message.message_id for message in transport.messages}) == 1
+
+
+def test_an_exhausted_daily_quota_delays_the_email_instead_of_dropping_it(
+    database, catalog, clock
+) -> None:
+    with database.session_factory.begin() as db:
+        create_user(db, clock(), "quota@example.com")
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    quota = DeliveryResult("retryable_failure", "resend_daily_quota_exceeded")
+    # More refusals than the attempt limit, one per day, then one ordinary
+    # failure and a success.
+    transport = RecordingTransport(
+        *([quota] * 6),
+        DeliveryResult("retryable_failure", "smtp_4xx"),
+        DeliveryResult("sent"),
+    )
+    delivery = worker(database, clock, transport)
+    for _ in range(6):
+        assert delivery.run().retryable_failures == 1
+        with database.session_factory() as db:
+            batch = db.scalar(select(HostedNotificationBatch))
+            assert (batch.status, batch.last_error_code) == (
+                "pending",
+                "resend_daily_quota_exceeded",
+            )
+            # The free plan's quota is a UTC calendar day.
+            tomorrow = (clock() + timedelta(days=1)).date()
+            assert batch.next_attempt_at == datetime(
+                tomorrow.year, tomorrow.month, tomorrow.day, 0, 5, tzinfo=UTC
+            )
+            clock.value = batch.next_attempt_at.astimezone(UTC)
+    delivery.run()
+    with database.session_factory() as db:
+        batch = db.scalar(select(HostedNotificationBatch))
+        # Quota refusals did not use up the ordinary attempts.
+        assert batch.status == "pending"
+        assert batch.next_attempt_at == clock() + timedelta(minutes=1)
+    clock.advance(minutes=1)
+    assert delivery.run().sent == 1
+    assert len({message.message_id for message in transport.messages}) == 1
+
+
+MONTHLY = DeliveryResult("retryable_failure", "resend_monthly_quota_exceeded")
+DAILY = DeliveryResult("retryable_failure", "resend_daily_quota_exceeded")
+
+
+def _one_user(database, clock, email="wait@example.com", **options) -> uuid.UUID:
+    with database.session_factory.begin() as db:
+        return create_user(db, clock(), email, **options)
+
+
+def _items(database) -> dict[str, tuple[str, str | None]]:
+    with database.session_factory() as db:
+        return {
+            title: (status, reason)
+            for title, status, reason in db.execute(
+                select(
+                    HostedJob.title,
+                    HostedNotificationItem.status,
+                    HostedNotificationItem.cancellation_reason,
+                )
+                .join(UserJobMatch, UserJobMatch.id == HostedNotificationItem.user_job_match_id)
+                .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
+            )
+        }
+
+
+def _batches(database) -> list[tuple[str, int, str | None]]:
+    with database.session_factory() as db:
+        return [
+            (batch.status, batch.attempt_count, batch.last_error_code)
+            for batch in db.scalars(
+                select(HostedNotificationBatch).order_by(
+                    HostedNotificationBatch.created_at, HostedNotificationBatch.id
+                )
+            )
+        ]
+
+
+def test_a_monthly_quota_used_up_early_still_delivers_when_it_resets(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock)
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    transport = RecordingTransport(*([MONTHLY] * 10))
+    delivery = worker(database, clock, transport)
+    for day in range(10):
+        delivery.run()
+        clock.advance(days=1)
+        # Collection keeps running, so the posting stays confirmed as listed.
+        import_jobs(database, catalog, clock, [final_job()], f"{day:x}")
+    assert _batches(database) == [("pending", 10, "resend_monthly_quota_exceeded")]
+
+    assert delivery.run().sent == 1
+    assert len(transport.messages) == 11
+    assert len({message.message_id for message in transport.messages}) == 1
+
+
+def test_an_alert_older_than_two_weeks_is_dropped_not_sent(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock)
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    transport = RecordingTransport(*([MONTHLY] * 20))
+    delivery = worker(database, clock, transport)
+    for day in range(16):
+        delivery.run()
+        clock.advance(days=1)
+        import_jobs(database, catalog, clock, [final_job()], f"{day:x}")
+
+    assert _items(database) == {final_job()["title"]: ("cancelled", "alert_expired")}
+    [(status, attempts, code)] = _batches(database)
+    assert (status, code) == ("cancelled", "no_valid_items")
+    # Refused daily for days 0-13; on day 14 there is nothing left to send.
+    assert attempts == len(transport.messages) == 14
+
+
+def test_a_delayed_alert_drops_what_changed_while_it_waited(
+    database, catalog, clock
+) -> None:
+    user_id = _one_user(database, clock)
+    jobs = [final_job(index) for index in range(1, 7)]
+    import_jobs(database, catalog, clock, jobs, "a")
+    delivery = worker(database, clock, RecordingTransport(MONTHLY))
+    delivery.run()
+    with database.session_factory.begin() as db:
+        matches = {
+            job.title: (job, match)
+            for job, match in db.execute(
+                select(HostedJob, UserJobMatch)
+                .join(UserJobMatch, UserJobMatch.job_id == HostedJob.id)
+                .where(UserJobMatch.user_id == user_id)
+            )
+        }
+        matches[jobs[0]["title"]][1].applied_at = clock()
+        matches[jobs[1]["title"]][1].dismissed_at = clock()
+        matches[jobs[2]["title"]][0].is_open = False
+        matches[jobs[2]["title"]][0].closed_at = clock()
+        # Not seen by any collection since before the confirmation window.
+        matches[jobs[3]["title"]][0].first_seen_at = clock() - timedelta(days=9)
+        matches[jobs[3]["title"]][0].last_seen_at = clock() - timedelta(days=8)
+    clock.advance(days=1, minutes=5)
+
+    transport = RecordingTransport()
+    assert worker(database, clock, transport).run().sent == 1
+
+    assert {title: value for title, value in _items(database).items()} == {
+        jobs[0]["title"]: ("cancelled", "match_applied"),
+        jobs[1]["title"]: ("cancelled", "match_dismissed"),
+        jobs[2]["title"]: ("cancelled", "job_closed"),
+        jobs[3]["title"]: ("cancelled", "job_unconfirmed"),
+        jobs[4]["title"]: ("sent", None),
+        jobs[5]["title"]: ("sent", None),
+    }
+    [message] = transport.messages
+    assert jobs[4]["title"] in message.text and jobs[0]["title"] not in message.text
+
+
+def test_two_passes_at_once_cannot_exceed_the_daily_limit(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock, "first@example.com")
+    _one_user(database, clock, "second@example.com")
+    import_jobs(database, catalog, clock, [final_job(1)], "a")
+    other = RecordingTransport()
+    overlapping = []
+
+    class SecondPassWhileSending(RecordingTransport):
+        def send(self, message):
+            # Another process starting while this email is still in flight.
+            overlapping.append(
+                worker(database, clock, other, daily_send_limit=1).run()
+            )
+            return super().send(message)
+
+    transport = SecondPassWhileSending()
+    assert worker(database, clock, transport, daily_send_limit=1).run().sent == 1
+    assert [summary.claimed for summary in overlapping] == [0]
+    assert len(transport.messages) + len(other.messages) == 1
+    # The lock is released with the pass, so the next one runs as usual.
+    clock.advance(days=1)
+    assert worker(database, clock, other, daily_send_limit=1).run().sent == 1
+
+
+def test_an_email_still_unresolved_counts_toward_the_daily_limit(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock, "first@example.com")
+    _one_user(database, clock, "second@example.com")
+    import_jobs(database, catalog, clock, [final_job(1)], "a")
+    # A worker that died after handing its email over, lease not yet expired.
+    crashed = worker(database, clock, RecordingTransport())
+    [(batch_id, token)] = crashed.claim_due_batches(limit=1)
+    assert crashed._prepare_delivery(batch_id, token) is not None
+
+    transport = RecordingTransport()
+    assert worker(database, clock, transport, daily_send_limit=1).run().claimed == 0
+    assert transport.messages == []
+
+
+def test_one_user_cannot_use_up_the_days_allowance(database, catalog, clock) -> None:
+    _one_user(database, clock, "busy@example.com")
+    jobs = []
+    for index, marker in enumerate("abc", start=1):
+        jobs.append(final_job(index))
+        import_jobs(database, catalog, clock, jobs, marker)
+    transport = RecordingTransport()
+    limited = worker(database, clock, transport, daily_send_limit=10)
+    assert limited.run().sent == 1
+    assert limited.run().claimed == 0
+
+    _one_user(database, clock, "quiet@example.com")
+    import_jobs(database, catalog, clock, [*jobs, final_job(4)], "d")
+    assert limited.run().sent == 1
+    assert [message.recipient for message in transport.messages] == [
+        "busy@example.com",
+        "quiet@example.com",
+    ]
+
+    # The held batches are not lost: they leave together the next day.
+    clock.advance(days=1)
+    assert limited.run().sent == 1
+    assert transport.messages[-1].recipient == "busy@example.com"
+    assert {status for status, _reason in _items(database).values()} == {"sent"}
+
+
+def test_an_alert_held_for_quota_leaves_out_a_posting_applied_to_meanwhile(
+    database, catalog, clock
+) -> None:
+    user_id = _one_user(database, clock)
+    jobs = [final_job(1), final_job(2)]
+    import_jobs(database, catalog, clock, jobs, "a")
+    assert worker(database, clock, RecordingTransport(DAILY)).run().retryable_failures == 1
+    with database.session_factory.begin() as db:
+        match = db.scalar(
+            select(UserJobMatch)
+            .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
+            .where(UserJobMatch.user_id == user_id, HostedJob.title == jobs[0]["title"])
+        )
+        match.applied_at = clock()
+    # The next quota day, well under a day after the alert was due.
+    clock.advance(hours=13)
+
+    transport = RecordingTransport()
+    assert worker(database, clock, transport).run().sent == 1
+    assert _items(database) == {
+        jobs[0]["title"]: ("cancelled", "match_applied"),
+        jobs[1]["title"]: ("sent", None),
+    }
+    [message] = transport.messages
+    assert jobs[0]["title"] not in message.text
+
+
+def test_unsubscribing_while_the_quota_is_used_up_sends_nothing(
+    database, catalog, clock
+) -> None:
+    user_id = _one_user(database, clock)
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    worker(database, clock, RecordingTransport(MONTHLY)).run()
+    with database.session_factory.begin() as db:
+        db.get(UserPreference, user_id).globally_paused = True
+    clock.advance(days=1)
+    transport = RecordingTransport()
+
+    assert worker(database, clock, transport).run().sent == 0
+    assert transport.messages == []
+    assert _items(database) == {final_job()["title"]: ("cancelled", "globally_paused")}
+
+
+def test_alerts_that_piled_up_during_an_outage_arrive_as_one_email(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock)
+    jobs: list[dict] = []
+    transport = RecordingTransport(*([MONTHLY] * 3))
+    delivery = worker(database, clock, transport)
+    for index in range(1, 4):
+        jobs.append(final_job(index))
+        import_jobs(database, catalog, clock, jobs, f"{index}")
+        delivery.run()
+        clock.advance(days=1)
+    assert [status for status, _attempts, _code in _batches(database)] == ["pending"] * 3
+    transport.messages.clear()
+
+    # A restarted worker finds everything it needs in the database.
+    summary = worker(database, clock, transport).run()
+
+    assert (summary.sent, len(transport.messages)) == (1, 1)
+    assert all(job["title"] in transport.messages[0].text for job in jobs)
+    assert [status for status, _attempts, _code in _batches(database)] == ["sent"] * 3
+    assert set(_items(database).values()) == {("sent", None)}
+    assert worker(database, clock, transport).run().claimed == 0
+    assert len(transport.messages) == 1
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        (DeliveryResult("uncertain", "connection_lost_after_submission"), "uncertain"),
+        (DeliveryResult("permanent_failure", "recipient_rejected"), "permanent_failed"),
+        (None, "uncertain"),
+    ],
+)
+def test_a_combined_email_is_never_sent_again(
+    database, catalog, clock, result, status
+) -> None:
+    _one_user(database, clock)
+    delivery = worker(database, clock, RecordingTransport(MONTHLY, MONTHLY))
+    for index in range(1, 3):
+        import_jobs(database, catalog, clock, [final_job(n) for n in range(1, index + 1)], f"{index}")
+        delivery.run()
+        clock.advance(days=1)
+
+    if result is None:  # the worker dies after handing the email over
+        [(batch_id, token)] = delivery.claim_due_batches(limit=25)
+        assert delivery._prepare_delivery(batch_id, token) is not None
+        clock.advance(minutes=11)
+        worker(database, clock, RecordingTransport()).recover_expired_leases()
+    else:
+        worker(database, clock, RecordingTransport(result)).run()
+
+    assert [value for value, _attempts, _code in _batches(database)] == [status] * 2
+    clock.advance(days=1)
+    later = RecordingTransport()
+    worker(database, clock, later).run()
+    assert later.messages == []
+
+
+def test_a_used_up_quota_stops_the_pass_instead_of_asking_again(
+    database, catalog, clock
+) -> None:
+    for name in ("first", "second", "third"):
+        _one_user(database, clock, f"{name}@example.com")
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    quota = DeliveryResult("retryable_failure", "resend_daily_quota_exceeded")
+    transport = RecordingTransport(quota)
+    delivery = worker(database, clock, transport)
+
+    delivery.run()
+
+    assert len(transport.messages) == 1
+    with database.session_factory() as db:
+        batches = list(db.scalars(select(HostedNotificationBatch)))
+        assert {batch.status for batch in batches} == {"pending"}
+        assert sorted(batch.attempt_count for batch in batches) == [0, 0, 1]
+        assert len({batch.next_attempt_at for batch in batches}) == 1
+    assert delivery.run().claimed == 0
+
+
+def test_alerts_leave_room_in_the_quota_and_take_turns(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock, "often@example.com")
+    import_jobs(database, catalog, clock, [final_job(1)], "a")
+    delivery = worker(database, clock, RecordingTransport())
+    assert delivery.run().sent == 1
+    _one_user(database, clock, "quiet@example.com", frequency="three_hour")
+    # "often" gets a second alert that is due before the other user's first.
+    import_jobs(database, catalog, clock, [final_job(1), final_job(2)], "b")
+    clock.advance(hours=4)
+
+    transport = RecordingTransport()
+    capped = worker(database, clock, transport, daily_send_limit=2)
+    assert capped.run().sent == 1
+    assert [message.recipient for message in transport.messages] == ["quiet@example.com"]
+    assert capped.run().claimed == 0
+
+    clock.advance(days=1)
+    assert capped.run().sent == 1
+    assert transport.messages[-1].recipient == "often@example.com"
 
 
 @pytest.mark.parametrize(
@@ -1700,6 +2072,9 @@ def _existing_rows(database: HostedDatabase) -> dict[str, list[str]]:
                 *_CATCH_UP_COLUMNS,
                 *_APPLIED_COLUMNS,
                 *_EDUCATION_COLUMNS,
+                "role_tracks",
+                "legacy_first_seen_at",
+                "legacy_first_seen_in_backfill",
             )
         )
         + "]"
@@ -1849,3 +2224,144 @@ def test_identity_lifecycle_migration_is_additive_on_a_populated_schema(
     finally:
         command.upgrade(alembic, "head")
         database.dispose()
+
+
+def test_an_applied_posting_is_left_out_after_another_error_follows_the_quota_one(
+    database, catalog, clock
+) -> None:
+    """The later error replaces the quota marker; the alert is still delayed."""
+
+    user_id = _one_user(database, clock)
+    jobs = [final_job(1), final_job(2)]
+    clock.advance(hours=11)  # 23:00
+    import_jobs(database, catalog, clock, jobs, "a")
+    worker(database, clock, RecordingTransport(DAILY)).run()
+    clock.advance(hours=1, minutes=5)  # 00:05
+    limited = DeliveryResult("retryable_failure", "resend_rate_limited")
+    worker(database, clock, RecordingTransport(limited)).run()
+    with database.session_factory.begin() as db:
+        match = db.scalar(
+            select(UserJobMatch)
+            .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
+            .where(UserJobMatch.user_id == user_id, HostedJob.title == jobs[0]["title"])
+        )
+        match.applied_at = clock()
+    clock.advance(minutes=1)
+    transport = RecordingTransport()
+
+    assert worker(database, clock, transport).run().sent == 1
+    [message] = transport.messages
+    assert jobs[0]["title"] not in message.text
+    assert _items(database)[jobs[0]["title"]] == ("cancelled", "match_applied")
+
+
+def test_an_email_in_flight_across_midnight_still_counts(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock, "first@example.com")
+    _one_user(database, clock, "second@example.com")
+    clock.value = clock.value.replace(hour=23, minute=59, second=59)
+    import_jobs(database, catalog, clock, [final_job(1)], "a")
+    # A worker that died around midnight: the provider may count it today.
+    crashed = worker(database, clock, RecordingTransport())
+    [(batch_id, token)] = crashed.claim_due_batches(limit=1)
+    assert crashed._prepare_delivery(batch_id, token) is not None
+    clock.advance(minutes=5)
+
+    transport = RecordingTransport()
+    assert worker(database, clock, transport, daily_send_limit=1).run().claimed == 0
+    assert transport.messages == []
+
+
+def test_two_lost_results_recovered_together_count_as_two_emails(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock, "first@example.com")
+    jobs = []
+    for index, marker in enumerate("ab", start=1):
+        jobs.append(final_job(index))
+        import_jobs(database, catalog, clock, jobs, marker)
+        crashed = worker(database, clock, RecordingTransport())
+        [(batch_id, token)] = crashed.claim_due_batches(limit=1)
+        assert crashed._prepare_delivery(batch_id, token) is not None
+        clock.advance(minutes=4)
+    clock.advance(minutes=10)
+    worker(database, clock, RecordingTransport()).recover_expired_leases()
+    _one_user(database, clock, "second@example.com")
+    import_jobs(database, catalog, clock, [*jobs, final_job(3)], "c")
+
+    transport = RecordingTransport()
+    assert worker(database, clock, transport, daily_send_limit=2).run().claimed == 0
+    assert transport.messages == []
+
+
+def test_a_refusal_that_arrives_after_midnight_retries_at_that_reset(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock)
+    clock.value = clock.value.replace(hour=23, minute=59, second=59)
+    import_jobs(database, catalog, clock, [final_job()], "a")
+
+    class SlowRefusal(RecordingTransport):
+        def send(self, message):
+            clock.advance(seconds=2)
+            return super().send(message)
+
+    worker(database, clock, SlowRefusal(DAILY)).run()
+    clock.advance(minutes=6)
+
+    assert worker(database, clock, RecordingTransport()).run().sent == 1
+
+
+def test_stale_alerts_expire_while_nothing_may_be_sent(
+    database, catalog, clock
+) -> None:
+    _one_user(database, clock)
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    clock.advance(days=15)
+
+    summary = worker(database, clock, RecordingTransport(), daily_send_limit=0).run()
+
+    assert summary.claimed == 0
+    assert _items(database) == {final_job()["title"]: ("cancelled", "alert_expired")}
+    assert [status for status, _attempts, _code in _batches(database)] == ["cancelled"]
+
+
+def test_a_young_batch_leaving_with_a_late_one_is_a_late_alert_too(
+    database, catalog, clock
+) -> None:
+    user_id = _one_user(database, clock)
+    import_jobs(database, catalog, clock, [final_job(1)], "a")
+    clock.advance(hours=4)
+    import_jobs(database, catalog, clock, [final_job(1), final_job(2)], "b")
+    clock.advance(minutes=65)
+    with database.session_factory.begin() as db:
+        match = db.scalar(
+            select(UserJobMatch)
+            .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
+            .where(
+                UserJobMatch.user_id == user_id, HostedJob.title == final_job(2)["title"]
+            )
+        )
+        match.applied_at = clock()
+    transport = RecordingTransport()
+
+    assert worker(database, clock, transport).run().sent == 1
+    [message] = transport.messages
+    assert final_job(2)["title"] not in message.text
+    assert _items(database)[final_job(2)["title"]] == ("cancelled", "match_applied")
+
+
+def test_an_alert_on_time_still_carries_a_posting_marked_applied(
+    database, catalog, clock
+) -> None:
+    """The mark changes no alert already on its way; only delayed ones."""
+
+    _one_user(database, clock)
+    import_jobs(database, catalog, clock, [final_job()], "a")
+    with database.session_factory.begin() as db:
+        db.scalar(select(UserJobMatch)).applied_at = clock()
+    transport = RecordingTransport()
+
+    assert worker(database, clock, transport).run().sent == 1
+    assert final_job()["title"] in transport.messages[0].text

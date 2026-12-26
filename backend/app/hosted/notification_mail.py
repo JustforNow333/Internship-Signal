@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 import smtplib
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date
 from email.message import EmailMessage
@@ -23,6 +24,12 @@ from .matching import bounded_reasons
 from .settings import HostedSettings
 
 RESEND_ENDPOINT = "https://api.resend.com/emails"
+# Resend answers 429 both to a burst and to a used-up sending quota; only the
+# error type tells them apart, and a quota does not come back within minutes.
+RESEND_QUOTA_ERRORS = {
+    "daily_quota_exceeded": "resend_daily_quota_exceeded",
+    "monthly_quota_exceeded": "resend_monthly_quota_exceeded",
+}
 
 DeliveryOutcome = Literal[
     "sent", "retryable_failure", "permanent_failure", "uncertain"
@@ -94,6 +101,15 @@ class SMTPNotificationTransport:
         if not self.settings.smtp_configured:
             return DeliveryResult("permanent_failure", "smtp_not_configured")
 
+        accepted: list[bool] = []
+        result = self._exchange(message, accepted)
+        # Once the server has accepted the message, how the connection was
+        # closed afterwards does not change that: a retry would send it twice.
+        return DeliveryResult("sent") if accepted else result
+
+    def _exchange(
+        self, message: NotificationEmail, accepted: list[bool]
+    ) -> DeliveryResult:
         email = EmailMessage()
         email["From"] = self.settings.smtp_from_email
         email["To"] = message.recipient
@@ -119,6 +135,7 @@ class SMTPNotificationTransport:
                 rejected = smtp.send_message(email)
                 if rejected:
                     return DeliveryResult("permanent_failure", "recipient_rejected")
+                accepted.append(True)
             return DeliveryResult("sent")
         except smtplib.SMTPAuthenticationError:
             return DeliveryResult("permanent_failure", "smtp_authentication_failed")
@@ -213,6 +230,10 @@ class ResendNotificationTransport:
                     headers={
                         "Authorization": f"Bearer {self.settings.resend_api_key}",
                         "Content-Type": "application/json",
+                        # A response lost after acceptance is retried. Resend
+                        # answers a repeated key from the first request for 24
+                        # hours instead of sending again.
+                        "Idempotency-Key": message.message_id.strip("<>")[:256],
                     },
                 )
         except (
@@ -235,6 +256,20 @@ class ResendNotificationTransport:
                 if submission_started
                 else "resend_connection_failed_before_submission",
             )
+        if response.status_code == 429:
+            quota_code = _resend_quota_code(response)
+            if quota_code is not None:
+                return DeliveryResult("retryable_failure", quota_code)
+        if response.status_code == 409:
+            conflict = _resend_error_name(response)
+            if conflict == "concurrent_idempotent_requests":
+                return DeliveryResult(
+                    "retryable_failure", "resend_idempotency_in_progress"
+                )
+            if conflict == "invalid_idempotent_request":
+                # The key was used for a different body: an earlier request
+                # may well have been delivered, so nothing more is sent.
+                return DeliveryResult("uncertain", "resend_idempotency_conflict")
         return _resend_outcome(response.status_code)
 
 
@@ -265,6 +300,30 @@ def configured_notification_transport(
     if settings.smtp_configured:
         return SMTPNotificationTransport(settings)
     return UnavailableNotificationTransport()
+
+
+def _resend_quota_code(response: httpx.Response) -> str | None:
+    """The quota a 429 names, or ``None``."""
+
+    return RESEND_QUOTA_ERRORS.get(_resend_error_name(response, RESEND_QUOTA_ERRORS))
+
+
+def _resend_error_name(
+    response: httpx.Response, known: Collection[str] | None = None
+) -> str:
+    """The provider's name for an error, or ``""``. Nothing else is kept."""
+
+    try:
+        body = response.json()
+    except ValueError:
+        return ""
+    if not isinstance(body, dict):
+        return ""
+    for key in ("name", "type"):
+        value = body.get(key)
+        if isinstance(value, str) and (known is None or value in known):
+            return value
+    return ""
 
 
 def _resend_outcome(status_code: int) -> DeliveryResult:

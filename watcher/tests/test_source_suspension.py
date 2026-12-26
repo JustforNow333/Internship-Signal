@@ -214,13 +214,18 @@ def test_a_suspension_is_not_a_failure_and_keeps_the_last_evidence(tmp_path):
 
 def test_the_reviewed_employers_are_configured_as_decided():
     config = load_watchlist(WATCHLIST_PATH)
+    company = {item.name: item for item in config.companies}
     suspended = {
-        item.name: item.collection_suspended
-        for item in config.companies
+        name: item.collection_suspended
+        for name, item in company.items()
         if item.collection_suspended
     }
 
     assert suspended == SUSPENDED_EMPLOYERS
+    # Lifting a suspension must not fall back to a path robots.txt disallows.
+    for name in suspended:
+        if company[name].ats == "talentbrew":
+            assert company[name].talentbrew_listing == "sitemap", name
 
 
 @pytest.fixture
@@ -396,3 +401,24 @@ def test_a_suspended_employer_raises_no_alert_and_no_recovery(name):
         ),
     )
     assert transition_for(failing, recovered).recovery
+
+
+@pytest.mark.parametrize("mode", ["serial", "concurrent"])
+def test_a_resting_source_is_not_requested_and_loses_no_evidence(
+    monkeypatch, tmp_path, requests_seen, mode
+):
+    monkeypatch.setenv("WATCHER_COLLECTION_MODE", mode)
+    config = load_watchlist(watchlist(tmp_path, reason='""'))
+    key = direct_health_key("Closed Board", "greenhouse")
+
+    batch = collect_batch(config, resting={key})
+
+    assert not [url for url in requests_seen if "closedboard" in url]
+    assert any("openboard" in url for url in requests_seen)
+    attempts = {item.company: item for item in batch.source_attempts if item.company}
+    rested = attempts["Closed Board"]
+    assert (rested.attempted, rested.succeeded, rested.rows_returned) == (False, None, None)
+    assert rested.unsupported_reason == "source_resting"
+    path = tmp_path / "snapshot.json.gz"
+    save_collection_snapshot(batch, path)
+    assert load_collection_snapshot(path).source_attempts == batch.source_attempts

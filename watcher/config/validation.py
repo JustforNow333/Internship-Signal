@@ -265,6 +265,7 @@ def _validate_talentbrew_config(
     site_id: str,
     category_id: str,
     category_name: str,
+    listing: str,
     source_url: str,
 ) -> None:
     if (
@@ -275,10 +276,14 @@ def _validate_talentbrew_config(
         raise ConfigError(f"{name}: talentbrew entries require a valid talentbrew_host")
     if not re.fullmatch(r"[A-Za-z0-9_-]+", site_id):
         raise ConfigError(f"{name}: talentbrew entries require talentbrew_site_id")
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", category_id):
-        raise ConfigError(f"{name}: talentbrew entries require talentbrew_category_id")
-    if not category_name:
-        raise ConfigError(f"{name}: talentbrew entries require talentbrew_category_name")
+    if listing not in ("", "sitemap"):
+        raise ConfigError(f"{name}: talentbrew_listing must be 'sitemap' when set")
+    # The sitemap listing filters by title, so it has no category to name.
+    if not listing:
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", category_id):
+            raise ConfigError(f"{name}: talentbrew entries require talentbrew_category_id")
+        if not category_name:
+            raise ConfigError(f"{name}: talentbrew entries require talentbrew_category_name")
     try:
         parsed = urlsplit(source_url)
     except ValueError as exc:

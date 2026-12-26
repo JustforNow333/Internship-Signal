@@ -12,6 +12,7 @@ import DashboardPage from "./hosted/DashboardPage.jsx";
 import LandingPage from "./hosted/LandingPage.jsx";
 import MatchesPage from "./hosted/MatchesPage.jsx";
 import Onboarding from "./hosted/Onboarding.jsx";
+import { NO_TAXONOMY } from "./hosted/RolePicker.jsx";
 import SettingsPage from "./hosted/SettingsPage.jsx";
 import WatchlistPage from "./hosted/WatchlistPage.jsx";
 import { AsyncPanel, freshnessFor } from "./hosted/ui.jsx";
@@ -36,6 +37,7 @@ const KNOWN_ROUTES = new Set([...PUBLIC_ROUTES, ...APP_ROUTES, "/onboarding"]);
 // preferences route); delivery-only fields never change the match list.
 const MATCHING_PREFERENCE_FIELDS = [
   "role_ids",
+  "role_tracks",
   "career_levels",
   "preferred_locations",
   "include_remote",
@@ -50,6 +52,13 @@ function matchingPreferencesChanged(previous, saved) {
   return MATCHING_PREFERENCE_FIELDS.some(
     (field) => JSON.stringify(previous[field]) !== JSON.stringify(saved[field]),
   );
+}
+
+// The role taxonomy only widens what can be chosen, so a failed or missing
+// request leaves the legacy categories rather than blocking the page.
+function loadTaxonomy(client) {
+  if (!client.getTaxonomy) return Promise.resolve(NO_TAXONOMY);
+  return client.getTaxonomy().catch(() => NO_TAXONOMY);
 }
 
 function currentPath(initialPath) {
@@ -80,6 +89,7 @@ export default function App({ client = hostedApi, initialPath }) {
   const [onboardingResource, setOnboardingResource] = useState({
     status: "idle",
     companies: [],
+    taxonomy: NO_TAXONOMY,
     error: "",
   });
 
@@ -114,18 +124,19 @@ export default function App({ client = hostedApi, initialPath }) {
   const loadWorkspace = useCallback(async () => {
     setResource((current) => ({ ...current, status: "loading", error: "" }));
     try {
-      const [companies, me, preferences, watchlist, matches] =
+      const [companies, me, preferences, watchlist, matches, taxonomy] =
         await Promise.all([
           client.listCompanies(),
           client.getMe(),
           client.getPreferences(),
           client.getWatchlist(),
           client.getMatches(),
+          loadTaxonomy(client),
         ]);
       setResource({
         status: "ready",
         error: "",
-        data: { companies, me, preferences, watchlist, matches },
+        data: { companies, me, preferences, watchlist, matches, taxonomy },
       });
     } catch (error) {
       if (error.status === 401) {
@@ -148,11 +159,17 @@ export default function App({ client = hostedApi, initialPath }) {
       error: "",
     }));
     try {
-      const [companies] = await Promise.all([
+      const [companies, , taxonomy] = await Promise.all([
         client.listCompanies(),
         client.getMe(),
+        loadTaxonomy(client),
       ]);
-      setOnboardingResource({ status: "ready", companies, error: "" });
+      setOnboardingResource({
+        status: "ready",
+        companies,
+        taxonomy,
+        error: "",
+      });
     } catch (error) {
       if (error.status === 401) {
         navigate("/signin");
@@ -161,6 +178,7 @@ export default function App({ client = hostedApi, initialPath }) {
       setOnboardingResource({
         status: "error",
         companies: [],
+        taxonomy: NO_TAXONOMY,
         error: error.message || "The company catalog request failed.",
       });
     }
@@ -186,7 +204,12 @@ export default function App({ client = hostedApi, initialPath }) {
       await client.deleteAccount({ password });
       setSessionError("");
       setResource({ status: "idle", data: null, error: "" });
-      setOnboardingResource({ status: "idle", companies: [], error: "" });
+      setOnboardingResource({
+        status: "idle",
+        companies: [],
+        taxonomy: NO_TAXONOMY,
+        error: "",
+      });
       setVerificationEmail("");
       setVerificationDeliveryAccepted(null);
       setAccountNotice("Your FindSooner account has been deleted.");
@@ -397,6 +420,7 @@ export default function App({ client = hostedApi, initialPath }) {
       <Onboarding
         navigate={navigate}
         companies={companies}
+        taxonomy={resource.data?.taxonomy || onboardingResource.taxonomy}
         savePreferences={savePreferences}
         saveWatchlist={saveWatchlist}
       />
@@ -434,8 +458,15 @@ export default function App({ client = hostedApi, initialPath }) {
           {appPath === "/app/matches" && (
             <MatchesPage
               matches={data.matches}
+              taxonomy={data.taxonomy}
               updateMatch={updateMatch}
               loadMatchView={client.getMatchView}
+              userId={data.me.id}
+              companies={data.companies}
+              watchlist={data.watchlist}
+              preferences={data.preferences}
+              explainMatches={client.explainMatches}
+              navigate={navigate}
             />
           )}
           {appPath === "/app/watchlist" && (
@@ -444,11 +475,13 @@ export default function App({ client = hostedApi, initialPath }) {
               watchlist={data.watchlist}
               saveWatchlist={saveWatchlist}
               requestCompany={client.requestCompany}
+              taxonomy={data.taxonomy}
             />
           )}
           {appPath === "/app/settings" && (
             <SettingsPage
               me={data.me}
+              taxonomy={data.taxonomy}
               preferences={data.preferences}
               savePreferences={savePreferences}
               deleteAccount={deleteAccount}

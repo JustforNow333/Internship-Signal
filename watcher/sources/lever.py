@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 
 from watcher.config import CompanyCfg
@@ -13,6 +15,22 @@ from watcher.sources.sanitize import html_to_text
 from watcher.sources.transport import fetch_json
 
 
+# api.lever.co/robots.txt asks for a second between requests, whichever board.
+CRAWL_DELAY_SECONDS = 1.0
+_turn = threading.Lock()
+_last_start: float | None = None
+
+
+def _wait_for_turn() -> None:
+    global _last_start
+    with _turn:
+        if _last_start is not None:
+            remaining = _last_start + CRAWL_DELAY_SECONDS - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+        _last_start = time.monotonic()
+
+
 class LeverSource(SinglePayloadDirectAdapter):
     name = "lever"
 
@@ -22,6 +40,7 @@ class LeverSource(SinglePayloadDirectAdapter):
 
     def fetch(self, company: CompanyCfg) -> list[dict]:
         token = require_token(company, self.name)
+        _wait_for_turn()
         return self.parse(fetch_json(self.endpoint(token), self.name), company)
 
     def _records_from_payload(self, payload: Any, company: CompanyCfg) -> list:

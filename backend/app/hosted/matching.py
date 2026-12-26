@@ -18,6 +18,7 @@ from internship_signal.domain.eligibility import (
     GRADUATE_ONLY,
     PHD_ONLY,
 )
+from internship_signal.domain.roles import current_tracks, taxonomy
 from watcher.eligibility import OUTSIDE_US, assess_us_location
 
 from .career_level import DEFAULT_CAREER_LEVELS, INTERNSHIP
@@ -117,6 +118,8 @@ class MatchJob:
     is_open: bool = True
     # Stored classifier verdict; None (or anything malformed) is unknown.
     student_eligibility: Mapping[str, object] | None = None
+    # Tracks beyond the legacy categories named by the posting title.
+    role_tracks: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -130,6 +133,8 @@ class MatchPreferences:
     internship_season: str = "Any season"
     education_level: str = EDUCATION_NOT_SPECIFIED
     class_standing: str = EDUCATION_NOT_SPECIFIED
+    # Chosen tracks beyond the legacy categories in ``role_ids``.
+    role_tracks: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -155,32 +160,90 @@ def evaluate_match(
 
     if not watching or watch_paused or not job.is_open:
         return MatchDecision(False)
-    if job.role_id not in preferences.role_ids:
+    failed, reasons = _apply_rules(job, preferences)
+    if failed is not None:
         return MatchDecision(False)
+    return MatchDecision(True, reasons)
+
+
+def first_failed_rule(job: MatchJob, preferences: MatchPreferences) -> str | None:
+    """The first preference rule the posting fails, or ``None`` when it passes.
+
+    For explaining a missing match; whether the company is watched and the
+    posting open are the caller's to check.
+    """
+
+    return _apply_rules(job, preferences)[0]
+
+
+def _apply_rules(
+    job: MatchJob, preferences: MatchPreferences
+) -> tuple[str | None, tuple[dict[str, str], ...]]:
+    """``(failed rule, ())`` or ``(None, reasons)``."""
+
+    matched_role = (
+        job.role_id
+        if job.role_id in preferences.role_ids
+        else next(
+            (track for track in job.role_tracks if track in preferences.role_tracks),
+            None,
+        )
+    )
+    if matched_role is None:
+        return "role", ()
     if job.career_level not in preferences.career_levels:
-        return MatchDecision(False)
+        return "career_level", ()
 
     location_reason = _location_reason(job, preferences)
     if location_reason is None:
-        return MatchDecision(False)
+        return "location", ()
     season_reason = None
     if job.career_level == INTERNSHIP:
         season_reason = _season_reason(job, preferences)
         if season_reason is None:
-            return MatchDecision(False)
+            return "season", ()
         # Education adds a hard constraint for internships only and no reason.
         if _education_excludes(job, preferences):
-            return MatchDecision(False)
+            return "education", ()
 
     reasons = [
         _reason(REASON_COMPANY_WATCHED, job.company_id),
-        _reason(REASON_ROLE_SELECTED, job.role_id),
+        _reason(REASON_ROLE_SELECTED, matched_role),
         _reason(REASON_CAREER_LEVEL_SELECTED, job.career_level),
         _reason(location_reason),
     ]
     if season_reason is not None:
         reasons.append(_reason(season_reason))
-    return MatchDecision(True, tuple(reasons[:MAX_REASONS]))
+    return None, tuple(reasons[:MAX_REASONS])
+
+
+def rests_on_withdrawn_track(
+    reasons: object,
+    job: MatchJob,
+    chosen: MatchPreferences,
+    offered: frozenset[str] | None,
+) -> bool:
+    """Whether a stored match was made through a track no longer released and
+    nothing else the user chose reaches the posting.
+
+    An import reconciles only the rows it changes, so such a match can stay on
+    record after ``HOSTED_ROLE_TRACKS`` is narrowed. ``chosen`` is the user's
+    preferences limited to ``offered``.
+    """
+
+    if (
+        offered is None
+        or job.role_id in chosen.role_ids
+        or chosen.role_tracks.intersection(job.role_tracks)
+    ):
+        return False
+    tracks = {track.id for track in taxonomy().tracks if not track.legacy}
+    return any(
+        reason["code"] == REASON_ROLE_SELECTED
+        and reason.get("value") != job.role_id
+        and reason.get("value") in tracks - offered
+        for reason in bounded_reasons(reasons)
+    )
 
 
 def bounded_reasons(value: object) -> tuple[dict[str, str], ...]:
@@ -377,8 +440,13 @@ def _contains(haystack: Sequence[str], needle: Sequence[str]) -> bool:
     )
 
 
-def preferences_from_model(preferences: object) -> MatchPreferences:
-    """Build the pure input from the stored ``UserPreference`` row."""
+def preferences_from_model(
+    preferences: object, *, offered: frozenset[str] | None = None
+) -> MatchPreferences:
+    """Build the pure input from the stored ``UserPreference`` row.
+
+    ``offered`` limits the role tracks to those released, ``None`` meaning all.
+    """
 
     role_ids = getattr(preferences, "role_ids", None) or []
     career_levels = getattr(preferences, "career_levels", None) or list(
@@ -393,6 +461,11 @@ def preferences_from_model(preferences: object) -> MatchPreferences:
         internship_season=str(getattr(preferences, "internship_season", "") or ""),
         education_level=_preference_id(preferences, "education_level"),
         class_standing=_preference_id(preferences, "class_standing"),
+        role_tracks=frozenset(
+            track
+            for track in _strings(getattr(preferences, "role_tracks", None) or [])
+            if offered is None or track in offered
+        ),
     )
 
 
@@ -419,6 +492,10 @@ def job_from_model(job: object, *, include_description: bool = True) -> MatchJob
         is_open=bool(getattr(job, "is_open", False)),
         student_eligibility=_eligibility_mapping(
             getattr(job, "student_eligibility", None)
+        ),
+        role_tracks=current_tracks(
+            _strings(getattr(job, "role_tracks", None) or []),
+            getattr(job, "title", ""),
         ),
     )
 

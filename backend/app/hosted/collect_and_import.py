@@ -29,6 +29,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from watcher.collection import CollectionStats, collect_batch
@@ -39,10 +40,15 @@ from watcher.collection_snapshot import (
 )
 from watcher.config import DEFAULT_WATCHLIST_PATH, WatcherConfig, load_watchlist
 from watcher.config.env import WorkdaySettingError
-from watcher.health.models import SOURCE_SUSPENDED_REASON, WORKDAY_HOLD_REASON
+from watcher.health.models import (
+    SOURCE_RESTING_REASON,
+    SOURCE_SUSPENDED_REASON,
+    WORKDAY_HOLD_REASON,
+)
 
-from . import cache_housekeeping, memory_telemetry
-from .database import database_url_from_env
+from . import cache_housekeeping, memory_telemetry, source_rest
+from .coverage_report import run_coverage_report
+from .database import HostedDatabase, database_url_from_env
 from .import_snapshot import (
     BACKFILL_FLAG,
     BACKFILL_FLAG_HELP,
@@ -94,6 +100,11 @@ def collection_summary_line(batch: CollectionBatch) -> str:
         for attempt in batch.source_attempts
         if attempt.unsupported_reason == SOURCE_SUSPENDED_REASON
     )
+    resting = sum(
+        1
+        for attempt in batch.source_attempts
+        if attempt.unsupported_reason == SOURCE_RESTING_REASON
+    )
     return (
         "HOSTED-COLLECTION "
         f"rows={len(batch.rows)} "
@@ -108,7 +119,28 @@ def collection_summary_line(batch: CollectionBatch) -> str:
         # Present only during a hold, so the normal line is unchanged.
         + (f" workday_held={held}" if held else "")
         + (f" sources_suspended={suspended}" if suspended else "")
+        + (f" sources_resting={resting}" if resting else "")
     )
+
+
+def _resting_sources(database_url: str) -> frozenset[str]:
+    """The sources to leave alone this run; collect everything if unsure."""
+
+    if not source_rest.rest_enabled():
+        return frozenset()
+    try:
+        database = HostedDatabase(database_url)
+        try:
+            with database.session_factory() as db:
+                return source_rest.resting_sources(db, now=datetime.now(UTC))
+        finally:
+            database.dispose()
+    except Exception as exc:  # noqa: BLE001 - never a reason to lose the run
+        print(
+            f"HOSTED-SOURCE-REST status=unavailable error={type(exc).__name__}",
+            file=sys.stderr,
+        )
+        return frozenset()
 
 
 def main(
@@ -174,11 +206,16 @@ def _run(
     # snapshot can never be committed and never outlives the run.
     workspace = Path(tempfile.mkdtemp(prefix="hosted-collection-"))
     stats = CollectionStats() if collector is None else None
+    resting = _resting_sources(database_url) if collector is None else frozenset()
     try:
         try:
             with timing.stage("collection"):
                 batch = (
-                    collect_batch(config, stats=stats)
+                    collect_batch(
+                        config,
+                        stats=stats,
+                        **({"resting": resting} if resting else {}),
+                    )
                     if collector is None
                     else collector(config)
                 )
@@ -236,6 +273,8 @@ def _run(
     for line in run_import_audit(
         database_url, result, backfill=args.career_stage_backfill
     ):
+        print(line)
+    for line in run_coverage_report(database_url, result):
         print(line)
     return 0
 

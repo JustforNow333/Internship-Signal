@@ -10,6 +10,7 @@ import {
   SEASON_OPTIONS,
 } from "./constants.js";
 import EducationFields from "./EducationFields.jsx";
+import RolePicker, { NO_TAXONOMY, selectedTrackIds } from "./RolePicker.jsx";
 import { alertFrequencyLabel, Brand, Toggle } from "./ui.jsx";
 import { toggleSelection } from "./utils.js";
 
@@ -102,54 +103,68 @@ function CareerStagesStep({ careerLevels, setCareerLevels, onNext }) {
   );
 }
 
-function RolesStep({ roleIds, setRoleIds, onBack, onNext }) {
-  const toggle = (id) => setRoleIds(toggleSelection(roleIds, id));
+function RolesStep({ taxonomy, roles, setRoles, onBack, onNext }) {
+  const roleIds = roles.role_ids;
+  const toggle = (id) =>
+    setRoles({ ...roles, role_ids: toggleSelection(roleIds, id) });
+  const count = selectedTrackIds(roles).length;
+  const noun = taxonomy.expanded ? "role" : "role category";
+  const plural = taxonomy.expanded ? "roles" : "role categories";
   return (
     <section className="onboarding-card" aria-labelledby="onboarding-title">
       <div className="onboarding-heading">
         <p className="eyebrow">Step 2 · Role preferences</p>
-        <h1 id="onboarding-title">Which role categories should we match?</h1>
+        <h1 id="onboarding-title">
+          {taxonomy.expanded
+            ? "Which kinds of work should we match?"
+            : "Which role categories should we match?"}
+        </h1>
         <p>
-          Select every category you want us to match. You can change these
-          later.
+          {taxonomy.expanded
+            ? "Pick the work you want to do, whatever you study. A role can be in any industry, so you choose employers separately in the next step."
+            : "Select every category you want us to match. You can change these later."}
         </p>
       </div>
-      <div className="role-grid">
-        {ROLE_OPTIONS.map((role) => {
-          const selected = roleIds.includes(role.id);
-          return (
-            <label
-              className={`role-option ${selected ? "selected" : ""}`}
-              key={role.id}
-            >
-              <input
-                type="checkbox"
-                checked={selected}
-                onChange={() => toggle(role.id)}
-              />
-              <span className="role-check" aria-hidden="true">
-                {selected ? "✓" : ""}
-              </span>
-              <span>
-                <strong>{role.name}</strong>
-                <small>{role.description}</small>
-              </span>
-            </label>
-          );
-        })}
-      </div>
+      {taxonomy.expanded ? (
+        <RolePicker taxonomy={taxonomy} value={roles} onChange={setRoles} />
+      ) : (
+        <div className="role-grid">
+          {ROLE_OPTIONS.map((role) => {
+            const selected = roleIds.includes(role.id);
+            return (
+              <label
+                className={`role-option ${selected ? "selected" : ""}`}
+                key={role.id}
+              >
+                <input
+                  type="checkbox"
+                  checked={selected}
+                  onChange={() => toggle(role.id)}
+                />
+                <span className="role-check" aria-hidden="true">
+                  {selected ? "✓" : ""}
+                </span>
+                <span>
+                  <strong>{role.name}</strong>
+                  <small>{role.description}</small>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
       <div className="onboarding-actions">
         <button className="ghost-back" onClick={onBack}>
           ← Back
         </button>
         <p>
-          {roleIds.length
-            ? `${roleIds.length} role ${roleIds.length === 1 ? "category" : "categories"} selected`
-            : "Select at least one role category"}
+          {count
+            ? `${count} ${count === 1 ? noun : plural} selected`
+            : `Select at least one ${noun}`}
         </p>
         <button
           className="primary large"
-          disabled={!roleIds.length}
+          disabled={!count}
           onClick={onNext}
         >
           Continue to companies <span aria-hidden="true">→</span>
@@ -163,6 +178,7 @@ function CompaniesStep({
   companies,
   companyIds,
   setCompanyIds,
+  taxonomy,
   onBack,
   onNext,
 }) {
@@ -184,6 +200,7 @@ function CompaniesStep({
         companies={companies}
         selectedIds={companyIds}
         onToggle={toggle}
+        taxonomy={taxonomy}
       />
       <div className="onboarding-actions">
         <button className="ghost-back" onClick={onBack}>
@@ -384,6 +401,8 @@ function CompleteStep({
   roleCount,
   alertFrequency,
   includeRecentOpenings,
+  // Roles that send no email: "all" of the choice, "some" of it, or "".
+  silentRoles,
 }) {
   return (
     <section
@@ -398,13 +417,18 @@ function CompleteStep({
       <p>
         We’ll monitor your {companyCount} selected{" "}
         {companyCount === 1 ? "company" : "companies"} for {roleCount} role{" "}
-        {roleCount === 1 ? "category" : "categories"}. You’ll get notified
-        shortly after a scheduled scan detects a new opening that matches.
+        {roleCount === 1 ? "category" : "categories"}.{" "}
+        {silentRoles === "all"
+          ? "New matches appear in your dashboard. Beta roles do not send email alerts yet."
+          : "You’ll get notified shortly after a scheduled scan detects a new opening that matches."}
+        {silentRoles === "some" &&
+          " Matches that only a Beta role finds appear in the app, without email alerts."}
       </p>
       {includeRecentOpenings && (
         <p>
           Your dashboard may also include matching openings from the last 90
-          days. {catchUpEmailNotice(alertFrequency)}
+          days.{" "}
+          {silentRoles !== "all" && catchUpEmailNotice(alertFrequency)}
         </p>
       )}
       <div className="confirmation-summary">
@@ -429,14 +453,22 @@ function CompleteStep({
   );
 }
 
+// Matches that only a new track makes are not emailed until the server says so.
+function silentRoles(taxonomy, roles) {
+  if (!taxonomy.expanded || taxonomy.track_emails || !roles.role_tracks.length)
+    return "";
+  return roles.role_ids.length ? "some" : "all";
+}
+
 export default function Onboarding({
   navigate,
   companies,
+  taxonomy = NO_TAXONOMY,
   savePreferences,
   saveWatchlist,
 }) {
   const [step, setStep] = useState(1);
-  const [roleIds, setRoleIds] = useState([]);
+  const [roles, setRoles] = useState({ role_ids: [], role_tracks: [] });
   const [companyIds, setCompanyIds] = useState([]);
   const [preferences, setPreferences] = useState({
     career_levels: [...DEFAULT_CAREER_LEVELS],
@@ -458,7 +490,12 @@ export default function Onboarding({
     try {
       // Ordered, not concurrent: watchlist reconciliation reads the stored
       // matching preferences, so they have to be committed first.
-      await savePreferences({ ...preferences, role_ids: roleIds });
+      await savePreferences({
+        ...preferences,
+        role_ids: roles.role_ids,
+        // Sent only when offered, so the request is otherwise unchanged.
+        ...(taxonomy.expanded ? { role_tracks: roles.role_tracks } : {}),
+      });
       await saveWatchlist(
         companyIds.map((companyId) => ({
           company_id: companyId,
@@ -494,8 +531,9 @@ export default function Onboarding({
         )}
         {step === 2 && (
           <RolesStep
-            roleIds={roleIds}
-            setRoleIds={setRoleIds}
+            taxonomy={taxonomy}
+            roles={roles}
+            setRoles={setRoles}
             onBack={() => setStep(1)}
             onNext={() => setStep(3)}
           />
@@ -503,6 +541,7 @@ export default function Onboarding({
         {step === 3 && (
           <CompaniesStep
             companies={companies}
+            taxonomy={taxonomy}
             companyIds={companyIds}
             setCompanyIds={setCompanyIds}
             onBack={() => setStep(2)}
@@ -523,9 +562,10 @@ export default function Onboarding({
           <CompleteStep
             navigate={navigate}
             companyCount={companyIds.length}
-            roleCount={roleIds.length}
+            roleCount={selectedTrackIds(roles).length}
             alertFrequency={preferences.alert_frequency}
             includeRecentOpenings={preferences.include_recent_openings}
+            silentRoles={silentRoles(taxonomy, roles)}
           />
         )}
       </main>

@@ -4,7 +4,8 @@ import { CAREER_LEVEL_OPTIONS, ROLE_OPTIONS } from "./constants.js";
 // the allowlisted reason codes it returns. No matching logic lives here.
 const REASON_TEXT = {
   company_watched: (match) => `${match.company} is on your watchlist`,
-  role_selected: (match) => `${roleName(match.role_id)} is in your role preferences`,
+  role_selected: (match, reason) =>
+    `${matchedRoleName(match, reason?.value)} is in your role preferences`,
   career_level_selected: (match) =>
     careerLevelLabel(match.career_level)
       ? `${careerLevelLabel(match.career_level)} is in your career stages`
@@ -25,6 +26,17 @@ export function roleName(roleId) {
   return ROLE_OPTIONS.find((role) => role.id === roleId)?.name || "This role";
 }
 
+// The role that matched can be the posting's category or one of its tracks,
+// whose names the backend sends with the match.
+function matchedRoleName(match, value) {
+  const track = (match.role_tracks || []).indexOf(value);
+  if (track >= 0 && match.role_track_labels?.[track])
+    return match.role_track_labels[track];
+  return ROLE_OPTIONS.some((role) => role.id === value)
+    ? roleName(value)
+    : match.role || roleName(match.role_id);
+}
+
 // The one place a job's career_level ID becomes user-facing text.
 export function careerLevelLabel(careerLevel) {
   return (
@@ -35,7 +47,7 @@ export function careerLevelLabel(careerLevel) {
 
 export function reasonText(reason, match) {
   const render = REASON_TEXT[reason?.code];
-  return render ? render(match) : "";
+  return render ? render(match, reason) : "";
 }
 
 /**
@@ -51,7 +63,9 @@ export function normalizeMatch(record) {
     company: record.company,
     title: record.title,
     role_id: record.role_id,
-    role: roleName(record.role_id),
+    role: record.role_label || roleName(record.role_id),
+    role_tracks: record.role_tracks || [],
+    role_track_labels: record.role_track_labels || [],
     career_level: record.career_level || "",
     location: record.location || "",
     remote: Boolean(record.remote),

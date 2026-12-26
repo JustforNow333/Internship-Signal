@@ -19,6 +19,7 @@ from watcher.config import DEFAULT_WATCHLIST_PATH
 
 from .analysis_cache import build_hosted_analyzer
 from .catalog import CompanyCatalog
+from .coverage_report import run_coverage_report
 from .database import HostedDatabase, database_url_from_env
 from .identity_shadow import (
     SourceEvidence,
@@ -28,6 +29,7 @@ from .identity_shadow import (
 from .import_audit import run_import_audit
 from .job_import import JobImportError, JobImportResult, JobImportService
 from .notification_guard import notification_guard_mode
+from .settings import role_taxonomy_enabled
 from .snapshot_jobs import SnapshotReplayError, replay_snapshot_jobs
 from .timing import HostedTiming, stage
 
@@ -88,6 +90,7 @@ def import_snapshot_into_hosted(
             identity_shadow=identity_shadow,
             identity_resolution=identity_resolution,
             notification_guard=notification_guard_mode(),
+            expanded_roles=role_taxonomy_enabled(),
         )
         shadow_options = (
             {"source_evidence": SourceEvidence.from_batch(replayed.batch)}
@@ -214,6 +217,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     for line in run_import_audit(
         database_url, result, backfill=args.career_stage_backfill
     ):
+        print(line)
+    for line in run_coverage_report(database_url, result):
         print(line)
     return 0
 

@@ -9,7 +9,6 @@ from watcher.config import load_watchlist
 from watcher.sources.greenhouse import GreenhouseSource
 from watcher.sources.icims import IcimsSource
 from watcher.sources.registry import DIRECT_ATS, build_direct_sources
-from watcher.sources.talentbrew import TalentBrewSource
 from watcher.sources.workday import WorkdaySource
 from watcher.tests.tech_universe import (
     TECH_UNIVERSE_COMPANY_NAMES,
@@ -74,8 +73,6 @@ TALENTBREW_BATCH_CONFIG = {
     "Moody's": (
         "careers.moodys.com",
         "49841",
-        "9383648",
-        "Students & Early Careers",
         "https://careers.moodys.com/en/search-jobs",
     ),
 }
@@ -169,28 +166,27 @@ def test_icims_companies_use_their_authoritative_jibe_inventory(
 
 
 @pytest.mark.parametrize(
-    ("name", "host", "site_id", "category_id", "category_name", "source_url"),
+    ("name", "host", "site_id", "source_url"),
     [
         (name, *values)
         for name, values in sorted(TALENTBREW_BATCH_CONFIG.items())
     ],
 )
-def test_talentbrew_companies_pin_the_published_early_career_category(
-    watchlist, name, host, site_id, category_id, category_name, source_url
+def test_talentbrew_companies_pin_the_official_sitemap_listing(
+    watchlist, name, host, site_id, source_url
 ):
+    """Read from the official sitemap since 2026-12-23: robots.txt disallows the
+    search path and the previous listing collected nothing."""
+
     cfg = company(watchlist, name)
 
     assert cfg.ats == "talentbrew"
-    assert (
-        cfg.talentbrew_host,
-        cfg.talentbrew_site_id,
-        cfg.talentbrew_category_id,
-        cfg.talentbrew_category_name,
-    ) == (host, site_id, category_id, category_name)
+    assert (cfg.talentbrew_host, cfg.talentbrew_site_id) == (host, site_id)
+    assert cfg.talentbrew_listing == "sitemap"
+    assert (cfg.talentbrew_category_id, cfg.talentbrew_category_name) == ("", "")
     assert cfg.source_url == source_url
-    assert host in TalentBrewSource.search_endpoint(cfg, 1, 16)
-    assert f"ID={category_id}" in TalentBrewSource.search_endpoint(cfg, 1, 16)
     assert cfg.ats in DIRECT_ATS
+    assert build_direct_sources()[cfg.ats] is not None
 
 
 @pytest.mark.parametrize(
