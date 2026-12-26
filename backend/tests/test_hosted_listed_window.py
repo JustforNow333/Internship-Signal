@@ -335,3 +335,32 @@ def test_the_one_time_run_reports_before_it_writes(hosted, make_client, postings
     assert (report["watchers"], report["watchers_gaining"], report["matches_added"]) == (1, 1, 1)
     assert report["notification_items_added"] == 0 and report["applied"] is apply
     assert len(_rows(services, user_id)) == (2 if apply else 1)
+
+
+def test_an_older_match_the_employer_later_drops_is_marked_not_removed_and_comes_back(
+    hosted, make_client, sighted, monkeypatch
+) -> None:
+    services, _mailer, clock = hosted
+    monkeypatch.setenv(SETTING, "180")
+    client = make_client()
+    matched, _outcome = _matched(services, clock, client)
+    assert matched == {sighted}
+
+    def shown():
+        [item] = client.get("/api/matches").json()["items"]
+        return item["no_longer_listed"]
+
+    assert shown() is False
+    clock.advance(hours=1)
+    _collected(services, clock())
+    clock.advance(hours=2)
+    _collected(services, clock())
+    assert shown() is True
+
+    # Listed again: the next collection that carries it moves the sighting on.
+    with services.database.session_factory.begin() as db:
+        job = db.get(HostedJob, sighted)
+        job.last_seen_at = job.last_direct_seen_at = clock()
+    assert shown() is False
+    with services.database.session_factory() as db:
+        assert db.scalar(select(UserJobMatch.no_longer_matches_at)) is None

@@ -713,7 +713,8 @@ def test_a_match_says_when_its_listing_left_the_sources_complete_list(
     _set_evidence(services, job_id, source_key=DIRECT_KEY, last_seen_at=seen, source_metadata=DIRECT)
     clock.advance(hours=6)
     with services.database.session_factory.begin() as db:
-        _observe(db, DIRECT_KEY, seen + timedelta(hours=hours_after), **observed)
+        for later in (hours_after, hours_after + 1):
+            _observe(db, DIRECT_KEY, seen + timedelta(hours=later), **observed)
 
     listed = _first(client)
     detail = client.get(f"/api/matches/{listed['id']}").json()
@@ -722,6 +723,26 @@ def test_a_match_says_when_its_listing_left_the_sources_complete_list(
     for payload in (listed, detail, patched):
         assert payload["no_longer_listed"] is removed
         assert payload["is_open"] is True
+
+
+@pytest.mark.parametrize(("runs", "removed"), [
+    ([{}], False),
+    ([{}, FAILED, FAILED], False),
+    ([{}, {"complete": False, "incomplete": True}], False),
+    ([{}, FAILED, {}], True),
+], ids=["one", "one-then-failures", "one-then-partial", "two-around-a-failure"])
+def test_one_complete_collection_without_it_is_not_yet_enough(hosted, make_client, runs, removed) -> None:
+    services, _mailer, clock = hosted
+    client = make_client()
+    _user, (job_id,) = _signed_in(services, clock, client)
+    seen = clock()
+    _set_evidence(services, job_id, source_key=DIRECT_KEY, last_seen_at=seen, source_metadata=DIRECT)
+    clock.advance(hours=12)
+    with services.database.session_factory.begin() as db:
+        for number, flags in enumerate(runs, start=1):
+            _observe(db, DIRECT_KEY, seen + timedelta(hours=2 * number), **flags)
+
+    assert _first(client)["no_longer_listed"] is removed
 
 
 def test_an_unexpectedly_empty_result_removes_nothing(hosted, make_client) -> None:
@@ -734,6 +755,7 @@ def test_an_unexpectedly_empty_result_removes_nothing(hosted, make_client) -> No
     with services.database.session_factory.begin() as db:
         _observe(db, DIRECT_KEY, seen - timedelta(days=1), rows_returned=40)
         _observe(db, DIRECT_KEY, seen + timedelta(hours=2), rows_returned=0)
+        _observe(db, DIRECT_KEY, seen + timedelta(hours=4), rows_returned=0)
 
     assert _first(client)["no_longer_listed"] is False
 

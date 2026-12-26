@@ -96,7 +96,7 @@ show, and never words a sighting as proof a role is open or a gap as proof it
 closed.
 
 `no_longer_listed` (boolean; a missing value is `false`) is `true` for an open
-listing whose own source has since returned a complete list without it. The
+listing whose own source has since returned two complete lists without it. The
 Active view and the dashboard hide such matches unless saved or applied to, and
 Matches says how many are hidden and offers to show them.
 

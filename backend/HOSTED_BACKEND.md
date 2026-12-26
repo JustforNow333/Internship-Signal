@@ -437,7 +437,8 @@ lifecycle, or import reads it (`app/hosted/listing_freshness.py`).
 
 **No longer listed.** Match responses also carry `no_longer_listed`: the job is
 open and its `source_key` has a later successful, complete, non-suspect
-observation (`catch_up.proven_gone`, the rule catch-up already uses). A failed,
+observation, twice over (`catch_up.proven_gone`, the rule catch-up already uses
+on one). A failed,
 partial, unexpectedly empty or unrecorded source proves nothing, however old the
 sighting. It is display only and closes nothing; matches, alerts and stored rows
 are unchanged. One extra query per page.

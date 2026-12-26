@@ -61,7 +61,7 @@ JOB_WAIT = timedelta(days=7)
 UNCONFIRMED_LISTING_MAX_AGE = timedelta(days=7)
 
 
-def proven_gone():
+def proven_gone(collections: int = 1):
     """SQL condition: the posting's own source has since listed everything without it.
 
     Only a successful, complete observation of the source that owns the job,
@@ -70,12 +70,22 @@ def proven_gone():
     collapsed result the source's history contradicts.
     """
 
-    return exists().where(
+    without_it = (
         HostedSourceObservation.source_key == HostedJob.source_key,
         HostedSourceObservation.succeeded.is_(True),
         HostedSourceObservation.complete.is_(True),
         HostedSourceObservation.observed_at > HostedJob.last_seen_at,
         not_(suspect_result()),
+    )
+    # Skipping to the nth such collection stops there; counting them all would
+    # read hundreds for a posting that left long ago.
+    return (
+        select(HostedSourceObservation.id)
+        .where(*without_it)
+        .correlate(HostedJob)
+        .offset(collections - 1)
+        .limit(1)
+        .exists()
     )
 
 
@@ -91,6 +101,11 @@ def listing_confirmed(now: datetime):
     )
 
 
+# One full list without a posting can be a paging fault; the matches page waits
+# for a second before taking a posting out of view.
+COLLECTIONS_BEFORE_HIDING = 2
+
+
 def removed_listing_ids(db: Session, job_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
     """The given open jobs that their own source no longer lists."""
 
@@ -102,7 +117,7 @@ def removed_listing_ids(db: Session, job_ids: Iterable[uuid.UUID]) -> set[uuid.U
                 select(HostedJob.id).where(
                     HostedJob.id.in_(unique_ids[start : start + CHUNK_SIZE]),
                     HostedJob.is_open.is_(True),
-                    proven_gone(),
+                    proven_gone(COLLECTIONS_BEFORE_HIDING),
                 )
             )
         )
