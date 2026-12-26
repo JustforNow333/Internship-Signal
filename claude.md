@@ -394,3 +394,7 @@
   titles re-file newly collected postings out of legacy categories (collection);
   `HOSTED_ROLE_TRACK_EMAILS` emails matches only a new track made (collection
   and web). Without it those matches show in the app only.
+- `app.hosted.monitoring` only reads, through its own database role
+  (`monitoring.reader_role`); email and heartbeat need approval.
+- The monitor claims recovery only for what it saw recover: not for regrouped,
+  unchecked or suspended sources. Undelivered problems stay owed.
