@@ -480,6 +480,10 @@ class UserJobMatch(TimestampMixin, Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+# The import runs that are scheduled collections, rather than snapshot imports.
+HOSTED_COLLECTION_SOURCE_TYPE = "hosted_collection"
+
+
 class HostedJobImportRun(TimestampMixin, Base):
     __tablename__ = "hosted_job_import_runs"
     __table_args__ = (

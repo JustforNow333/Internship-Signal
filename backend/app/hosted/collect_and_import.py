@@ -57,12 +57,12 @@ from .import_snapshot import (
 )
 from .import_audit import run_import_audit
 from .job_import import JobImportError
+from .models import HOSTED_COLLECTION_SOURCE_TYPE
 from .snapshot_jobs import SnapshotReplayError
 from .timing import HostedTiming
 
 # Distinguishes scheduled collection from an operator's manual snapshot replay
 # in `hosted_job_import_runs.source_type`.
-HOSTED_COLLECTION_SOURCE_TYPE = "hosted_collection"
 HOSTED_COLLECTION_BACKFILL_SOURCE_TYPE = "hosted_collection_backfill"
 SNAPSHOT_NAME = "hosted-collection.json.gz"
 

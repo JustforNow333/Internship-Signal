@@ -784,6 +784,7 @@ button.danger:hover { background: #9f3021; color: white; }
 .match-deadline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -6px 0 10px; color: var(--ink-soft); font-size: 11.5px; }
 .drawer-deadline { margin: 6px 0 0; color: var(--ink-soft); font-size: 12.5px; }
 .drawer-deadline time { color: inherit; font-size: inherit; }
+.drawer-posted { display: block; }
 /* ink-soft keeps small text readable; the dot, not the text, carries colour. */
 .listing-seen { margin: -6px 0 10px; color: var(--ink-soft); font-size: 11.5px; }
 .listing-seen::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--line-strong); vertical-align: 1px; }

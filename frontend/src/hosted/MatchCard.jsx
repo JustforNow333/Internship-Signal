@@ -4,6 +4,7 @@ import {
   appliedDateInfo,
   deadlineInfo,
   listingFreshnessInfo,
+  postedDateInfo,
 } from "./utils.js";
 
 export default function MatchCard({
@@ -22,6 +23,7 @@ export default function MatchCard({
   const stage = careerLevelLabel(match.career_level);
   const deadline = deadlineInfo(match.deadline);
   const applied = appliedDateInfo(match.applied_at);
+  const posted = postedDateInfo(match.posting_date);
   const listing = listingFreshnessInfo(match.listing_freshness);
   return (
     <article
@@ -47,6 +49,9 @@ export default function MatchCard({
           <time dateTime={match.detected_at}>
             {relativeDetection(match.detected_at)}
           </time>
+          {posted && (
+            <time dateTime={posted.dateTime}>{`Posted ${posted.date}`}</time>
+          )}
         </div>
         <button className="match-title-button" onClick={() => onOpen(match)}>
           <h3>{match.title}</h3>

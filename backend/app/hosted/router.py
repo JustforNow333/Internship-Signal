@@ -57,9 +57,11 @@ from .matching import (
     job_from_model,
 )
 from .models import (
+    HOSTED_COLLECTION_SOURCE_TYPE,
     AuthenticationSession,
     EmailVerificationToken,
     HostedJob,
+    HostedJobImportRun,
     PasswordResetToken,
     UnsupportedCompanyRequest,
     User,
@@ -1001,8 +1003,19 @@ def verify_email(
 
 
 @router.get("/me", response_model=UserResponse)
-def me(identity: CurrentIdentity = Depends(get_current_identity)) -> UserResponse:
-    return _user_response(identity.user)
+def me(
+    identity: CurrentIdentity = Depends(get_current_identity),
+    db: Session = Depends(get_db),
+) -> UserResponse:
+    response = _user_response(identity.user)
+    finished = db.scalar(
+        select(func.max(HostedJobImportRun.completed_at)).where(
+            HostedJobImportRun.source_type == HOSTED_COLLECTION_SOURCE_TYPE,
+            HostedJobImportRun.status == "succeeded",
+        )
+    )
+    response.last_successful_scan_at = _aware(finished) if finished else None
+    return response
 
 
 @router.delete(

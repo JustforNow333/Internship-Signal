@@ -280,6 +280,23 @@ describe("hosted Internship Signal MVP", () => {
     ).toBeInTheDocument();
   });
 
+  it("names the selected roles on the dashboard", async () => {
+    const client = createMockHostedApi();
+    const load = client.getPreferences.bind(client);
+    client.getPreferences = async () => ({
+      ...(await load()),
+      role_ids: ["software_engineering"],
+      role_tracks: ["accounting_audit"],
+      role_track_labels: ["Accounting & audit"],
+    });
+    renderApp("/app/dashboard", { client });
+    const card = (
+      await screen.findByRole("heading", { name: "Selected roles" })
+    ).closest("section");
+    expect(within(card).getByText("Software Engineering")).toBeInTheDocument();
+    expect(within(card).getByText("Accounting & audit")).toBeInTheDocument();
+  });
+
   it("toggles saved state from the dashboard", async () => {
     renderApp("/app/dashboard");
     await screen.findByRole("heading", { name: "Good morning." });

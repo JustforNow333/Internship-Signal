@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import EmailPreview from "./EmailPreview.jsx";
 import MatchCard from "./MatchCard.jsx";
 import MatchDrawer from "./MatchDrawer.jsx";
-import { selectedTrackIds } from "./RolePicker.jsx";
+import { selectedRoles } from "./RolePicker.jsx";
 import { alertFrequencyLabel, formatScanTime } from "./ui.jsx";
 import { newestFirst } from "./utils.js";
 
@@ -13,7 +13,7 @@ export default function DashboardPage({ navigate, data, updateMatch }) {
     () => newestFirst(data.matches.filter((match) => !match.dismissed)),
     [data.matches],
   );
-  const selectedRoles = selectedTrackIds(data.preferences);
+  const roles = selectedRoles(data.preferences);
   const alertsPaused =
     data.preferences.globally_paused ||
     data.preferences.alert_frequency === "paused";
@@ -61,7 +61,7 @@ export default function DashboardPage({ navigate, data, updateMatch }) {
             ⌁
           </span>
           <div>
-            <strong>{selectedRoles.length}</strong>
+            <strong>{roles.length}</strong>
             <span>{data.taxonomy?.expanded ? "Roles" : "Role categories"}</span>
           </div>
           <button onClick={() => navigate("/app/settings")}>Edit</button>
@@ -142,7 +142,7 @@ export default function DashboardPage({ navigate, data, updateMatch }) {
             </div>
             <h2>Selected roles</h2>
             <div className="role-chip-list">
-              {selectedRoles.map((role) => (
+              {roles.map((role) => (
                 <span key={role.id}>{role.name}</span>
               ))}
             </div>

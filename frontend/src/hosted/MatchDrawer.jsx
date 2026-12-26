@@ -5,6 +5,7 @@ import {
   appliedDateInfo,
   deadlineInfo,
   listingFreshnessInfo,
+  postedDateInfo,
 } from "./utils.js";
 
 export default function MatchDrawer({ match, onClose }) {
@@ -31,6 +32,7 @@ export default function MatchDrawer({ match, onClose }) {
   const freshness = freshnessFor(match.detected_at);
   const stage = careerLevelLabel(match.career_level);
   const deadline = deadlineInfo(match.deadline);
+  const posted = postedDateInfo(match.posting_date);
   const applied = appliedDateInfo(match.applied_at);
   const listing = listingFreshnessInfo(match.listing_freshness);
   return (
@@ -63,6 +65,9 @@ export default function MatchDrawer({ match, onClose }) {
           <time dateTime={match.detected_at}>
             {relativeDetection(match.detected_at)}
           </time>
+          {posted && (
+            <time className="drawer-posted" dateTime={posted.dateTime}>{`Posted ${posted.date}`}</time>
+          )}
           <p className={`drawer-deadline deadline-${deadline?.id || "none"}`}>
             {deadline ? (
               <>
