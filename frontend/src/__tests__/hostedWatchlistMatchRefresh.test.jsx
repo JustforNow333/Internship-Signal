@@ -92,6 +92,10 @@ async function expectEverywhere({ present = [], absent = [] }) {
   }
 }
 
+// Suggestions load with a status line of their own, so ask for the confirmation by what it says.
+const confirmation = async (text) =>
+  (await screen.findByText(text)).closest('[role="status"]');
+
 // The refresh must request the same default Active view as the workspace load.
 function expectActiveRefresh(matchesSpy) {
   expect(matchesSpy).toHaveBeenCalledTimes(2);
@@ -108,7 +112,7 @@ describe("Active matches after a watchlist save", () => {
     fireEvent.click(
       within(companyCard("Cloudflare")).getByRole("button", { name: "+ Add to watchlist" }),
     );
-    expect(await screen.findByRole("status")).toHaveTextContent(
+    expect(await confirmation(/Cloudflare added to your watchlist\./)).toHaveTextContent(
       "Cloudflare added to your watchlist.",
     );
     expect(updateWatchlist).toHaveBeenCalledOnce();
@@ -122,7 +126,7 @@ describe("Active matches after a watchlist save", () => {
     await openWatchlist(client);
 
     fireEvent.click(within(companyCard("Stripe")).getByRole("button", { name: "Remove" }));
-    expect(await screen.findByRole("status")).toHaveTextContent(
+    expect(await confirmation(/Stripe removed from your watchlist\./)).toHaveTextContent(
       "Stripe removed from your watchlist.",
     );
 
@@ -137,7 +141,9 @@ describe("Active matches after a watchlist save", () => {
     fireEvent.click(
       within(companyCard("NVIDIA")).getByRole("button", { name: "Pause monitoring" }),
     );
-    expect(await screen.findByRole("status")).toHaveTextContent("NVIDIA monitoring paused.");
+    expect(await confirmation(/NVIDIA monitoring paused\./)).toHaveTextContent(
+      "NVIDIA monitoring paused.",
+    );
 
     await expectEverywhere({ present: [STRIPE_TITLE], absent: [NVIDIA_TITLE] });
     expectActiveRefresh(matchesSpy);
@@ -156,7 +162,9 @@ describe("Active matches after a watchlist save", () => {
     fireEvent.click(
       within(companyCard("NVIDIA")).getByRole("button", { name: "Resume monitoring" }),
     );
-    expect(await screen.findByRole("status")).toHaveTextContent("NVIDIA monitoring resumed.");
+    expect(await confirmation(/NVIDIA monitoring resumed\./)).toHaveTextContent(
+      "NVIDIA monitoring resumed.",
+    );
 
     await expectEverywhere({ present: [NVIDIA_TITLE, STRIPE_TITLE] });
     expectActiveRefresh(matchesSpy);
