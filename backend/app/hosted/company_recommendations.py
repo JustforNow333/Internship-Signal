@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from internship_signal.domain.roles import current_tracks
+from watcher.eligibility import LOCATION_US, assess_us_location
 
 from .catch_up import listing_confirmed
 from .match_service import (
@@ -182,10 +183,16 @@ def _openings(
         )
         for row in rows
     }
-    # Only the United States check reads posting text, and only where the
-    # stated location did not already settle it.
+    # Only the United States check reads posting text. It can rescue a place the
+    # location line rejects, and it can also put a city that names no country
+    # abroad, so both kinds are decided again with the text, as matching does.
     if needs_job_description(preferences):
-        unsettled = {row.id: row for row in rows if failed[row.id] == "location"}
+        unsettled = {
+            row.id: row
+            for row in rows
+            if failed[row.id] == "location"
+            or (failed[row.id] is None and not _names_the_united_states(row.location))
+        }
         ids = list(unsettled)
         for start in range(0, len(ids), CHUNK_SIZE):
             for job_id, description in db.execute(
@@ -227,6 +234,10 @@ def _openings(
             if new:
                 openings.new.add(opening)
     return found
+
+
+def _names_the_united_states(location: str) -> bool:
+    return assess_us_location({"location": location}).status == LOCATION_US
 
 
 def _with_description(posting, description: str):

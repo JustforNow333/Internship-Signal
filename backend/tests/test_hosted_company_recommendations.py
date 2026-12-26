@@ -50,7 +50,8 @@ class Jobs:
     def __init__(self, services, clock) -> None:
         self.services, self.clock, self.count = services, clock, 0
 
-    def add(self, company: str, *, many: int = 1, age_days: float = 0, unseen_days: float = 0, **values):
+    def add(self, company: str, *, many: int = 1, age_days: float = 0, unseen_days: float = 0,
+            description: str = "", **values):
         ids = []
         for _ in range(many):
             self.count += 1
@@ -62,6 +63,7 @@ class Jobs:
                 job.first_seen_at = self.clock() - timedelta(days=max(age_days, unseen_days))
                 job.last_seen_at = self.clock() - timedelta(days=unseen_days)
                 job.source_key = _source(company)
+                job.description = description
             ids.append(job_id)
         return ids
 
@@ -269,3 +271,15 @@ def test_no_role_chosen_gives_no_suggestions(world) -> None:
     jobs.add("stripe")
 
     assert client.get(URL).json() == {"groups": []}
+
+
+def test_an_opening_the_description_places_abroad_is_not_counted(world) -> None:
+    services, _clock, client, user_id, jobs = world
+    _prefer(services, user_id, preferred_locations=["United States"])
+    jobs.add("stripe", location="New York, NY")
+    # A city alone settles no country; the posting's text does.
+    jobs.add("stripe", location="Amsterdam", description="Location: Amsterdam, Netherlands.")
+
+    [entry] = _group(client.get(URL).json())["companies"]
+
+    assert entry["open_now"] == 1
