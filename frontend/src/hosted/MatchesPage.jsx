@@ -243,14 +243,15 @@ export default function MatchesPage({
   const emptyChoice = (() => {
     if (viewStatus !== "ready" || visible.length) return null;
     const { company, role } = filters;
+    const stored = view === "active" ? current : available;
     if (
       company !== "all" &&
-      !available.some((match) => match.company === company)
+      !stored.some((match) => match.company === company)
     ) {
       const id = (companies || []).find((item) => item.name === company)?.id;
       return { kind: "company", label: company, query: id && { company_id: id } };
     }
-    if (role !== "all" && !available.some((match) => hasRole(match, role))) {
+    if (role !== "all" && !stored.some((match) => hasRole(match, role))) {
       const label = roles.find((option) => option.id === role)?.name || role;
       return { kind: "role", label, query: { role } };
     }
@@ -309,6 +310,14 @@ export default function MatchesPage({
   const filtersActive = Object.entries(filters).some(
     ([key, value]) => value !== DEFAULT_FILTERS[key],
   );
+  // How many of the matches these filters ask for are only hidden.
+  const hiddenHere =
+    view === "active" && filtersActive && !showRemoved && !visible.length
+      ? current.filter(
+          (match) =>
+            hiddenAsRemoved(match) && matchesFilters(match, filters),
+        ).length
+      : 0;
   const update = (key, value) =>
     setFilters((current) => ({ ...current, [key]: value }));
   const setMatchPending = (id, isPending) => {
@@ -705,7 +714,9 @@ export default function MatchesPage({
               <EmptyState
                 glyph="⌕"
                 title={
-                  emptyChoice
+                  hiddenHere
+                    ? "No current listings here"
+                    : emptyChoice
                     ? `No ${view === "active" ? "" : `${viewConfig.label.toLowerCase()} `}matches for ${emptyChoice.label}`
                     : emptyWindow
                       ? emptyWindow.title
@@ -716,7 +727,11 @@ export default function MatchesPage({
                           : viewConfig.emptyTitle
                 }
                 hint={
-                  emptyWindow && !emptyChoice
+                  hiddenHere
+                    ? hiddenHere === 1
+                      ? "1 match here is hidden: its source no longer lists it."
+                      : `${hiddenHere} matches here are hidden: their source no longer lists them.`
+                    : emptyWindow && !emptyChoice
                     ? emptyWindow.hint
                     : available.length
                       ? "Try clearing a filter or searching for a broader term."

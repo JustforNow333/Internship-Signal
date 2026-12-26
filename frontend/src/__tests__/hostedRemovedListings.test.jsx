@@ -58,15 +58,16 @@ const WORKSPACE = {
   "/api/watchlist": [],
 };
 
-function renderAt(path, matches) {
+function renderAt(path, matches, workspace = {}) {
+  const answers = { ...WORKSPACE, ...workspace };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) => ({
       ok: true,
       status: 200,
       json: async () =>
-        url in WORKSPACE
-          ? WORKSPACE[url]
+        url in answers
+          ? answers[url]
           : { items: matches, limit: 50, offset: 0, total: matches.length, has_more: false },
     })),
   );
@@ -125,6 +126,31 @@ describe("listings that left their source", () => {
 
     await screen.findByText("Listed Intern");
     expect(screen.queryByText(/no longer listed/i)).toBeNull();
+  });
+
+  it("does not call a hidden match a missing or newly arrived one", async () => {
+    renderAt("/app/matches", [
+      apiMatch({ title: "Listed Intern" }),
+      apiMatch({ title: "Gone Intern", company: "Datadog", company_id: "datadog", no_longer_listed: true }),
+    ], {
+      "/api/companies": [{ id: "datadog", name: "Datadog" }, { id: "stripe", name: "Stripe" }],
+      "/api/watchlist": [{ company_id: "datadog" }, { company_id: "stripe" }],
+    });
+    await screen.findByText("Listed Intern");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Company filter" }), {
+      target: { value: "Datadog" },
+    });
+
+    expect(
+      await screen.findByText("1 match here is hidden: its source no longer lists it."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/arrived since this page loaded/i)).toBeNull();
+    expect(
+      fetch.mock.calls.some(([url]) => String(url).startsWith("/api/match-explanation")),
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Show it" }));
+    expect(cardTitles()).toEqual(["Gone Intern"]);
   });
 
   it("leaves them off the dashboard", async () => {
