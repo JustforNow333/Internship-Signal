@@ -20,7 +20,12 @@ from sqlalchemy.orm import Session
 from internship_signal.domain.roles import current_tracks
 
 from .catch_up import listing_confirmed
-from .match_service import CHUNK_SIZE, catch_up_admits, in_chosen_roles
+from .match_service import (
+    CHUNK_SIZE,
+    catch_up_admits,
+    dropped_by_employer,
+    in_chosen_roles,
+)
 from .matching import (
     MatchPreferences,
     first_failed_rule,
@@ -163,6 +168,7 @@ def _openings(
             HostedJob.first_seen_in_backfill,
             HostedJob.last_direct_seen_at,
             listing_confirmed(now).label("confirmed"),
+            dropped_by_employer().label("dropped"),
         ).where(
             HostedJob.company_id.in_(company_ids),
             HostedJob.career_level.in_(sorted(preferences.career_levels)),
@@ -201,7 +207,10 @@ def _openings(
         confirmed = row.is_open and row.confirmed
         # Counted only if watching would show it (``catch_up_admits``).
         current = confirmed and catch_up_admits(
-            row.posting_date, row.first_seen_at, row.last_direct_seen_at, now=now
+            row.posting_date,
+            row.first_seen_at,
+            None if row.dropped else row.last_direct_seen_at,
+            now=now,
         )
         new = current and (
             row.posting_date >= recent.date()

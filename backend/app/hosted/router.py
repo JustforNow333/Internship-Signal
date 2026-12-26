@@ -121,7 +121,11 @@ from .security import (
     verify_password,
 )
 from .services import HostedServices
-from .settings import offered_role_tracks, role_track_emails_enabled
+from .settings import (
+    catch_up_listed_days,
+    offered_role_tracks,
+    role_track_emails_enabled,
+)
 
 logger = logging.getLogger(__name__)
 COMPANY_HEALTH_TTL = timedelta(minutes=5)
@@ -1354,6 +1358,7 @@ def role_taxonomy(
     return TaxonomyResponse(
         expanded=expanded,
         track_emails=role_track_emails_enabled(),
+        listed_window_days=catch_up_listed_days(),
         families=[family for family in families if family.tracks],
     )
 

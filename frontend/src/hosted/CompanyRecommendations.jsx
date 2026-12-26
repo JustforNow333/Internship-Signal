@@ -6,7 +6,7 @@ const UNCHECKED = "We can’t fully check this employer right now.";
 
 // Why an employer is suggested: what is listed now, never history as openings.
 function evidence(company) {
-  const parts = [`${plural(company.open_now, "recent opening")} listed now`];
+  const parts = [`${plural(company.open_now, "opening")} listed now`];
   if (company.new_last_30_days)
     parts.push(`${company.new_last_30_days} new in the last 30 days`);
   return parts.join(" · ");

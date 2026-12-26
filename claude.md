@@ -52,6 +52,8 @@
   new openings for active, verified, unpaused users; reconciliation,
   reactivation, and `already_imported` never create import backlog. Newly
   watched companies earn one catch-up digest only via `app.hosted.catch_up`.
+  Older openings shown by the listed window need a current direct sighting and
+  are never emailed.
 - Durable batches/items/attempts live only in hosted PostgreSQL. As-detected
   groups by user/import; three-hour and daily use rolling first-item windows.
   The one-shot worker claims with `SKIP LOCKED`, token and 10-minute lease,

@@ -13,12 +13,16 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import and_, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, array
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, undefer
 
 from internship_signal.domain.roles import current_tracks
 
 from .catalog import CompanyCatalog
-from .match_service import RECENT_OPENING_WINDOW_DAYS, admission_kind
+from .match_service import (
+    RECENT_OPENING_WINDOW_DAYS,
+    admission_kind,
+    dropped_by_employer,
+)
 from .matching import (
     MatchPreferences,
     first_failed_rule,
@@ -27,7 +31,7 @@ from .matching import (
     preferences_from_model,
 )
 from .models import HostedJob, UserCompanyWatch, UserJobMatch, UserPreference
-from .settings import offered_role_tracks
+from .settings import catch_up_listed_days, offered_role_tracks
 
 # Companies named when a chosen role is open somewhere the user does not watch.
 ELSEWHERE_COMPANIES = 3
@@ -52,6 +56,7 @@ def explain_company(
         "watched": watch is not None,
         "paused": bool(watch is not None and watch.paused),
         "recent_openings_enabled": bool(preferences.include_recent_openings),
+        "listed_window_days": catch_up_listed_days(),
         "elsewhere": None,
         **counts,
     }
@@ -83,6 +88,7 @@ def explain_role(
         "watched": None,
         "paused": None,
         "recent_openings_enabled": recent,
+        "listed_window_days": catch_up_listed_days(),
         # Watching a company only brings in its recent postings with the
         # catch-up on, so without it there is nothing to point to.
         "elsewhere": (
@@ -120,8 +126,10 @@ def _count(
     include_description = needs_job_description(pure)
     if not include_description:
         deferred.append(defer(HostedJob.description))
+    if catch_up_listed_days():
+        deferred.append(undefer(HostedJob.last_direct_seen_at))
     rows = db.execute(
-        select(HostedJob, UserJobMatch)
+        select(HostedJob, UserJobMatch, dropped_by_employer())
         .outerjoin(
             UserJobMatch,
             and_(UserJobMatch.job_id == HostedJob.id, UserJobMatch.user_id == user_id),
@@ -131,7 +139,7 @@ def _count(
     )
     blocked: Counter[str] = Counter()
     open_postings = matched = dismissed = 0
-    for job, match in rows:
+    for job, match, dropped in rows:
         posting = job_from_model(job, include_description=include_description)
         if role is not None and role not in (posting.role_id, *posting.role_tracks):
             continue
@@ -155,6 +163,7 @@ def _count(
                 include_recent_openings=bool(preferences.include_recent_openings),
                 now=now,
                 role_ids=pure.role_ids,
+                listing_dropped=bool(dropped),
             )
             is None
         ):

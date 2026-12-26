@@ -21,6 +21,7 @@ import RolePicker, {
 import {
   careerLevelsOrDefault,
   educationOrDefault,
+  recentOpeningsDescription,
   toggleSelection,
 } from "./utils.js";
 
@@ -272,7 +273,7 @@ export default function SettingsPage({
                 setForm({ ...form, include_recent_openings: checked })
               }
               label="Include recent openings"
-              description="When you add a company, show its matching openings from the last 90 days on your dashboard and send one catch-up email summarizing them. Some may have been posted before you started watching."
+              description={recentOpeningsDescription(taxonomy.listed_window_days)}
             />
           </section>
           <section className="settings-card">

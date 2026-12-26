@@ -542,13 +542,22 @@ who follow today's categories as they were:
 Watching a company shows its matching openings from the last 90 days. Many
 employers keep postings open longer: recruiting for a summer often opens in
 August. `HOSTED_CATCH_UP_LISTED_DAYS` (web and collection; 91 to 365, unset by
-default) also shows an older opening that was posted within that many days and
-that the employer's own site listed in the last 48 hours. It never makes an
-opening "new", so no import alerts for it; it can appear in the one catch-up
-email. It reads `last_direct_seen_at`, which only identity shadow tracking
-writes, so with tracking off it admits nothing extra. Before turning it on,
-change the "from the last 90 days" wording in onboarding and settings. Turning it
-off hides nothing already matched.
+default) also shows an older opening that was posted within that many days, that
+the employer's own site listed in the last 48 hours, and that no later complete
+collection of that site has left out (failed, partial, unknown and suspiciously
+empty collections prove nothing). A job list still carrying it counts for
+neither. It reads `last_direct_seen_at`, which only identity shadow tracking
+writes, so with tracking off it admits nothing extra.
+
+An older opening is never "new", so no import alerts for it, and the catch-up
+email stays at 90 days. Posting and detection dates are unchanged. `/api/taxonomy`
+and `/api/match-explanation` report the window as `listed_window_days`, which the
+setup and settings wording follows.
+
+A new watch or a preference change applies the window by itself. People already
+watching get it from one run of `python -m app.hosted.admit_listed` (a report;
+add `--apply` to write), which only inserts matches: it changes no existing row
+and queues nothing. Turning the variable off hides nothing already matched.
 
 Turning the variable off, or rolling back, moves no row stored as `'expanded'`
 into a legacy category: it may have been kept out of one by the title check, and

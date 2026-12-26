@@ -82,8 +82,10 @@ dismissed, closed, and no-longer-matching ones.
 
 `explainMatches({company_id} | {role})` calls `GET /api/match-explanation` for a
 filter choice with no match and returns `{scope, watched, paused,
-recent_openings_enabled, open_postings, matched, dismissed, blocked,
-elsewhere}`. The Matches page offers every watched company and chosen role with
+recent_openings_enabled, listed_window_days, open_postings, matched, dismissed,
+blocked, elsewhere}`. `listed_window_days` here and in `GET /api/taxonomy` is
+`null`, or the number of days within which an older opening the employer's own
+site still lists is also shown. The Matches page offers every watched company and chosen role with
 its count, and keeps search and filters in `sessionStorage` per user ID.
 
 Match objects also carry `listing_freshness` (`null` for a closed listing):

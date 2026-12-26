@@ -120,6 +120,8 @@ class TaxonomyResponse(BaseModel):
     # False: a match only a new track made is shown in the app, never emailed.
     track_emails: bool = False
     families: list[RoleFamilyResponse]
+    # How old an opening the employer still lists may be and still be shown; null: 90 days only.
+    listed_window_days: int | None = None
 
 
 class CompanyResponse(BaseModel):
@@ -341,6 +343,7 @@ class MatchExplanationResponse(BaseModel):
     watched: bool | None = None
     paused: bool | None = None
     recent_openings_enabled: bool
+    listed_window_days: int | None = None
     open_postings: int
     matched: int
     dismissed: int
