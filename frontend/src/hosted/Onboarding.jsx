@@ -401,6 +401,8 @@ function CompleteStep({
   roleCount,
   alertFrequency,
   includeRecentOpenings,
+  // Roles that send no email: "all" of the choice, "some" of it, or "".
+  silentRoles,
 }) {
   return (
     <section
@@ -415,13 +417,18 @@ function CompleteStep({
       <p>
         We’ll monitor your {companyCount} selected{" "}
         {companyCount === 1 ? "company" : "companies"} for {roleCount} role{" "}
-        {roleCount === 1 ? "category" : "categories"}. You’ll get notified
-        shortly after a scheduled scan detects a new opening that matches.
+        {roleCount === 1 ? "category" : "categories"}.{" "}
+        {silentRoles === "all"
+          ? "New matches appear in your dashboard. Beta roles do not send email alerts yet."
+          : "You’ll get notified shortly after a scheduled scan detects a new opening that matches."}
+        {silentRoles === "some" &&
+          " Matches that only a Beta role finds appear in the app, without email alerts."}
       </p>
       {includeRecentOpenings && (
         <p>
           Your dashboard may also include matching openings from the last 90
-          days. {catchUpEmailNotice(alertFrequency)}
+          days.{" "}
+          {silentRoles !== "all" && catchUpEmailNotice(alertFrequency)}
         </p>
       )}
       <div className="confirmation-summary">
@@ -444,6 +451,13 @@ function CompleteStep({
       </small>
     </section>
   );
+}
+
+// Matches that only a new track makes are not emailed until the server says so.
+function silentRoles(taxonomy, roles) {
+  if (!taxonomy.expanded || taxonomy.track_emails || !roles.role_tracks.length)
+    return "";
+  return roles.role_ids.length ? "some" : "all";
 }
 
 export default function Onboarding({
@@ -551,6 +565,7 @@ export default function Onboarding({
             roleCount={selectedTrackIds(roles).length}
             alertFrequency={preferences.alert_frequency}
             includeRecentOpenings={preferences.include_recent_openings}
+            silentRoles={silentRoles(taxonomy, roles)}
           />
         )}
       </main>
