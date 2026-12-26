@@ -74,7 +74,10 @@
   items; reconciliation, reactivation, and `already_imported` never enqueue
   backlog. The one recent-openings catch-up digest per newly watched company
   is queued only through `app.hosted.catch_up` (`kind='catch_up'` batches,
-  `source_catch_up_id` items); never enqueue every created match.
+  `source_catch_up_id` items); never enqueue every created match. An older
+  opening shown through `HOSTED_CATCH_UP_LISTED_DAYS` needs a direct sighting
+  in 48 hours not contradicted since, and is never emailed (`admit_listed`
+  applies it once to existing watchers).
 - `hosted_notification_batches`, `hosted_notification_items`, and
   `hosted_notification_attempts` own delivery state. As-detected batches group
   by user/import; three-hour and daily batches use rolling windows from the

@@ -435,6 +435,15 @@ shadow is enabled; without it the answer is `unknown`. At most two extra
 queries per page; no writes. Nothing in matching, ranking, notifications,
 lifecycle, or import reads it (`app/hosted/listing_freshness.py`).
 
+**Company suggestions (read only).** `GET /api/company-recommendations`
+(`app/hosted/company_recommendations.py`) counts, per chosen role, the distinct
+openings (title and place) each unwatched selectable company would match under
+the matching rules. "Listed now" needs `catch_up.listing_confirmed`; companies
+with none but at least two such postings listed in 90 days are reported apart as
+history. Rank weighs the share of the company's early-career postings that are in
+the role, and halves a failing source. No model, popularity or user data beyond
+the requester's own choices is used.
+
 Saved, Dismissed, and Applied are independent. Applied changes never touch
 `saved_at`, `dismissed_at`, `matched_at`, `last_matched_at`,
 `no_longer_matches_at`, or reasons, and save/dismiss never touch `applied_at`.
@@ -527,6 +536,28 @@ who follow today's categories as they were:
   that only a new track made may be emailed. Off, it appears in the app and is
   never queued, and turning the variable on later does not send it. A match
   through a category the user follows today is emailed as before.
+
+## Openings posted more than 90 days ago
+
+Watching a company shows its matching openings from the last 90 days. Many
+employers keep postings open longer: recruiting for a summer often opens in
+August. `HOSTED_CATCH_UP_LISTED_DAYS` (web and collection; 91 to 365, unset by
+default) also shows an older opening that was posted within that many days, that
+the employer's own site listed in the last 48 hours, and that no later complete
+collection of that site has left out (failed, partial, unknown and suspiciously
+empty collections prove nothing). A job list still carrying it counts for
+neither. It reads `last_direct_seen_at`, which only identity shadow tracking
+writes, so with tracking off it admits nothing extra.
+
+An older opening is never "new", so no import alerts for it, and the catch-up
+email stays at 90 days. Posting and detection dates are unchanged. `/api/taxonomy`
+and `/api/match-explanation` report the window as `listed_window_days`, which the
+setup and settings wording follows.
+
+A new watch or a preference change applies the window by itself. People already
+watching get it from one run of `python -m app.hosted.admit_listed` (a report;
+add `--apply` to write), which only inserts matches: it changes no existing row
+and queues nothing. Turning the variable off hides nothing already matched.
 
 Turning the variable off, or rolling back, moves no row stored as `'expanded'`
 into a legacy category: it may have been kept out of one by the title check, and

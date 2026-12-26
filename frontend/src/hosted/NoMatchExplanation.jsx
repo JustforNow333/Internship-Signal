@@ -14,7 +14,9 @@ const REASONS = [
     "not_recent",
     (n, explanation) =>
       explanation.recent_openings_enabled
-        ? `${n} ${were(n)} posted more than 90 days ago`
+        ? explanation.listed_window_days
+          ? `${n} ${were(n)} posted more than 90 days ago and ${n === 1 ? "isn’t" : "aren’t"} shown: older openings appear only if posted within ${explanation.listed_window_days} days and listed by the employer’s own site in the last 48 hours`
+          : `${n} ${were(n)} posted more than 90 days ago`
         : `${n} ${were(n)} posted before you watched the company. Settings can include recent openings`,
   ],
   ["paused", (n) => `${n} ${are(n)} at companies you’ve paused`],

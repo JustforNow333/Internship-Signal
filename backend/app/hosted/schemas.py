@@ -120,6 +120,8 @@ class TaxonomyResponse(BaseModel):
     # False: a match only a new track made is shown in the app, never emailed.
     track_emails: bool = False
     families: list[RoleFamilyResponse]
+    # How old an opening the employer still lists may be and still be shown; null: 90 days only.
+    listed_window_days: int | None = None
 
 
 class CompanyResponse(BaseModel):
@@ -341,6 +343,7 @@ class MatchExplanationResponse(BaseModel):
     watched: bool | None = None
     paused: bool | None = None
     recent_openings_enabled: bool
+    listed_window_days: int | None = None
     open_postings: int
     matched: int
     dismissed: int
@@ -396,6 +399,36 @@ class MatchResponse(BaseModel):
     applied_at: datetime | None
     # Additive; null for a closed listing.
     listing_freshness: ListingFreshnessResponse | None = None
+
+
+class CompanySuggestion(BaseModel):
+    company_id: str
+    company: str
+    industry_label: str = ""
+    # Openings the user's choices match that the source still lists.
+    open_now: int
+    new_last_30_days: int
+    collection_delayed: bool
+
+
+class EarlierHiring(BaseModel):
+    """An employer that listed such openings recently, none confirmed now."""
+
+    company_id: str
+    company: str
+    postings_last_90_days: int
+    collection_delayed: bool
+
+
+class RoleSuggestionGroup(BaseModel):
+    role_id: str
+    role_label: str
+    companies: list[CompanySuggestion]
+    earlier: list[EarlierHiring]
+
+
+class CompanyRecommendationsResponse(BaseModel):
+    groups: list[RoleSuggestionGroup]
 
 
 class MatchListResponse(BaseModel):

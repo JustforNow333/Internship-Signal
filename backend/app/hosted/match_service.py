@@ -13,10 +13,10 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import or_, select, type_coerce
+from sqlalchemy import and_, exists, false, not_, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, undefer
 
 from .matching import (
     MatchJob,
@@ -29,11 +29,13 @@ from .matching import (
 )
 from .models import (
     HostedJob,
+    HostedSourceObservation,
     UserCompanyWatch,
     UserJobMatch,
     UserPreference,
 )
-from .settings import kept_role_tracks, offered_role_tracks
+from .settings import catch_up_listed_days, kept_role_tracks, offered_role_tracks
+from .source_coverage import suspect_result
 
 # Bounds the identifier lists sent in a single statement during large imports.
 CHUNK_SIZE = 500
@@ -43,6 +45,8 @@ CHUNK_SIZE = 500
 # company or change matching preferences, provided the posting is no older than
 # this. It is deliberately a fixed product rule, not a setting.
 RECENT_OPENING_WINDOW_DAYS = 90
+# A few collections: the employer's own site listed the opening this recently.
+STILL_LISTED_WITHIN = timedelta(hours=48)
 
 # Why a matching job may become a new match row. Only a genuinely new opening
 # may notify; a catch-up admission was merely discovered late.
@@ -111,6 +115,7 @@ def admission_kind(
     include_recent_openings: bool,
     now: datetime,
     role_ids: Collection[str] = (),
+    listing_dropped: bool = False,
 ) -> str | None:
     """Why an otherwise-matching job may become a *new* match row, if at all.
 
@@ -149,10 +154,69 @@ def admission_kind(
     if not include_recent_openings:
         return None
 
-    return (
-        ADMISSION_CATCH_UP
-        if is_recent_opening(job.posting_date, job.first_seen_at, now=now)
+    # Read only where it can matter: the column is not loaded otherwise.
+    listed = (
+        job.last_direct_seen_at
+        if catch_up_listed_days() and not listing_dropped
         else None
+    )
+    admitted = catch_up_admits(job.posting_date, job.first_seen_at, listed, now=now)
+    return ADMISSION_CATCH_UP if admitted else None
+
+
+def catch_up_admits(
+    posting_date: date | None,
+    first_seen_at: datetime,
+    last_direct_seen_at: datetime | None,
+    *,
+    now: datetime,
+) -> bool:
+    """Whether an opening already posted is shown to someone who starts watching:
+    a recent one, or, where a window is set, an older one that the employer's
+    own site still lists. Never a reason to notify."""
+
+    if is_recent_opening(posting_date, first_seen_at, now=now):
+        return True
+    days = catch_up_listed_days()
+    if days is None or last_direct_seen_at is None:
+        return False
+    if _aware(last_direct_seen_at) < now - STILL_LISTED_WITHIN:
+        return False
+    posted = posting_date or _aware(first_seen_at).date()
+    return posted >= (now - timedelta(days=days)).date()
+
+
+def dropped_by_employer():
+    """SQL condition: after the employer's own site last listed the job, a
+    complete collection of that site came back without it.
+
+    Counted from the direct sighting, not the last sighting of any kind, so a
+    job list that still carries the posting does not hide its removal. A
+    failed, partial, unknown or suspiciously empty collection proves nothing.
+    """
+
+    if not catch_up_listed_days():
+        return false()
+    return exists().where(
+        HostedSourceObservation.source_key == HostedJob.source_key,
+        HostedSourceObservation.succeeded.is_(True),
+        HostedSourceObservation.complete.is_(True),
+        HostedSourceObservation.observed_at > HostedJob.last_direct_seen_at,
+        not_(suspect_result()),
+    )
+
+
+def _dropped_ids(db: Session, job_ids: Sequence[uuid.UUID]) -> set[uuid.UUID]:
+    """Which of these the employer dropped; nothing to ask without a window."""
+
+    if not catch_up_listed_days() or not job_ids:
+        return set()
+    return set(
+        db.scalars(
+            select(HostedJob.id).where(
+                HostedJob.id.in_(job_ids), dropped_by_employer()
+            )
+        )
     )
 
 
@@ -239,7 +303,7 @@ def reconcile_user(
                         HostedJob.career_level.in_(
                             sorted(pure_preferences.career_levels)
                         ),
-                        _in_chosen_roles(pure_preferences),
+                        in_chosen_roles(pure_preferences),
                         HostedJob.is_open.is_(True),
                     )
                 )
@@ -274,6 +338,7 @@ def reconcile_user(
                 )
             )
         }
+        dropped = _dropped_ids(db, chunk)
         for job_id in chunk:
             job = jobs.get(job_id)
             if job is None:
@@ -301,11 +366,105 @@ def reconcile_user(
                         include_recent_openings=include_recent_openings,
                         now=now,
                         role_ids=pure_preferences.role_ids,
+                        listing_dropped=job_id in dropped,
                     ),
                     now=now,
                 )
             )
     return outcome
+
+
+def admit_listed_openings(
+    db: Session, user_id: uuid.UUID, *, now: datetime
+) -> tuple[uuid.UUID, ...]:
+    """Add the older openings the listed window admits at companies already
+    watched, and return the new match IDs.
+
+    A new watch or a preference change applies the window by itself. This is for
+    people who were already watching when it was turned on. It only inserts:
+    no existing match changes, and nothing is queued or emailed.
+    """
+
+    preferences = db.get(UserPreference, user_id)
+    if (
+        not catch_up_listed_days()
+        or preferences is None
+        or not preferences.include_recent_openings
+    ):
+        return ()
+    watches = {
+        watch.company_id: watch
+        for watch in db.scalars(
+            select(UserCompanyWatch).where(
+                UserCompanyWatch.user_id == user_id,
+                UserCompanyWatch.paused.is_(False),
+            )
+        )
+    }
+    pure = preferences_from_model(preferences, offered=offered_role_tracks())
+    if not watches or not (pure.role_ids or pure.role_tracks) or not pure.career_levels:
+        return ()
+    cutoff = now - timedelta(days=RECENT_OPENING_WINDOW_DAYS)
+    candidates = list(
+        db.scalars(
+            select(HostedJob.id)
+            .where(
+                HostedJob.company_id.in_(sorted(watches)),
+                HostedJob.career_level.in_(sorted(pure.career_levels)),
+                in_chosen_roles(pure),
+                HostedJob.is_open.is_(True),
+                HostedJob.last_direct_seen_at >= now - STILL_LISTED_WITHIN,
+                or_(
+                    HostedJob.posting_date < cutoff.date(),
+                    and_(
+                        HostedJob.posting_date.is_(None),
+                        HostedJob.first_seen_at < cutoff,
+                    ),
+                ),
+                ~exists().where(
+                    UserJobMatch.user_id == user_id,
+                    UserJobMatch.job_id == HostedJob.id,
+                ),
+            )
+            .order_by(HostedJob.id)
+        )
+    )
+    include_description = needs_job_description(pure)
+    created: list[uuid.UUID] = []
+    for chunk in _chunks(candidates):
+        dropped = _dropped_ids(db, chunk)
+        for job in db.scalars(
+            _job_rows(chunk, include_description=include_description)
+        ):
+            watch = watches[job.company_id]
+            decision = evaluate_match(
+                job_from_model(job, include_description=include_description),
+                pure,
+                watching=True,
+                watch_paused=False,
+            )
+            admission = admission_kind(
+                job,
+                watch,
+                include_recent_openings=True,
+                now=now,
+                role_ids=pure.role_ids,
+                listing_dropped=job.id in dropped,
+            )
+            # Only the catch-up: an opening new since this watch is the
+            # import's to add, and to announce.
+            if decision.matches and admission == ADMISSION_CATCH_UP:
+                outcome = _apply(
+                    db,
+                    None,
+                    user_id=user_id,
+                    job_id=job.id,
+                    decision=decision,
+                    admission=admission,
+                    now=now,
+                )
+                created.extend(outcome.created_match_ids)
+    return tuple(created)
 
 
 def _reconcile_job_chunk(
@@ -389,6 +548,7 @@ def _reconcile_job_chunk(
     }
 
     outcome = ReconciliationOutcome()
+    dropped = _dropped_ids(db, job_ids)
     # Built once per posting: it reads the title against the taxonomy.
     postings: dict[uuid.UUID, MatchJob] = {}
     for user_id, job_id in pairs:
@@ -423,6 +583,7 @@ def _reconcile_job_chunk(
                     include_recent_openings=recent_openings.get(user_id, True),
                     now=now,
                     role_ids=user_preferences.role_ids,
+                    listing_dropped=job_id in dropped,
                 ),
                 now=now,
             )
@@ -533,7 +694,7 @@ def _apply(
     return ReconciliationOutcome()
 
 
-def _in_chosen_roles(preferences: MatchPreferences):
+def in_chosen_roles(preferences: MatchPreferences):
     """The SQL form of the role rule in ``matching.evaluate_match``."""
 
     by_role = HostedJob.role_id.in_(sorted(preferences.role_ids))
@@ -553,6 +714,8 @@ def _job_rows(job_ids: Sequence[uuid.UUID], *, include_description: bool):
     deferred = [defer(HostedJob.requirements), defer(HostedJob.source_metadata)]
     if not include_description:
         deferred.append(defer(HostedJob.description))
+    if catch_up_listed_days():
+        deferred.append(undefer(HostedJob.last_direct_seen_at))
     return select(HostedJob).where(HostedJob.id.in_(job_ids)).options(*deferred)
 
 

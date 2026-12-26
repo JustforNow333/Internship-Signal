@@ -235,3 +235,11 @@ export function newestFirst(items) {
     (left, right) => new Date(right.detected_at) - new Date(left.detected_at),
   );
 }
+
+// What "Include recent openings" brings in. ``days`` is set only while the
+// server also shows older openings the employer's own site still lists.
+export function recentOpeningsDescription(days) {
+  if (!days)
+    return "When you add a company, show its matching openings from the last 90 days on your dashboard and send one catch-up email summarizing them. Some may have been posted before you started watching.";
+  return `When you add a company, show its matching openings from the last 90 days on your dashboard, plus ones posted up to ${days} days ago that the employer’s own site has listed in the last 48 hours. One catch-up email summarizes only the last 90 days. Some may have been posted before you started watching.`;
+}

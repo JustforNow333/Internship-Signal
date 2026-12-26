@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Mapping
 
 from internship_signal.domain.eligibility import CATEGORICAL_EXCLUSION_REASONS
@@ -834,14 +835,22 @@ def _contains_foreign_location(normalized: str) -> bool:
     )
 
 
+@lru_cache(maxsize=None)
+def _alias_pattern(aliases: frozenset[str]) -> re.Pattern[str]:
+    """One pattern for "any of these aliases as whole words"."""
+
+    return re.compile(" (?:" + "|".join(map(re.escape, sorted(aliases))) + ") ")
+
+
 def _contains_alias(normalized: str, aliases: frozenset[str]) -> bool:
-    padded = f" {normalized} "
-    return any(f" {alias} " in padded for alias in aliases)
+    return bool(aliases) and _alias_pattern(aliases).search(f" {normalized} ") is not None
 
 
 def _normalize_location_text(value: object) -> str:
-    text = unicodedata.normalize("NFKD", str(value or "").casefold())
-    text = "".join(character for character in text if not unicodedata.combining(character))
+    text = str(value or "").casefold()
+    if not text.isascii():
+        text = unicodedata.normalize("NFKD", text)
+        text = "".join(character for character in text if not unicodedata.combining(character))
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
 

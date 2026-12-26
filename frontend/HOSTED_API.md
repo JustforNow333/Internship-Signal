@@ -82,8 +82,10 @@ dismissed, closed, and no-longer-matching ones.
 
 `explainMatches({company_id} | {role})` calls `GET /api/match-explanation` for a
 filter choice with no match and returns `{scope, watched, paused,
-recent_openings_enabled, open_postings, matched, dismissed, blocked,
-elsewhere}`. The Matches page offers every watched company and chosen role with
+recent_openings_enabled, listed_window_days, open_postings, matched, dismissed,
+blocked, elsewhere}`. `listed_window_days` here and in `GET /api/taxonomy` is
+`null`, or the number of days within which an older opening the employer's own
+site still lists is also shown. The Matches page offers every watched company and chosen role with
 its count, and keeps search and filters in `sessionStorage` per user ID.
 
 Match objects also carry `listing_freshness` (`null` for a closed listing):
@@ -92,6 +94,15 @@ Match objects also carry `listing_freshness` (`null` for a closed listing):
 card and an explanation in the drawer, treats a missing field as nothing to
 show, and never words a sighting as proof a role is open or a gap as proof it
 closed.
+
+`GET /api/company-recommendations` (signed in) answers
+`{groups: [{role_id, role_label, companies: [{company_id, company,
+industry_label, open_now, new_last_30_days, collection_delayed}], earlier:
+[{company_id, company, postings_last_90_days, collection_delayed}]}]}` for
+unwatched companies.
+Optional `role` (repeated), `level` (repeated), `location` (repeated), `remote`
+and `season` preview unsaved choices, as during setup; nothing is stored and
+nothing is followed. Setup and the Watchlist page show them with tick boxes.
 
 `PATCH` accepts strict-boolean `saved`, `dismissed`, and `applied`, with at
 least one present. `applied=true` stamps server time once and keeps the

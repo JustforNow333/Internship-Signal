@@ -1,5 +1,6 @@
 import { useState } from "react";
 import CompanyCatalog from "./CompanyCatalog.jsx";
+import CompanyRecommendations from "./CompanyRecommendations.jsx";
 import {
   ALERT_FREQUENCIES,
   CAREER_LEVEL_OPTIONS,
@@ -12,7 +13,7 @@ import {
 import EducationFields from "./EducationFields.jsx";
 import RolePicker, { NO_TAXONOMY, selectedTrackIds } from "./RolePicker.jsx";
 import { alertFrequencyLabel, Brand, Toggle } from "./ui.jsx";
-import { toggleSelection } from "./utils.js";
+import { recentOpeningsDescription, toggleSelection } from "./utils.js";
 
 function Progress({ step }) {
   const labels = ["Career stages", "Roles", "Companies", "Alerts"];
@@ -179,10 +180,14 @@ function CompaniesStep({
   companyIds,
   setCompanyIds,
   taxonomy,
+  suggest,
+  suggestKey,
   onBack,
   onNext,
 }) {
   const toggle = (id) => setCompanyIds(toggleSelection(companyIds, id));
+  const selectMany = (ids) =>
+    setCompanyIds([...new Set([...companyIds, ...ids])]);
   return (
     <section
       className="onboarding-card wide"
@@ -196,6 +201,15 @@ function CompaniesStep({
           watchlist—add only the employers you care about.
         </p>
       </div>
+      {suggest && (
+        <CompanyRecommendations
+          load={suggest}
+          requestKey={suggestKey}
+          selectedIds={companyIds}
+          onToggle={toggle}
+          onSelectMany={selectMany}
+        />
+      )}
       <CompanyCatalog
         companies={companies}
         selectedIds={companyIds}
@@ -219,6 +233,7 @@ function CompaniesStep({
 }
 
 function AlertsStep({
+  listedWindowDays,
   preferences,
   setPreferences,
   onBack,
@@ -316,7 +331,7 @@ function AlertsStep({
       <div className="preference-section">
         <Toggle
           label="Include recent openings"
-          description="When you add a company, show its matching openings from the last 90 days on your dashboard and send one catch-up email summarizing them. Some may have been posted before you started watching."
+          description={recentOpeningsDescription(listedWindowDays)}
           checked={preferences.include_recent_openings}
           onChange={(checked) =>
             setPreferences({
@@ -388,11 +403,12 @@ const CATCH_UP_TIMING = {
 
 // Nothing has been emailed yet when setup finishes: the catch-up is queued
 // only for a verified address and only when matching openings exist.
-function catchUpEmailNotice(alertFrequency) {
+function catchUpEmailNotice(alertFrequency, listedWindowDays) {
   const timing = CATCH_UP_TIMING[alertFrequency];
   if (!timing)
     return "Email alerts are paused, so no catch-up email will be sent.";
-  return `If any match, we’ll email you one catch-up summary ${timing} once your email address is verified. After that, alerts cover only newly detected openings.`;
+  const which = listedWindowDays ? "any from the last 90 days match" : "any match";
+  return `If ${which}, we’ll email you one catch-up summary ${timing} once your email address is verified. After that, alerts cover only newly detected openings.`;
 }
 
 function CompleteStep({
@@ -401,6 +417,7 @@ function CompleteStep({
   roleCount,
   alertFrequency,
   includeRecentOpenings,
+  listedWindowDays,
   // Roles that send no email: "all" of the choice, "some" of it, or "".
   silentRoles,
 }) {
@@ -427,8 +444,13 @@ function CompleteStep({
       {includeRecentOpenings && (
         <p>
           Your dashboard may also include matching openings from the last 90
-          days.{" "}
-          {silentRoles !== "all" && catchUpEmailNotice(alertFrequency)}
+          days
+          {listedWindowDays
+            ? `, and older ones (up to ${listedWindowDays} days) that the employer’s own site still lists`
+            : ""}
+          .{" "}
+          {silentRoles !== "all" &&
+            catchUpEmailNotice(alertFrequency, listedWindowDays)}
         </p>
       )}
       <div className="confirmation-summary">
@@ -466,6 +488,7 @@ export default function Onboarding({
   taxonomy = NO_TAXONOMY,
   savePreferences,
   saveWatchlist,
+  suggestCompanies,
 }) {
   const [step, setStep] = useState(1);
   const [roles, setRoles] = useState({ role_ids: [], role_tracks: [] });
@@ -483,6 +506,17 @@ export default function Onboarding({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // The choices so far; locations and season can still change on step 4.
+  const choices = {
+    roles: [
+      ...roles.role_ids,
+      ...(taxonomy.expanded ? roles.role_tracks : []),
+    ],
+    career_levels: preferences.career_levels,
+    preferred_locations: preferences.preferred_locations,
+    include_remote: preferences.include_remote,
+    internship_season: preferences.internship_season,
+  };
 
   const finish = async () => {
     setSaving(true);
@@ -544,6 +578,8 @@ export default function Onboarding({
             taxonomy={taxonomy}
             companyIds={companyIds}
             setCompanyIds={setCompanyIds}
+            suggest={suggestCompanies && (() => suggestCompanies(choices))}
+            suggestKey={JSON.stringify(choices)}
             onBack={() => setStep(2)}
             onNext={() => setStep(4)}
           />
@@ -556,6 +592,7 @@ export default function Onboarding({
             onFinish={finish}
             saving={saving}
             error={error}
+            listedWindowDays={taxonomy.listed_window_days}
           />
         )}
         {step === 5 && (
@@ -565,6 +602,7 @@ export default function Onboarding({
             roleCount={selectedTrackIds(roles).length}
             alertFrequency={preferences.alert_frequency}
             includeRecentOpenings={preferences.include_recent_openings}
+            listedWindowDays={taxonomy.listed_window_days}
             silentRoles={silentRoles(taxonomy, roles)}
           />
         )}

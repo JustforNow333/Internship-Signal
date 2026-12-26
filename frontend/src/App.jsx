@@ -423,6 +423,7 @@ export default function App({ client = hostedApi, initialPath }) {
         taxonomy={resource.data?.taxonomy || onboardingResource.taxonomy}
         savePreferences={savePreferences}
         saveWatchlist={saveWatchlist}
+        suggestCompanies={client.getCompanyRecommendations}
       />
     );
   }
@@ -475,6 +476,7 @@ export default function App({ client = hostedApi, initialPath }) {
               watchlist={data.watchlist}
               saveWatchlist={saveWatchlist}
               requestCompany={client.requestCompany}
+              suggestCompanies={client.getCompanyRecommendations}
               taxonomy={data.taxonomy}
             />
           )}
