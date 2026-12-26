@@ -537,6 +537,19 @@ who follow today's categories as they were:
   never queued, and turning the variable on later does not send it. A match
   through a category the user follows today is emailed as before.
 
+## Openings posted more than 90 days ago
+
+Watching a company shows its matching openings from the last 90 days. Many
+employers keep postings open longer: recruiting for a summer often opens in
+August. `HOSTED_CATCH_UP_LISTED_DAYS` (web and collection; 91 to 365, unset by
+default) also shows an older opening that was posted within that many days and
+that the employer's own site listed in the last 48 hours. It never makes an
+opening "new", so no import alerts for it; it can appear in the one catch-up
+email. It reads `last_direct_seen_at`, which only identity shadow tracking
+writes, so with tracking off it admits nothing extra. Before turning it on,
+change the "from the last 90 days" wording in onboarding and settings. Turning it
+off hides nothing already matched.
+
 Turning the variable off, or rolling back, moves no row stored as `'expanded'`
 into a legacy category: it may have been kept out of one by the title check, and
 moving it back would announce it as new.

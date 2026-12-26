@@ -16,7 +16,7 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy import or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, undefer
 
 from .matching import (
     MatchJob,
@@ -33,7 +33,7 @@ from .models import (
     UserJobMatch,
     UserPreference,
 )
-from .settings import kept_role_tracks, offered_role_tracks
+from .settings import catch_up_listed_days, kept_role_tracks, offered_role_tracks
 
 # Bounds the identifier lists sent in a single statement during large imports.
 CHUNK_SIZE = 500
@@ -43,6 +43,8 @@ CHUNK_SIZE = 500
 # company or change matching preferences, provided the posting is no older than
 # this. It is deliberately a fixed product rule, not a setting.
 RECENT_OPENING_WINDOW_DAYS = 90
+# A few collections: the employer's own site listed the opening this recently.
+STILL_LISTED_WITHIN = timedelta(hours=48)
 
 # Why a matching job may become a new match row. Only a genuinely new opening
 # may notify; a catch-up admission was merely discovered late.
@@ -149,11 +151,32 @@ def admission_kind(
     if not include_recent_openings:
         return None
 
-    return (
-        ADMISSION_CATCH_UP
-        if is_recent_opening(job.posting_date, job.first_seen_at, now=now)
-        else None
-    )
+    # Read only where it can matter: the column is not loaded otherwise.
+    listed = job.last_direct_seen_at if catch_up_listed_days() else None
+    admitted = catch_up_admits(job.posting_date, job.first_seen_at, listed, now=now)
+    return ADMISSION_CATCH_UP if admitted else None
+
+
+def catch_up_admits(
+    posting_date: date | None,
+    first_seen_at: datetime,
+    last_direct_seen_at: datetime | None,
+    *,
+    now: datetime,
+) -> bool:
+    """Whether an opening already posted is shown to someone who starts watching:
+    a recent one, or, where a window is set, an older one that the employer's
+    own site still lists. Never a reason to notify."""
+
+    if is_recent_opening(posting_date, first_seen_at, now=now):
+        return True
+    days = catch_up_listed_days()
+    if days is None or last_direct_seen_at is None:
+        return False
+    if _aware(last_direct_seen_at) < now - STILL_LISTED_WITHIN:
+        return False
+    posted = posting_date or _aware(first_seen_at).date()
+    return posted >= (now - timedelta(days=days)).date()
 
 
 def is_recent_opening(
@@ -553,6 +576,8 @@ def _job_rows(job_ids: Sequence[uuid.UUID], *, include_description: bool):
     deferred = [defer(HostedJob.requirements), defer(HostedJob.source_metadata)]
     if not include_description:
         deferred.append(defer(HostedJob.description))
+    if catch_up_listed_days():
+        deferred.append(undefer(HostedJob.last_direct_seen_at))
     return select(HostedJob).where(HostedJob.id.in_(job_ids)).options(*deferred)
 
 

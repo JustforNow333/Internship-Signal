@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 from internship_signal.domain.roles import current_tracks
 
 from .catch_up import listing_confirmed
-from .match_service import CHUNK_SIZE, in_chosen_roles, is_recent_opening
+from .match_service import CHUNK_SIZE, catch_up_admits, in_chosen_roles
 from .matching import (
     MatchPreferences,
     first_failed_rule,
@@ -161,6 +161,7 @@ def _openings(
             HostedJob.posting_date,
             HostedJob.first_seen_at,
             HostedJob.first_seen_in_backfill,
+            HostedJob.last_direct_seen_at,
             listing_confirmed(now).label("confirmed"),
         ).where(
             HostedJob.company_id.in_(company_ids),
@@ -198,10 +199,9 @@ def _openings(
             continue
         opening = (row.title.casefold(), row.location.casefold())
         confirmed = row.is_open and row.confirmed
-        # Counted only if watching would show it: matching admits an opening
-        # already listed only while it is recent.
-        current = confirmed and is_recent_opening(
-            row.posting_date, row.first_seen_at, now=now
+        # Counted only if watching would show it (``catch_up_admits``).
+        current = confirmed and catch_up_admits(
+            row.posting_date, row.first_seen_at, row.last_direct_seen_at, now=now
         )
         new = current and (
             row.posting_date >= recent.date()

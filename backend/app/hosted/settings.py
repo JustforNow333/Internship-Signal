@@ -236,6 +236,19 @@ def role_track_emails_enabled() -> bool:
     return os.getenv(ROLE_TRACK_EMAILS_ENV, "").strip().casefold() == "on"
 
 
+CATCH_UP_LISTED_DAYS_ENV = "HOSTED_CATCH_UP_LISTED_DAYS"
+
+
+def catch_up_listed_days() -> int | None:
+    """How old an opening may be and still be shown to someone who starts
+    watching, while the employer's own site lists it. Above the 90 days that
+    every recent opening gets, at most a year. Unset or unreadable means none."""
+
+    raw = os.getenv(CATCH_UP_LISTED_DAYS_ENV, "").strip()
+    days = int(raw) if raw.isascii() and raw.isdigit() else 0
+    return days if 90 < days <= 365 else None
+
+
 ROLE_TRACKS_ENV = "HOSTED_ROLE_TRACKS"
 ROLE_TRACKS_REMOVED_ENV = "HOSTED_ROLE_TRACKS_REMOVED"
 
