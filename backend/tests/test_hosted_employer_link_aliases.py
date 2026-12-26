@@ -5,16 +5,17 @@ Rows go through the same analysis and import that a scheduled collection uses.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import inspect as sa_inspect, select
 
 from app.ingest import analyze_rows
 from app.hosted.catalog import CompanyCatalog, PublicCompany
 from app.hosted.database import HostedDatabase
 from app.hosted.job_import import JobImportService
-from app.hosted.models import HostedJob, User, UserJobMatch
+from app.hosted.models import HostedJob, HostedNotificationItem, User, UserCompanyWatch, UserJobMatch, UserPreference
 
 from test_hosted_job_import import MutableClock, clean_job_database, job_postgres_url  # noqa: F401
 
@@ -22,9 +23,16 @@ IBM_OWN = "https://careers.ibm.com/careers/JobDetail?jobId=123456"
 IBM_LISTED = "https://careers.ibm.com/en_US/careers/JobDetail?jobId=123456"
 SIEMENS_OWN = "https://jobs.siemens.com/en_US/externaljobs/JobDetail/526187"
 SIEMENS_LISTED = "https://siemens.avature.net/en_US/externaljobs/JobDetail/526187"
+TIKTOK_ID = "7713951290480806197"
 EMPLOYERS = [
     ("IBM", "ibm", IBM_OWN, IBM_LISTED, "ibm:123456"),
     ("Siemens", "siemens", SIEMENS_OWN, SIEMENS_LISTED, "526187"),
+    ("TikTok", "bytedance_careers", f"https://lifeattiktok.com/position/{TIKTOK_ID}/detail",
+     f"https://lifeattiktok.com/search/{TIKTOK_ID}", f"bytedance_careers:tiktok:{TIKTOK_ID}"),
+    ("AMD", "icims", "https://careers.amd.com/jobs/90305?lang=en-us", "https://careers.amd.com/jobs/90305?icims=1",
+     "careers.amd.com:90305"),
+    ("SIG", "icims", "https://careers.sig.com/jobs/10837?lang=en-us",
+     "https://careers-sig.icims.com/jobs/10837/job?mobile=true&needsRedirect=false", "careers.sig.com:10837"),
 ]
 OWN_TITLE = "Software Developer Intern 2027"
 
@@ -34,7 +42,7 @@ def service(job_postgres_url: str):
     database = HostedDatabase(job_postgres_url)
     catalog = CompanyCatalog(tuple(
         PublicCompany(id=name.lower(), name=name, aliases=(), coverage="direct", selectable=True)
-        for name in ("IBM", "Siemens")
+        for name in [employer[0] for employer in EMPLOYERS]
     ))
     try:
         yield JobImportService(database, catalog, clock=MutableClock()), database
@@ -110,7 +118,10 @@ def test_stored_posting_and_its_mark_survive_later_runs(service, company, adapte
 @pytest.mark.parametrize("company, adapter, own, listed, requisition", EMPLOYERS)
 def test_a_second_opening_with_another_number_is_stored_on_its_own(service, company, adapter, own, listed, requisition):
     importer, database = service
-    other = listed.replace("123456", "123457").replace("526187", "526188")
+    other = listed
+    for number in ("123456", "526187", TIKTOK_ID, "90305", "10837"):
+        other = other.replace(number, str(int(number) + 1))
+    assert other != listed
     collect(importer, [own_row(company, adapter, own, requisition)], 1)
 
     collect(importer, [own_row(company, adapter, own, requisition),
@@ -156,3 +167,69 @@ def test_an_already_stored_duplicate_stays_as_it_is_and_no_third_row_appears(ser
         collect(importer, [direct, listed_row(company, listed)], run)
         assert [row[:5] for row in stored(database)] == [row[:5] for row in both], f"run {run}"
         assert all(row[5] for row in stored(database)), f"run {run}"
+
+
+def watch(database: HostedDatabase, company_id: str) -> uuid.UUID:
+    """A verified user who has watched the employer since before the postings, so each new one is alerted."""
+    since = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with database.session_factory.begin() as db:
+        user = User(email="watch@example.test", normalized_email="watch@example.test", password_hash="x",
+                    email_verified_at=since, is_active=True, created_at=since, updated_at=since)
+        db.add(user)
+        db.flush()
+        db.add_all([
+            UserPreference(user_id=user.id, role_ids=["software_engineering"], preferred_locations=[],
+                           include_remote=True, internship_season="Any season", alert_frequency="as_detected",
+                           globally_paused=False, created_at=since, updated_at=since),
+            UserCompanyWatch(user_id=user.id, company_id=company_id, paused=False, created_at=since, updated_at=since),
+        ])
+        return user.id
+
+
+def alerts(database: HostedDatabase) -> int:
+    with database.session_factory() as db:
+        return len(list(db.scalars(select(HostedNotificationItem.id))))
+
+
+@pytest.mark.parametrize("company, adapter, own, listed, requisition", EMPLOYERS)
+def test_the_own_address_arriving_after_the_list_copy_alerts_nobody_again(service, company, adapter, own, listed, requisition):
+    importer, database = service
+    watch(database, company.lower())
+    collect(importer, [listed_row(company, listed, title=OWN_TITLE, location="Multiple Cities; United States")], 1)
+    assert alerts(database) == 1
+
+    collect(importer, [own_row(company, adapter, own, requisition), listed_row(company, listed)], 2)
+
+    assert len(stored(database)) == 1
+    assert alerts(database) == 1
+
+
+@pytest.mark.parametrize("company, adapter, own, listed, requisition", EMPLOYERS)
+def test_a_copy_already_stored_on_its_own_row_keeps_its_id_and_marks(service, company, adapter, own, listed, requisition):
+    """What production holds for a pair stored twice: both rows stay, with the person's marks, and nobody is re-alerted."""
+    importer, database = service
+    user_id = watch(database, company.lower())
+    collect(importer, [own_row(company, adapter, own, requisition)], 1)
+    [first] = stored(database)
+    with database.session_factory.begin() as db:
+        original = db.get(HostedJob, first[0])
+        kept = {a.key: getattr(original, a.key) for a in sa_inspect(HostedJob).column_attrs
+                if a.key not in ("id", "watcher_job_id", "application_url", "title", "location")}
+        copy = HostedJob(**kept, watcher_job_id="stored-by-the-released-rules", application_url=listed,
+                         title="Software Developer Intern", location="Austin, TX")
+        db.add(copy)
+        db.flush()
+        copy_id = copy.id
+        now = datetime(2026, 8, 2, 13, tzinfo=timezone.utc)
+        db.add(UserJobMatch(user_id=user_id, job_id=copy_id, match_reasons=[], matched_at=now, last_matched_at=now,
+                            saved_at=now, applied_at=now))
+    before, marked, told = stored(database), sorted(marks(database), key=str), alerts(database)
+
+    for run in (2, 3):
+        collect(importer, [own_row(company, adapter, own, requisition), listed_row(company, listed)], run)
+        after = stored(database)
+        assert [row[:2] for row in after] == [row[:2] for row in before], f"run {run}"
+        assert all(row[5] for row in after), f"run {run}"
+
+    assert sorted(marks(database), key=str) == marked
+    assert alerts(database) == told

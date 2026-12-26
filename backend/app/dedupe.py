@@ -461,7 +461,7 @@ def non_specific_posting_urls(rows) -> frozenset[str]:
             non_specific.add(normalized)
         requisition = stable_requisition_key(row)
         if requisition:
-            requisitions_by_url[normalized].add(requisition)
+            requisitions_by_url[normalized].add(_comparable_requisition(requisition))
     non_specific.update(
         url
         for url, requisitions in requisitions_by_url.items()
@@ -538,9 +538,12 @@ def icims_linked(row_url: object, extra: object = None) -> frozenset[tuple[str, 
 
 
 def page_mark(url: str) -> str:
-    """What tells one posting page from another, or ``""``."""
+    """What tells one posting page from another, or ``""``.
 
-    return comparison_url(url) or ":".join(icims_posting(url) or ())
+    Second addresses stay apart here: these marks are part of stored job IDs, and a merged copy's own page is kept.
+    """
+
+    return comparison_url(url, second_addresses=False) or ":".join(icims_posting(url) or ())
 
 
 # One employer's posting pages under a second address, which job lists link. Only comparisons use this; stored links
@@ -576,11 +579,79 @@ def _employer_page(url: str, netloc: str, path: str) -> tuple[str, str]:
     return netloc, path
 
 
+# Further second addresses job lists use for postings an employer's own adapter stores under another one. Each was
+# seen storing one posting twice, and each names a posting by the number the employer's own address carries.
+_SECOND_HOSTS = {
+    "careers-ice.icims.com": "careers.ice.com",
+    "careers-sig.icims.com": "careers.sig.com",
+    "ice.jibeapply.com": "careers.ice.com",
+    "se.jibeapply.com": "careers.se.com",
+}
+# The career sites built on iCIMS that the watched employers' own adapter stores postings under. Their front end adds
+# icims=1 to a posting's address. On any other host that parameter is left as part of the address.
+_ICIMS_CAREER_SITES = frozenset({
+    "careers.amd.com", "careers.docusign.com", "careers.garmin.com", "careers.ice.com", "careers.jhuapl.edu",
+    "careers.rivian.com", "careers.se.com", "careers.sig.com", "githubinc.jibeapply.com", "jobs.aon.com", "jobs.zs.com",
+})
+_PORTAL_PATH = re.compile(r"/jobs/([1-9][0-9]*)(?:/[^/]+)?/job")
+_FRONT_END_PATH = re.compile(r"/jobs/[1-9][0-9]*")
+_TIKTOK_SEARCH_PATH = re.compile(r"/search/([1-9][0-9]*)")
+_BYTEDANCE_SECOND_PATH = re.compile(r"/en/position/([1-9][0-9]*)/detail")
+_FRONT_END_FLAG = [("icims", "1")]
+
+
+def own_address(url: str) -> str:
+    """The employer's own address of a posting linked under a known second one, else ``url`` unchanged."""
+
+    try:
+        raw = urlsplit(str(url or "").strip())
+    except ValueError:
+        return url
+    netloc = raw.netloc.casefold()
+    if raw.scheme.casefold() != "https" or raw.fragment or not netloc:
+        return url
+    # Workday serves a tenant's site under any capitalization of its name.
+    if netloc.endswith(".myworkdayjobs.com"):
+        segments = raw.path.split("/")
+        if "job" not in segments[2:]:
+            return url
+        site = segments.index("job", 2) - 1
+        segments[site] = segments[site].casefold()
+        return urlunsplit((raw.scheme, raw.netloc, "/".join(segments), raw.query, ""))
+    query = [
+        (name, value)
+        for name, value in parse_qsl(raw.query, keep_blank_values=True)
+        if not name.casefold().startswith("utm_")
+        and name.casefold() not in _TRACKING_QUERY_KEYS | _PRESENTATION_QUERY_KEYS
+    ]
+    path = raw.path.rstrip("/")
+    own = _SECOND_HOSTS.get(netloc)
+    if own and netloc.endswith(".icims.com"):
+        portal = _PORTAL_PATH.fullmatch(path)
+        return f"https://{own}/jobs/{portal[1]}" if portal and not query else url
+    flagged = netloc in _ICIMS_CAREER_SITES and query == _FRONT_END_FLAG
+    if _FRONT_END_PATH.fullmatch(path) and (flagged or (own and query in ([], _FRONT_END_FLAG))):
+        return f"https://{own or netloc}{path}"
+    if query:
+        return url
+    if netloc == "lifeattiktok.com" and (number := _TIKTOK_SEARCH_PATH.fullmatch(path)):
+        return f"https://lifeattiktok.com/position/{number[1]}/detail"
+    if netloc == "jobs.bytedance.com" and (number := _BYTEDANCE_SECOND_PATH.fullmatch(path)):
+        return f"https://joinbytedance.com/position/{number[1]}/detail"
+    return url
+
+
 def comparison_url(
-    url: str, *, non_specific_urls: frozenset[str] = frozenset(), aliases: bool = True
+    url: str,
+    *,
+    non_specific_urls: frozenset[str] = frozenset(),
+    aliases: bool = True,
+    second_addresses: bool = True,
 ) -> str:
     """A posting-specific URL without locale, presentation or apply-page parts."""
 
+    if aliases and second_addresses:
+        url = own_address(url)
     key = posting_specific_url_key(
         {"source_url": url}, non_specific_urls=non_specific_urls
     )
@@ -931,7 +1002,7 @@ def posting_match_reason(
 
     same_requisition = (
         bool(first_req)
-        and first_req == second_req
+        and _comparable_requisition(first_req) == _comparable_requisition(second_req)
         # Only one shared posting page can tie unrelated numbers together.
         and not (unrelated_ids and not (first_url and first_url == second_url))
     )
@@ -1084,6 +1155,9 @@ def dedupe(rows, *, include_identity_diagnostics: bool = False):
         by_alias = first_page != second_page and url and url == comparison_url(
             existing.get("source_url", ""), non_specific_urls=non_specific_urls
         )
+        first_req, second_req = stable_requisition_key(existing), requisition
+        if matched_on == "requisition_id" and first_req != second_req:
+            by_alias = by_alias or _comparable_requisition(first_req) == _comparable_requisition(second_req)
         for col in CANONICAL_COLUMNS:
             if by_alias and col in ("company", "title", "location"):
                 continue
@@ -1146,6 +1220,19 @@ def _requisition_key(provider: str, scope: str, native_id: str) -> str:
     if not normalized_provider or not normalized_id:
         return ""
     return f"{normalized_provider}|{normalized_scope}|{normalized_id}"
+
+
+def _comparable_requisition(key: str) -> str:
+    """A requisition key as it compares; stored keys keep their exact form.
+
+    Google has one posting numbering. Its adapter records a number as ``google:<number>``, a link shows it bare.
+    """
+
+    provider, _, rest = key.partition("|")
+    number = rest.partition("|")[2]
+    if provider == "google_careers" or (provider == "google" and number.startswith("google:")):
+        return f"google_careers|{number.removeprefix('google:')}"
+    return key
 
 
 def _without_repost_suffix(requisition: str) -> str:
