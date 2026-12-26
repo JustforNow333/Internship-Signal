@@ -49,11 +49,7 @@ MAX_RECORDS = 20_000
 
 _POSTING_ID = re.compile(r"[1-9][0-9]{0,19}")
 
-_REQUIRED_TEXT_FIELDS = ("position", "category", "availability", "city", "team")
-# A full-time role has no programme dates, and the inventory publishes some
-# with a null duration. Every other posting needs one: it is what matches an
-# internship to the closed-programme overlay.
-_DURATION_OPTIONAL_PREFIX = "Full-Time"
+_REQUIRED_TEXT_FIELDS = ("position", "category", "availability", "city", "team", "duration")
 
 
 class _SnapshotUnstable(SourceSchemaError):
@@ -197,7 +193,6 @@ class JaneStreetSource(SinglePayloadDirectAdapter):
             for field in _REQUIRED_TEXT_FIELDS
         }
         overview = _required_text(record.get("overview"), label="overview")
-        values["duration"] = _duration(record.get("duration"), values["availability"])
 
         closed = (
             values["position"],
@@ -289,13 +284,6 @@ def _compensation(record: Mapping[str, object]) -> str:
     if not low or not high:
         raise SourceSchemaError("jane_street published a one-sided salary range")
     return f"{low} - {high}"
-
-
-def _duration(value: object, availability: str) -> str:
-    blank = value is None or (isinstance(value, str) and not value.strip())
-    if blank and availability.startswith(_DURATION_OPTIONAL_PREFIX):
-        return ""
-    return _required_text(value, label="duration")
 
 
 def _required_text(value: object, *, label: str) -> str:
