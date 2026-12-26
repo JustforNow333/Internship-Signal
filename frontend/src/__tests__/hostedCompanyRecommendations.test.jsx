@@ -62,6 +62,27 @@ describe("suggested companies", () => {
     expect(props.onSelectMany).toHaveBeenCalledWith(["stripe", "bank"]);
   });
 
+  it("keeps the suggestions on screen while asking again", async () => {
+    let answer;
+    const load = vi.fn(() =>
+      load.mock.calls.length === 1
+        ? Promise.resolve({ groups: GROUPS })
+        : new Promise((resolve) => { answer = resolve; }),
+    );
+    const props = { selectedIds: [], onToggle: vi.fn(), onSelectMany: vi.fn(), load };
+    const view = render(<CompanyRecommendations {...props} requestKey="a" />);
+    await screen.findByText("Suggested for your choices");
+
+    view.rerender(<CompanyRecommendations {...props} requestKey="b" />);
+    await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByRole("checkbox", { name: /Stripe/ })).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+
+    answer({ groups: [] });
+    await waitFor(() => expect(screen.queryByText("Suggested for your choices")).toBeNull());
+  });
+
   it("stays quiet when there is nothing to suggest", async () => {
     const load = vi.fn(() => Promise.resolve({ groups: [] }));
     renderSuggestions({ load });
