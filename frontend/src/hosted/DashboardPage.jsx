@@ -6,6 +6,12 @@ import { selectedRoles } from "./RolePicker.jsx";
 import { alertFrequencyLabel, formatScanTime } from "./ui.jsx";
 import { hiddenAsRemoved, newestFirst } from "./utils.js";
 
+function greeting(now) {
+  const hour = now.getHours();
+  if (hour < 12) return "Good morning.";
+  return hour < 18 ? "Good afternoon." : "Good evening.";
+}
+
 export default function DashboardPage({ navigate, data, updateMatch }) {
   const [selectedMatch, setSelectedMatch] = useState(null);
   const [actionError, setActionError] = useState("");
@@ -37,7 +43,7 @@ export default function DashboardPage({ navigate, data, updateMatch }) {
       <div className="page-heading dashboard-heading">
         <div>
           <p className="eyebrow">Your FindSooner dashboard</p>
-          <h1>Good morning.</h1>
+          <h1>{greeting(new Date())}</h1>
           <p>
             Your watchlist is active. New matches are ordered by detection time
             so the freshest openings stay first.

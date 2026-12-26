@@ -208,7 +208,7 @@ export default function App({ client = hostedApi, initialPath }) {
       error: "",
     }));
     try {
-      const [companies, , taxonomy] = await Promise.all([
+      const [companies, me, taxonomy] = await Promise.all([
         client.listCompanies(),
         client.getMe(),
         loadTaxonomy(client),
@@ -216,6 +216,7 @@ export default function App({ client = hostedApi, initialPath }) {
       if (asked !== session.current) return;
       setOnboardingResource({
         status: "ready",
+        userId: me.id,
         companies,
         taxonomy,
         error: "",
@@ -480,6 +481,7 @@ export default function App({ client = hostedApi, initialPath }) {
         savePreferences={savePreferences}
         saveWatchlist={saveWatchlist}
         suggestCompanies={client.getCompanyRecommendations}
+        userId={resource.data?.me.id || onboardingResource.userId}
       />
     );
   }

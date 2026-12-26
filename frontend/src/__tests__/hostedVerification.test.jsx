@@ -182,6 +182,6 @@ describe("login verification gate", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
 
-    await screen.findByRole("heading", { name: /Good morning/i });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
   });
 });

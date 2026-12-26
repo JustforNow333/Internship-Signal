@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import CompanyCatalog from "./CompanyCatalog.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
 import {
@@ -11,6 +11,7 @@ import {
   SEASON_OPTIONS,
 } from "./constants.js";
 import EducationFields from "./EducationFields.jsx";
+import { clearDraft, storedDraft, storeDraft } from "./onboardingDraft.js";
 import RolePicker, { NO_TAXONOMY, selectedTrackIds } from "./RolePicker.jsx";
 import { alertFrequencyLabel, Brand, Toggle } from "./ui.jsx";
 import { recentOpeningsDescription, toggleSelection } from "./utils.js";
@@ -489,10 +490,15 @@ export default function Onboarding({
   savePreferences,
   saveWatchlist,
   suggestCompanies,
+  userId,
 }) {
-  const [step, setStep] = useState(1);
-  const [roles, setRoles] = useState({ role_ids: [], role_tracks: [] });
-  const [companyIds, setCompanyIds] = useState([]);
+  const [draft] = useState(() => storedDraft(userId));
+  const [step, setStep] = useState(draft?.step || 1);
+  const [roles, setRoles] = useState(draft?.roles || { role_ids: [], role_tracks: [] });
+  // Only what is still offered: an employer can be withdrawn between visits.
+  const [companyIds, setCompanyIds] = useState(() =>
+    (draft?.companyIds || []).filter((id) => companies.some((item) => item.id === id)),
+  );
   const [preferences, setPreferences] = useState({
     career_levels: [...DEFAULT_CAREER_LEVELS],
     preferred_locations: ["United States"],
@@ -503,9 +509,14 @@ export default function Onboarding({
     alert_frequency: "as_detected",
     globally_paused: false,
     include_recent_openings: true,
+    ...draft?.preferences,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  useEffect(() => {
+    if (step > 4) clearDraft(userId);
+    else storeDraft(userId, { step, roles, companyIds, preferences });
+  }, [userId, step, roles, companyIds, preferences]);
   // The choices so far; locations and season can still change on step 4.
   const choices = {
     roles: [
