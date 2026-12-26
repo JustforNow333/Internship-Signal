@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { ROLE_OPTIONS } from "./constants.js";
 
 // Grouped role selection for the expanded taxonomy. The families, tracks and
 // labels all come from GET /api/taxonomy; nothing about roles is defined here.
@@ -12,6 +13,20 @@ export function allTracks(taxonomy) {
 // Legacy categories are stored in role_ids, the other tracks in role_tracks.
 export function selectedTrackIds(preferences) {
   return [...(preferences.role_ids || []), ...(preferences.role_tracks || [])];
+}
+
+// The chosen roles with their names: legacy categories by their own, tracks by
+// the stored labels, which are listed in the same order as the ids.
+export function selectedRoles(preferences) {
+  const named = (id) =>
+    ROLE_OPTIONS.find((role) => role.id === id)?.name || id;
+  return [
+    ...(preferences.role_ids || []).map((id) => ({ id, name: named(id) })),
+    ...(preferences.role_tracks || []).map((id, index) => ({
+      id,
+      name: preferences.role_track_labels?.[index] || named(id),
+    })),
+  ];
 }
 
 export function withTracks(preferences, tracks, selected) {
