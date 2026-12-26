@@ -435,6 +435,14 @@ shadow is enabled; without it the answer is `unknown`. At most two extra
 queries per page; no writes. Nothing in matching, ranking, notifications,
 lifecycle, or import reads it (`app/hosted/listing_freshness.py`).
 
+**No longer listed.** Match responses also carry `no_longer_listed`: the job is
+open and its `source_key` has a later successful, complete, non-suspect
+observation, twice over (`catch_up.proven_gone`, the rule catch-up already uses
+on one). A failed,
+partial, unexpectedly empty or unrecorded source proves nothing, however old the
+sighting. It is display only and closes nothing; matches, alerts and stored rows
+are unchanged. One extra query per page.
+
 **Company suggestions (read only).** `GET /api/company-recommendations`
 (`app/hosted/company_recommendations.py`) counts, per chosen role, the distinct
 openings (title and place) each unwatched selectable company would match under

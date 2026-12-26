@@ -34,7 +34,11 @@ from .account_deletion import delete_account
 from .career_level import DEFAULT_CAREER_LEVELS
 from .company_families import open_role_families
 from .company_recommendations import recommend
-from .catch_up import record_watchlist_catch_ups, resolve_user_catch_ups
+from .catch_up import (
+    record_watchlist_catch_ups,
+    removed_listing_ids,
+    resolve_user_catch_ups,
+)
 from .dependencies import (
     CurrentIdentity,
     get_current_identity,
@@ -1643,7 +1647,7 @@ _FRESHNESS_COLUMNS = (
 
 
 def _match_responses(db: Session, rows, now) -> list[MatchResponse]:
-    """Build responses; listing freshness costs at most two queries a page.
+    """Build responses; listing freshness costs at most three queries a page.
 
     It is an extra: if reading it fails, for any reason, the matches and any
     change already saved are still returned, without it.
@@ -1652,6 +1656,7 @@ def _match_responses(db: Session, rows, now) -> list[MatchResponse]:
     responses = [_match_response(match, job) for match, job in rows]
     try:
         described = describe_jobs(db, [job for _match, job in rows], now=now)
+        removed = removed_listing_ids(db, [job.id for _match, job in rows])
     except Exception as exc:
         # The rollback can fail too, on the connection that failed the read.
         with suppress(Exception):
@@ -1662,6 +1667,7 @@ def _match_responses(db: Session, rows, now) -> list[MatchResponse]:
         )
         return responses
     for response, freshness in zip(responses, described):
+        response.no_longer_listed = response.job_id in removed
         if freshness is not None:
             response.listing_freshness = ListingFreshnessResponse(**asdict(freshness))
     return responses

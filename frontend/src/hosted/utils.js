@@ -169,7 +169,19 @@ function timeAgo(instant, now) {
  * the API sends nothing (a closed listing). A sighting is never presented as
  * proof that a role is open, nor a missing one as proof that it closed.
  */
-export function listingFreshnessInfo(value, { now = Date.now() } = {}) {
+export function listingFreshnessInfo(
+  value,
+  { now = Date.now(), removed = false } = {},
+) {
+  if (removed) {
+    return {
+      tone: "stale",
+      summary: "No longer listed by its source",
+      detail:
+        "The list it came from has since been collected in full without it, so it may have been filled or withdrawn. Check the employer’s posting before you apply.",
+      note: null,
+    };
+  }
   if (!value) return null;
   const note = value.employer_check_degraded ? DEGRADED_NOTE : null;
   const unknown = {
@@ -243,3 +255,7 @@ export function recentOpeningsDescription(days) {
     return "When you add a company, show its matching openings from the last 90 days on your dashboard and send one catch-up email summarizing them. Some may have been posted before you started watching.";
   return `When you add a company, show its matching openings from the last 90 days on your dashboard, plus ones posted up to ${days} days ago that the employer’s own site has listed in the last 48 hours. One catch-up email summarizes only the last 90 days. Some may have been posted before you started watching.`;
 }
+
+// A listing its source dropped stays out of the way unless the user marked it.
+export const hiddenAsRemoved = (match) =>
+  Boolean(match.no_longer_listed) && !match.saved && !match.applied_at;

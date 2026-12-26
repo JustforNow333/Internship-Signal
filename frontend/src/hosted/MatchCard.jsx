@@ -24,7 +24,9 @@ export default function MatchCard({
   const deadline = deadlineInfo(match.deadline);
   const applied = appliedDateInfo(match.applied_at);
   const posted = postedDateInfo(match.posting_date);
-  const listing = listingFreshnessInfo(match.listing_freshness);
+  const listing = listingFreshnessInfo(match.listing_freshness, {
+    removed: match.no_longer_listed,
+  });
   return (
     <article
       className={`match-card ${compact ? "compact" : ""}`}
