@@ -16,6 +16,12 @@ carries, so the next sighting of the same posting matches it.
 Stored IDs are never rewritten, and nothing is merged or deleted. A posting that
 cannot take the ID the analysis gave it is inserted under the suffixed ID the
 analysis would give it in a group, so no new kind of ID exists.
+
+The location is part of the ID. A source that only counts places when it cannot
+read a posting's own page ("2 Locations") would so file one posting under two
+IDs. Such a posting, or such a row, is also looked for outside its family, by the
+posting itself: the same page, requisition number and title, and no stated place
+that differs.
 """
 
 from __future__ import annotations
@@ -32,9 +38,12 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from backend.app.dedupe import (
+    _fallback_title,
+    job_id,
     non_specific_posting_urls,
     other_scope,
     posting_identity_key,
+    shared_ids,
 )
 from backend.app.places import locations_share_no_place
 from backend.app.posting_identity import (
@@ -53,7 +62,17 @@ from backend.app.posting_identity import (
 from .identity_shadow import listing_identity
 
 _SUFFIXED = re.compile(r"(?P<family>.+)-[0-9a-f]{64}", re.DOTALL)
+# No location at all, or only how many there are.
+_UNSTATED_LOCATION = re.compile(r"\s*(?:\d+\s+locations?\s*)?", re.IGNORECASE)
+# The locations an ID can have been derived from when a source named no place.
+_COUNTS = ("", "1 Location", *(f"{count} Locations" for count in range(2, 201)))
 _CHUNK = 2000
+
+
+def location_unstated(location: object) -> bool:
+    """Whether a location text names no place."""
+
+    return bool(_UNSTATED_LOCATION.fullmatch(str(location or "")))
 
 
 def family_of(watcher_job_id: str) -> str:
@@ -71,6 +90,8 @@ class Incoming:
     listing: str = ""
     # The evidence a row holds once this posting is stored in it.
     stored: Evidence | None = None
+    title: str = ""
+    company_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -85,6 +106,7 @@ class StoredRow:
     superseded: bool = False
     first_seen_at: datetime | None = None
     last_seen_at: datetime | None = None
+    title: str = ""
 
 
 @dataclass(frozen=True)
@@ -108,11 +130,15 @@ class OwnershipReport:
     # Inserted beside a row of its family that could be neither matched nor
     # ruled out: possible duplicates, kept apart on purpose.
     unproven: int = 0
+    # Applied to the posting's own row outside its family, because one of the
+    # two sightings states no location. Counted in ``rehomed`` as well.
+    joined: int = 0
 
     def summary_line(self) -> str:
         return (
             f"HOSTED-JOB-OWNERSHIP separated={self.separated} "
-            f"rehomed={self.rehomed} unproven={self.unproven}"
+            f"rehomed={self.rehomed} unproven={self.unproven} "
+            f"joined={self.joined}"
         )
 
 
@@ -171,6 +197,8 @@ def incoming_posting(
         or watcher_job_id,
         listing=listing_identity(_row(raw)["extra"]),
         stored=stored,
+        title=str(job.get("title") or ""),
+        company_name=str(raw.get("company") or ""),
     )
 
 
@@ -220,6 +248,48 @@ def verdict(posting: Incoming, row: StoredRow) -> str:
     return result
 
 
+def same_posting_elsewhere(posting: Incoming, row: StoredRow) -> bool:
+    """Whether a row outside the posting's ID family is nevertheless its row.
+
+    Only where a count of places split the ID, and only on the posting itself:
+    one page, a shared posting number, one title and no stated place in
+    disagreement. A count of places is either what one of them states now, or
+    what the row was filed under before its places were learnt.
+    """
+
+    mine, theirs = posting.evidence, row.evidence
+    if not (
+        posting.company_id == row.company_id
+        and mine.url
+        and mine.url == theirs.url
+        and _fallback_title(posting.title) == _fallback_title(row.title)
+        and shared_ids(mine.linked, mine.native, theirs.linked, theirs.native) is True
+        and verdict(posting, row) != DIFFERENT
+    ):
+        return False
+    if location_unstated(mine.location) or location_unstated(theirs.location):
+        return True
+    return _place_names(mine.location) == _place_names(
+        theirs.location
+    ) and _filed_under_a_count(posting, row)
+
+
+def _filed_under_a_count(posting: Incoming, row: StoredRow) -> bool:
+    family = family_of(row.watcher_job_id)
+    return any(
+        job_id({"company": posting.company_name, "title": title, "location": count})
+        == family
+        for title in {posting.title, row.title}
+        for count in _COUNTS
+    )
+
+
+def _place_names(location: str) -> frozenset[str]:
+    return frozenset(
+        " ".join(part.split()).casefold() for part in location.split(";") if part.strip()
+    )
+
+
 def _listings_of_same_feed(posting: Incoming, row: StoredRow) -> set[str]:
     """The listing identities recorded for a row by this posting's job list."""
 
@@ -257,6 +327,25 @@ def plan_placements(
             placed[index] = Placement(row.watcher_job_id, row.id, row.evidence)
             claimed.add(row.id)
 
+    stranded = [index for index in range(len(postings)) if index not in placed]
+    by_number: dict[tuple[str, str], list[StoredRow]] = {}
+    for row in rows:
+        for found in row.evidence.native:
+            by_number.setdefault((row.company_id, found.number), []).append(row)
+    elsewhere = [
+        (_preference(postings[index], row), index, row)
+        for index in stranded
+        for found in postings[index].evidence.native
+        for row in by_number.get((postings[index].company_id, found.number), ())
+        if same_posting_elsewhere(postings[index], row)
+    ]
+    joined = 0
+    for _rank, index, row in sorted(elsewhere, key=lambda item: item[0]):
+        if index not in placed and row.id not in claimed:
+            placed[index] = Placement(row.watcher_job_id, row.id, row.evidence)
+            claimed.add(row.id)
+            joined += 1
+
     used = {row.watcher_job_id for row in rows}
     remaining = sorted(
         (index for index in range(len(postings)) if index not in placed),
@@ -285,7 +374,9 @@ def plan_placements(
     )
     return (
         [placed[index] for index in range(len(postings))],
-        OwnershipReport(separated=separated, rehomed=rehomed, unproven=unproven),
+        OwnershipReport(
+            separated=separated, rehomed=rehomed, unproven=unproven, joined=joined
+        ),
     )
 
 
@@ -348,7 +439,8 @@ def load_rows(
     use_records: bool,
     non_specific_urls: frozenset[str],
 ) -> list[StoredRow]:
-    """Every stored row in the postings' ID families.
+    """Every stored row in the postings' ID families, and, for a posting none of
+    its family can take, the rows elsewhere that may hold it.
 
     With ``use_records`` (identity shadow tracking on), each also carries the
     requisition and listing identities recorded for it. A URL that names no
@@ -371,6 +463,60 @@ def load_rows(
                 chunk,
                 use_records=use_records,
             )
+        )
+    rows = _stored_rows(
+        db, found, use_records=use_records, non_specific_urls=non_specific_urls
+    )
+    return rows + _load_elsewhere(
+        db,
+        postings,
+        rows,
+        use_records=use_records,
+        non_specific_urls=non_specific_urls,
+    )
+
+
+def _load_elsewhere(
+    db: Session,
+    postings: Sequence[Incoming],
+    rows: Sequence[StoredRow],
+    *,
+    use_records: bool,
+    non_specific_urls: frozenset[str],
+) -> list[StoredRow]:
+    """Looked up by company and posting number; ``plan_placements`` decides."""
+
+    families: dict[str, list[StoredRow]] = {}
+    for row in rows:
+        families.setdefault(family_of(row.watcher_job_id), []).append(row)
+    wanted = {
+        (posting.company_id, item.number)
+        for posting in postings
+        if posting.evidence.native
+        and not any(
+            verdict(posting, row) == SAME
+            for row in families.get(family_of(posting.watcher_job_id), ())
+        )
+        for item in posting.evidence.native
+    }
+    if not wanted:
+        return []
+    known = {row.id for row in rows}
+    found = []
+    for chunk in _chunks(sorted(wanted)):
+        found.extend(
+            row
+            for row in _select_rows(
+                db,
+                "company_id = ANY(CAST(:companies AS varchar[])) AND "
+                # Compared as ``source_number`` writes posting numbers.
+                "lower(regexp_replace(source_metadata ->> 'requisition_id', '\\s', '', 'g')) "
+                "= ANY(CAST(:values AS varchar[]))",
+                [number for _company, number in chunk],
+                use_records=use_records,
+                companies=sorted({company for company, _number in chunk}),
+            )
+            if row["id"] not in known
         )
     return _stored_rows(
         db, found, use_records=use_records, non_specific_urls=non_specific_urls
@@ -412,7 +558,12 @@ def unproven_targets(
 
 
 def _select_rows(
-    db: Session, condition: str, values: Sequence, *, use_records: bool
+    db: Session,
+    condition: str,
+    values: Sequence,
+    *,
+    use_records: bool,
+    **parameters: object,
 ) -> list:
     # Lifecycle columns, like the identity tables, are only read with tracking on.
     superseded = "superseded_by_job_id IS NOT NULL" if use_records else "false"
@@ -426,7 +577,7 @@ def _select_rows(
                 "first_seen_at, last_seen_at FROM hosted_jobs "
                 f"WHERE {condition}"
             ),
-            {"values": values},
+            {"values": values, **parameters},
         ).mappings()
     )
 
@@ -468,6 +619,7 @@ def _stored_rows(
             superseded=bool(row["superseded"]),
             first_seen_at=row["first_seen_at"],
             last_seen_at=row["last_seen_at"],
+            title=row["title"] or "",
         )
         for row in found
     ]

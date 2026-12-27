@@ -56,6 +56,7 @@ from .row_ownership import (
     batch_non_specific_urls,
     load_postings,
     load_rows,
+    location_unstated,
     new_watcher_job_id,
     plan_placements,
     unproven_targets,
@@ -730,6 +731,13 @@ class JobImportService:
         values = mapped.business_values()
         if observed_at < existing.last_seen_at:
             raise InvalidImportSource("observation_before_last_seen")
+        # Lifecycle columns are only read with tracking on.
+        if self.identity_shadow and existing.superseded_by_job_id is not None:
+            # Hidden as another row's duplicate: the sighting is recorded, and
+            # nothing reopens or rewrites it.
+            existing.last_seen_at = observed_at
+            existing.updated_at = observed_at
+            return "unchanged", existing.id
         if _is_backstop_over_direct(existing, mapped):
             return self._observe_backstop_of_direct(db, existing, mapped, observed_at)
         stored_as_legacy = existing.role_id != EXPANDED_ROLE_ID
@@ -738,6 +746,7 @@ class JobImportService:
             # legacy rules no longer place leaves the stored posting alone.
             return "unchanged", existing.id
         _keep_identity(existing, mapped, values)
+        _keep_stated_location(existing, values)
         if not stored_as_legacy and mapped.role_id != EXPANDED_ROLE_ID:
             # Without the taxonomy this is the first time the posting could be
             # stored, so for legacy categories it is first seen now. For the
@@ -975,6 +984,14 @@ def _keep_identity(
         metadata = dict(incoming)
     _keep_icims_copies(stored, str(values["application_url"] or ""), metadata)
     values["source_metadata"] = metadata
+
+
+def _keep_stated_location(existing: HostedJob, values: dict[str, object]) -> None:
+    """A sighting that only counts places does not replace places already named."""
+
+    if location_unstated(values["location"]) and not location_unstated(existing.location):
+        values["location"] = existing.location
+        values["remote_status"] = values["remote_status"] or existing.remote_status
 
 
 def _keep_icims_copies(
