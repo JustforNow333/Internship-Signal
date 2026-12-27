@@ -457,6 +457,9 @@ into a general utility module.
 - A counted location ("2 Locations", or none) is not a place. It may join rows
   across ID families only on the same page, requisition number and title; it
   never replaces stated places, and two rows already stored stay two rows.
+- A direct iCIMS portal number is one posting, edited in place: its only
+  listing in a collection updates the row on the same page whatever the title
+  and location now say. No other source gets this.
 - Every registered direct adapter is named in `source_metadata`; only the
   notification guard's `PROOF_ADAPTERS` prove anything, and only a sent alert
   may withhold, when its row's recorded identities, compared inside provider and

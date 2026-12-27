@@ -30,6 +30,7 @@ import hashlib
 import itertools
 import re
 import uuid
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -248,13 +249,25 @@ def verdict(posting: Incoming, row: StoredRow) -> str:
     return result
 
 
-def same_posting_elsewhere(posting: Incoming, row: StoredRow) -> bool:
+def _icims_numbers(posting: Incoming) -> set[tuple[str, str]]:
+    return {
+        (posting.company_id, item.number)
+        for item in posting.evidence.native
+        if item.adapter == "icims"
+    }
+
+
+def same_posting_elsewhere(
+    posting: Incoming, row: StoredRow, listed: Mapping[tuple[str, str], int]
+) -> bool:
     """Whether a row outside the posting's ID family is nevertheless its row.
 
-    Only where a count of places split the ID, and only on the posting itself:
-    one page, a shared posting number, one title and no stated place in
-    disagreement. A count of places is either what one of them states now, or
-    what the row was filed under before its places were learnt.
+    It takes the posting itself: one page and a shared posting number. An iCIMS
+    portal gives a number to one posting and edits it in place, so for the only
+    listing of that number in a collection (``listed``) that is enough, whatever
+    its title and location now say. Otherwise only a count of places may have
+    split the ID: one title and no stated place in disagreement, the count being
+    what one of them states now or what the row was filed under before.
     """
 
     mine, theirs = posting.evidence, row.evidence
@@ -262,10 +275,13 @@ def same_posting_elsewhere(posting: Incoming, row: StoredRow) -> bool:
         posting.company_id == row.company_id
         and mine.url
         and mine.url == theirs.url
-        and _fallback_title(posting.title) == _fallback_title(row.title)
         and shared_ids(mine.linked, mine.native, theirs.linked, theirs.native) is True
         and verdict(posting, row) != DIFFERENT
     ):
+        return False
+    if any(listed[number] == 1 for number in _icims_numbers(posting)):
+        return True
+    if _fallback_title(posting.title) != _fallback_title(row.title):
         return False
     if location_unstated(mine.location) or location_unstated(theirs.location):
         return True
@@ -328,6 +344,9 @@ def plan_placements(
             claimed.add(row.id)
 
     stranded = [index for index in range(len(postings)) if index not in placed]
+    listed = Counter(
+        number for posting in postings for number in _icims_numbers(posting)
+    )
     by_number: dict[tuple[str, str], list[StoredRow]] = {}
     for row in rows:
         for found in row.evidence.native:
@@ -337,7 +356,7 @@ def plan_placements(
         for index in stranded
         for found in postings[index].evidence.native
         for row in by_number.get((postings[index].company_id, found.number), ())
-        if same_posting_elsewhere(postings[index], row)
+        if same_posting_elsewhere(postings[index], row, listed)
     ]
     joined = 0
     for _rank, index, row in sorted(elsewhere, key=lambda item: item[0]):
