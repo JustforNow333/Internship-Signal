@@ -413,7 +413,9 @@ into a general utility module.
   foreign country/region evidence yields `outside_us`; ambiguous text passes.
   Prefer already-collected structured country/location metadata over
   free-form text, keep city-only evidence ambiguous, and preserve diagnostic
-  evidence. Location eligibility must not change backend fit scores, actions,
+  evidence. The one exception: a location field made only of listed foreign
+  cities (and qualifiers that cannot be a US place) is `outside_us`; any
+  unrecognised part, including a US state code, leaves it ambiguous. Location eligibility must not change backend fit scores, actions,
   or roles.
 - Graduate/advanced-degree internships are excluded from digests with
   `watcher_eligible=false` and `fit_score=0`.
