@@ -79,6 +79,17 @@ NOT_PROVABLY_FOREIGN = [
     "Remote",
     "Hybrid",
     "",
+    # US towns of the same name, written without a comma.
+    "Toronto OH",
+    "OH - Toronto",
+    "Toronto - Ohio",
+    "Rotterdam NY",
+    "Rotterdam - New York",
+    # "Remote" beside a foreign city may be an offer to work from the US.
+    "London; Remote",
+    "Remote, London",
+    "Toronto / Remote",
+    "Dublin OR Remote",
 ]
 
 

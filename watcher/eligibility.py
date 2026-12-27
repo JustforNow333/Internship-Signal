@@ -408,11 +408,15 @@ _NEUTRAL_LOCATION_PARTS = frozenset(
         "ontario",
         "qc",
         "quebec",
-        "remote",
         "slaskie",
         "unknown",
     }
 )
+# Listed cities that may sit inside a longer part yet also name a US town.
+_US_NAMESAKE_STATES = {
+    "rotterdam": re.compile(r"\bNY\b|(?i:\bnew york\b)"),
+    "toronto": re.compile(r"\b(?:IA|KS|OH|SD)\b|(?i:\b(?:iowa|kansas|ohio|south dakota)\b)"),
+}
 _US_STATE_CODES = frozenset(
     """
 AK AL AR AZ CA CO CT DC DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI MN MO MS
@@ -961,6 +965,11 @@ def _is_foreign_city(part: str) -> bool:
     if part.strip() in _FOREIGN_CITIES_NON_LATIN:
         return True
     normalized = _normalize_location_text(part)
+    if any(
+        _contains_alias(normalized, frozenset({city})) and state.search(part)
+        for city, state in _US_NAMESAKE_STATES.items()
+    ):
+        return False
     return (
         _contains_alias(normalized, _FOREIGN_CITIES)
         # "CORK 01" is an office number after the city.
