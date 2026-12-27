@@ -25,6 +25,7 @@ from app.hosted.models import (
     UnsupportedCompanyRequest,
     User,
 )
+from app.hosted.request_limits import RequestLimits
 from app.hosted.router import forgot_password, reset_password
 from app.hosted.schemas import (
     CompanyRequestInput,
@@ -267,6 +268,7 @@ def test_forgot_password_defers_mail_delivery_until_after_response_work() -> Non
     services = SimpleNamespace(
         clock=lambda: now,
         mailer=mailer,
+        request_limits=RequestLimits(),
         settings=SimpleNamespace(
             password_reset_token_lifetime_seconds=3600,
             public_frontend_url="https://app.example.com",
@@ -541,8 +543,9 @@ def test_company_requests_ignore_browser_simple_cross_site_posts(
     sqlite_hosted, content_type, body
 ) -> None:
     """A cross-site page can send only CORS-safelisted content types (or none,
-    from a Blob) without a preflight. The body is not parsed as JSON for any of
-    them, so a credentialed simple POST creates no company request."""
+    from a Blob) without a preflight. Its ``Origin`` is refused, and the body
+    is not parsed as JSON for any of those types even without one, so a
+    credentialed simple POST creates no company request."""
 
     client, services = sqlite_hosted
     _signup(client)
@@ -552,9 +555,13 @@ def test_company_requests_ignore_browser_simple_cross_site_posts(
         with services.database.session_factory() as db:
             return db.query(UnsupportedCompanyRequest).count()
 
-    headers = {"Origin": ATTACKER_ORIGIN}
-    if content_type is not None:
-        headers["Content-Type"] = content_type
+    headers = {} if content_type is None else {"Content-Type": content_type}
+    cross_site = client.post(
+        "/api/company-requests",
+        content=body,
+        headers={**headers, "Origin": ATTACKER_ORIGIN},
+    )
+    assert cross_site.status_code == 403
     response = client.post("/api/company-requests", content=body, headers=headers)
 
     assert response.status_code == 422

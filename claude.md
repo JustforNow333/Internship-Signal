@@ -401,3 +401,17 @@
   (`monitoring.reader_role`); email and heartbeat need approval.
 - The monitor claims recovery only for what it saw recover: not for regrouped,
   unchecked or suspended sources. Undelivered problems stay owed.
+- API responses and the built site carry browser security headers
+  (`app/main.py`, `frontend/securityHeaders.js`); a new external origin needs a
+  CSP change, and API docs are off on Railway.
+- Account mail is capped service-wide and per visitor
+  (`hosted/request_limits.py`); cookie-authenticated writes refuse a foreign
+  `Origin`.
+- The hosted frontend keeps no account state after sign-out or an account
+  change (`forgetAccount`); emailed link tokens leave the address bar.
+- The frontend web server does not log request addresses (emailed links carry
+  one-time tokens).
+- `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any
+  change to what is stored, who processes it or how long it is kept.
+- A non-superuser application role is available (`app.hosted.app_role`);
+  switching a service to it is a separately approved production step.

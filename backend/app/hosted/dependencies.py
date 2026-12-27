@@ -38,6 +38,41 @@ def get_services(request: Request) -> HostedServices:
     return request.app.state.hosted_services
 
 
+# Set by Cloudflare on every request it forwards.
+VISITOR_ADDRESS_HEADER = "cf-connecting-ip"
+TOO_MANY_REQUESTS_DETAIL = "Too many requests right now. Please try again later."
+
+
+def too_many_requests(retry_after: int) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail=TOO_MANY_REQUESTS_DETAIL,
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
+def limit_visitor(
+    request: Request, services: HostedServices = Depends(get_services)
+) -> None:
+    """One visitor may ask for account mail only so often."""
+
+    wait = services.request_limits.admit_address(
+        request.headers.get(VISITOR_ADDRESS_HEADER)
+    )
+    if wait:
+        raise too_many_requests(wait)
+
+
+def require_mail_capacity(services: HostedServices) -> None:
+    """Refuse while the service-wide account-mail ceiling is reached. The
+    answer depends on nothing in the request, so it says nothing about an
+    address."""
+
+    wait = services.request_limits.mail_retry_after()
+    if wait:
+        raise too_many_requests(wait)
+
+
 def get_db(
     services: HostedServices = Depends(get_services),
 ) -> Generator[Session, None, None]:
@@ -115,10 +150,30 @@ def require_trusted_origin(
     """
 
     if not is_trusted_origin(request, services):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This request could not be verified. Reload the page and try again.",
-        )
+        raise _unverified_request()
+
+
+def _unverified_request() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="This request could not be verified. Reload the page and try again.",
+    )
+
+
+def refuse_foreign_origin(
+    request: Request,
+    services: HostedServices = Depends(get_services),
+) -> None:
+    """Refuse a write sent by a page that is not a configured frontend.
+
+    CORS preflight already stops another site from sending these JSON requests;
+    this does not depend on how the body is parsed. A request without
+    ``Origin`` did not come from a page on another site.
+    """
+
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in services.settings.allowed_frontend_origins:
+        raise _unverified_request()
 
 
 def get_current_identity(

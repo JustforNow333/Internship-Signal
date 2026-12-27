@@ -201,6 +201,9 @@ export default function LandingPage({ navigate }) {
         <Brand navigate={navigate} compact />
         <p>Early signals for new job openings.</p>
         <p>Coverage is limited to supported companies.</p>
+        <RouteLink navigate={navigate} to="/privacy">
+          Privacy
+        </RouteLink>
       </footer>
     </div>
   );

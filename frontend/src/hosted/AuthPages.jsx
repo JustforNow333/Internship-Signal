@@ -151,7 +151,10 @@ export function SignupPage({ navigate, client, onSignup }) {
         </button>
         <p className="form-terms">
           By creating an account, you agree to receive the alerts you configure.
-          You can pause or unsubscribe at any time.
+          You can pause or unsubscribe at any time.{" "}
+          <RouteLink navigate={navigate} to="/privacy">
+            Privacy
+          </RouteLink>
         </p>
       </form>
     </AuthLayout>

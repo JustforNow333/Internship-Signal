@@ -65,6 +65,8 @@
 - Save and dismiss are independent states; dismissing never clears a save.
 - Live frontend mode calls the real endpoints; mock mode keeps working and must
   display the demo-data banner, which live mode must never show.
+- Emailed links carry a one-time token in the address: the frontend web server
+  keeps `--no-request-logging` so tokens never reach its logs.
 
 ## Hosted notification delivery (Phase 3A)
 
@@ -105,6 +107,34 @@
   (exact `Origin` plus `X-FindSooner-CSRF`) and password checks, by deleting
   the `hosted_users` row. Every new account-owned table must reach
   `hosted_users` through `ON DELETE CASCADE`; shared job tables must not.
+
+## Browser security headers
+
+- Every API response carries nosniff, frame denial and no-referrer, plus a
+  deny-all CSP and no-store under `/api/`; HSTS follows
+  `HOSTED_SECURE_COOKIES`, and API docs are off on Railway.
+- The built site's headers come from `frontend/securityHeaders.js`
+  (`dist/serve.json`). Loading anything from a new origin needs a CSP change
+  there; inline scripts and style attributes are refused.
+## Anonymous and cross-site requests
+
+- Every request that sends account mail passes `hosted/request_limits.py`: a
+  service-wide mail ceiling, plus a per-visitor limit keyed on a digest of
+  `CF-Connecting-IP`. Never store or log the address.
+- A route that writes with the session cookie uses `refuse_foreign_origin`;
+  destructive ones use `require_trusted_origin`.
+## Shared browsers
+
+- Signing out, deleting, a 401, signing in and an account change in another tab
+  all go through `forgetAccount` in `frontend/src/App.jsx`. New account state or
+  browser storage must be cleared there, and late answers for an earlier account
+  dropped (`session`).
+- Emailed link tokens leave the address bar once read.
+## Database roles
+
+- `python -m app.hosted.app_role` makes `findsooner_app` (not a superuser) own
+  the schema, so services and migrations can sign in as it. Switching a
+  service's database URL is a separately approved production step.
 
 ## Required every prompt
 
@@ -750,3 +780,5 @@ git status --short --ignored
   and emails only with `--deliver email`. Email and heartbeat need approval.
 - The monitor claims recovery only for what it saw recover: not for regrouped,
   unchecked or suspended sources. Undelivered problems stay owed.
+- `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any
+  change to what is stored, who processes it or how long it is kept.

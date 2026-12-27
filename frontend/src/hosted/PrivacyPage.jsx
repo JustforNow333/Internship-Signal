@@ -1,0 +1,85 @@
+import { Brand, RouteLink } from "./ui.jsx";
+
+// Keep this page true: change it in the same release that changes what is
+// stored, who processes it or how long it is kept.
+export default function PrivacyPage({ navigate }) {
+  const contact = import.meta.env.VITE_CONTACT_EMAIL;
+  return (
+    <div className="auth-page">
+      <header className="auth-header">
+        <Brand navigate={navigate} />
+      </header>
+      <main className="auth-main">
+        <article className="auth-card privacy-card">
+          <p className="eyebrow">Privacy</p>
+          <h1>How FindSooner handles your data</h1>
+
+          <h2>What we store</h2>
+          <ul>
+            <li>
+              Your email address, and a one-way hash of your password. We never
+              store the password itself.
+            </li>
+            <li>
+              Your choices: roles, career stages, locations, season, alert
+              frequency and, if you give them, your education level and class
+              standing.
+            </li>
+            <li>
+              The companies you follow and any company you ask us to add.
+            </li>
+            <li>
+              Your matches and what you do with them: saved, applied (with the
+              date) and dismissed.
+            </li>
+            <li>A record of the alert emails sent to you.</li>
+            <li>
+              Sign-in records, and short-lived counters that limit repeated
+              sign-in and email attempts.
+            </li>
+          </ul>
+
+          <h2>Cookies and tracking</h2>
+          <p>
+            We set a sign-in cookie and a cookie that remembers this browser, so
+            that someone else’s failed attempts do not lock you out. Your
+            browser also remembers your filters. We use no advertising or
+            third-party analytics cookies.
+          </p>
+
+          <h2>Who else handles it</h2>
+          <p>
+            Railway hosts the service and database, Cloudflare carries web
+            traffic and Resend delivers email. They keep technical logs, such as
+            IP addresses and request times, under their own retention rules. We
+            do not sell your data or send it to employers. An application link
+            takes you to the employer’s own site, where its policy applies.
+          </p>
+          <p>
+            The person who runs FindSooner can access the database to operate
+            and repair the service. We count totals, such as how many accounts
+            finished setup, to improve the product.
+          </p>
+
+          <h2>Keeping and deleting it</h2>
+          <p>
+            We keep your data while your account exists. Delete account, in
+            Settings, removes your account, choices, watchlist, matches and
+            alert history from the live database at once. Backup copies made
+            before then may still hold it until those backups are removed.
+          </p>
+          {contact && (
+            <p>
+              Questions: <a href={`mailto:${contact}`}>{contact}</a>
+            </p>
+          )}
+          <p>
+            <RouteLink navigate={navigate} to="/">
+              Back to FindSooner
+            </RouteLink>
+          </p>
+        </article>
+      </main>
+    </div>
+  );
+}

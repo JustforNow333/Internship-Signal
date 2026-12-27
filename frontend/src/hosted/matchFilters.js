@@ -24,8 +24,20 @@ export const hasRole = (match, role) =>
 export const countWhere = (matches, test) =>
   matches.reduce((total, match) => total + (test(match) ? 1 : 0), 0);
 
-// Remembered for this browser tab only, and separately for each account.
-const storageKey = (userId) => `findsooner.match-filters.${userId}`;
+// Remembered for this browser tab only, separately for each account, and only
+// while that account is signed in.
+const STORAGE_PREFIX = "findsooner.match-filters.";
+const storageKey = (userId) => `${STORAGE_PREFIX}${userId}`;
+
+export function clearStoredFilters() {
+  try {
+    Object.keys(window.sessionStorage)
+      .filter((key) => key.startsWith(STORAGE_PREFIX))
+      .forEach((key) => window.sessionStorage.removeItem(key));
+  } catch {
+    // Blocked storage holds nothing to clear.
+  }
+}
 
 export function storedFilters(userId) {
   if (!userId) return DEFAULT_FILTERS;

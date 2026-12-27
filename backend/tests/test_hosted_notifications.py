@@ -43,7 +43,7 @@ from app.hosted.notification_worker import NotificationDeliveryWorker
 from app.hosted.security import hash_password
 from app.hosted.snapshot_jobs import replay_snapshot_jobs, snapshot_sha256
 from psycopg import sql
-from sqlalchemy import func, inspect, select, text
+from sqlalchemy import func, inspect, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 
@@ -2365,3 +2365,51 @@ def test_an_alert_on_time_still_carries_a_posting_marked_applied(
 
     assert worker(database, clock, transport).run().sent == 1
     assert final_job()["title"] in transport.messages[0].text
+
+
+def test_each_alert_carries_only_its_own_recipients_postings_and_address(
+    database, clock
+) -> None:
+    catalog = CompanyCatalog(
+        tuple(
+            PublicCompany(
+                id=company_id,
+                name=name,
+                aliases=(),
+                coverage="direct",
+                selectable=True,
+            )
+            for company_id, name in (("stripe", "Stripe"), ("databricks", "Databricks"))
+        )
+    )
+    with database.session_factory.begin() as db:
+        create_user(db, clock(), "first@example.com")
+        second = create_user(db, clock(), "second@example.com")
+        db.flush()
+        db.execute(
+            update(UserCompanyWatch)
+            .where(UserCompanyWatch.user_id == second)
+            .values(company_id="databricks")
+        )
+    import_jobs(
+        database,
+        catalog,
+        clock,
+        [final_job(1), final_job(2, company="Databricks")],
+        "a",
+    )
+    transport = RecordingTransport()
+    assert worker(database, clock, transport).run().sent == 2
+
+    sent = {message.recipient: message for message in transport.messages}
+    assert set(sent) == {"first@example.com", "second@example.com"}
+    for address, mine, theirs, other in (
+        ("first@example.com", "Intern 1", "Intern 2", "second@example.com"),
+        ("second@example.com", "Intern 2", "Intern 1", "first@example.com"),
+    ):
+        whole = "\n".join(
+            (sent[address].subject, sent[address].text, sent[address].html)
+        )
+        assert mine in whole
+        assert theirs not in whole
+        assert other not in whole

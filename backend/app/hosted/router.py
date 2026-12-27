@@ -46,6 +46,9 @@ from .dependencies import (
     get_db,
     get_services,
     is_trusted_origin,
+    limit_visitor,
+    refuse_foreign_origin,
+    require_mail_capacity,
     require_trusted_origin,
 )
 from .listing_freshness import delayed_companies, describe_jobs
@@ -299,6 +302,8 @@ def _deliver_reset(recipient: str, raw_token: str, services: HostedServices) -> 
 
 
 def _send(services: HostedServices, message, failure: str) -> bool:
+    # Counted on the attempt: the provider's quota counts what reaches it.
+    services.request_limits.record_mail()
     delivered = False
     try:
         delivered = bool(services.mailer.send(message))
@@ -364,6 +369,7 @@ def _hash_with_permit(password: str) -> str:
     "/auth/signup",
     response_model=AuthResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(limit_visitor)],
 )
 def signup(
     payload: AuthCredentials,
@@ -371,6 +377,7 @@ def signup(
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> AuthResponse:
+    require_mail_capacity(services)
     email, email_key = normalized_email(payload.email)
     verify_key = auth_email_limits.email_limit_key(
         services.settings.auth_throttle_key, "verify", email_key
@@ -826,13 +833,18 @@ def _issue_locked_recovery_token(
     return recipient, raw_token
 
 
-@router.post("/auth/forgot-password", response_model=AcceptedResponse)
+@router.post(
+    "/auth/forgot-password",
+    response_model=AcceptedResponse,
+    dependencies=[Depends(limit_visitor)],
+)
 def forgot_password(
     payload: EmailRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> AcceptedResponse:
+    require_mail_capacity(services)
     _, email_key = normalized_email(payload.email)
     limit_key = auth_email_limits.email_limit_key(
         services.settings.auth_throttle_key, "reset", email_key
@@ -961,13 +973,18 @@ def reset_password(
     return AcceptedResponse()
 
 
-@router.post("/auth/resend-verification", response_model=AcceptedResponse)
+@router.post(
+    "/auth/resend-verification",
+    response_model=AcceptedResponse,
+    dependencies=[Depends(limit_visitor)],
+)
 def resend_verification(
     payload: EmailRequest,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> AcceptedResponse:
+    require_mail_capacity(services)
     _, email_key = normalized_email(payload.email)
     limit_key = auth_email_limits.email_limit_key(
         services.settings.auth_throttle_key, "verify", email_key
@@ -1460,7 +1477,11 @@ def get_preferences(
     return _preferences_response(preferences)
 
 
-@router.put("/preferences", response_model=PreferencesResponse)
+@router.put(
+    "/preferences",
+    response_model=PreferencesResponse,
+    dependencies=[Depends(refuse_foreign_origin)],
+)
 def put_preferences(
     payload: PreferencesUpdate,
     identity: CurrentIdentity = Depends(get_current_identity),
@@ -1553,7 +1574,11 @@ def get_watchlist(
     return [_watch_response(watch) for watch in watches]
 
 
-@router.put("/watchlist", response_model=list[CompanyWatchResponse])
+@router.put(
+    "/watchlist",
+    response_model=list[CompanyWatchResponse],
+    dependencies=[Depends(refuse_foreign_origin)],
+)
 def put_watchlist(
     payload: WatchlistUpdate,
     identity: CurrentIdentity = Depends(get_current_identity),
@@ -1831,7 +1856,11 @@ def get_match(
     return _match_responses(db, [row], services.clock())[0]
 
 
-@router.patch("/matches/{match_id}", response_model=MatchResponse)
+@router.patch(
+    "/matches/{match_id}",
+    response_model=MatchResponse,
+    dependencies=[Depends(refuse_foreign_origin)],
+)
 def update_match(
     match_id: uuid.UUID,
     payload: MatchUpdate,
@@ -1870,6 +1899,7 @@ def update_match(
     "/company-requests",
     response_model=CompanyRequestResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(refuse_foreign_origin)],
 )
 def request_company(
     payload: CompanyRequestInput,

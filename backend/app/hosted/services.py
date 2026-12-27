@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from .catalog import CompanyCatalog
 from .database import HostedDatabase
 from .mailer import Mailer, configured_mailer
+from .request_limits import RequestLimits
 from .settings import HostedSettings
 
 
@@ -29,6 +30,15 @@ class HostedServices:
     # Last read of which employers' sources cannot be believed, and when.
     company_health: tuple[datetime, frozenset[str]] | None = None
     company_families: tuple[datetime, dict[str, tuple[str, ...]]] | None = None
+    # In-memory limits on anonymous requests that send account mail.
+    request_limits: RequestLimits | None = None
+
+    def __post_init__(self) -> None:
+        if self.request_limits is None:
+            self.request_limits = RequestLimits(
+                mail_per_hour=self.settings.account_mail_per_hour,
+                mail_per_day=self.settings.account_mail_per_day,
+            )
 
     @classmethod
     def build(
