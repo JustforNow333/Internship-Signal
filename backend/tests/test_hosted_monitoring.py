@@ -7,13 +7,14 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 
 from app.hosted.models import (
     HostedJobImportRun,
     HostedNotificationBatch,
     HostedNotificationItem,
     HostedSourceObservation,
+    UserPreference,
 )
 from app.hosted.monitoring import __main__ as cli
 from app.hosted.monitoring import checks
@@ -33,6 +34,7 @@ from tests.test_hosted_notifications import (  # noqa: F401 - pytest fixtures
     notification_postgres_url,
     worker,
 )
+from tests.test_hosted_posting_ownership import add_user, collect, posting, workday_url
 
 
 NOW = datetime(2026, 12, 23, 18, 50, tzinfo=timezone.utc)
@@ -1070,3 +1072,42 @@ def test_an_active_match_on_a_long_closed_job_is_noticed(database, catalog, cloc
 
     assert "matches.closed_job" in monitor.open()
     assert "one@example.com" not in monitor.sent[-1][1]
+
+
+# --- Task 019: repeat alerts ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "second, expected",
+    [
+        ({"location": "Boston, Massachusetts"}, 1),
+        ({"location": "Boston, Massachusetts", "url": workday_url("R1001") + "/2"}, 0),
+        ({"requisition": "R2002", "location": "Boston, Massachusetts"}, 0),
+    ],
+    ids=["same page and number", "another page", "another number"],
+)
+def test_a_second_alert_for_one_page_and_number_is_reported(
+    database, catalog, clock, second, expected
+) -> None:
+    """Volume cannot tell a backlog from a duplicate; this can."""
+
+    user_id = add_user(database, clock)
+    with database.session_factory.begin() as db:
+        db.execute(
+            update(UserPreference)
+            .where(UserPreference.user_id == user_id)
+            .values(preferred_locations=[])
+        )
+    first = {"requisition": "R1001", "location": "Austin, Texas"}
+    url = workday_url("R1001")
+    for values in (first, {"requisition": "R1001", "url": url, **second}):
+        collect(database, catalog, clock, [posting(values.pop("requisition"), **{"url": url, **values})])
+
+    with database.session_factory() as db:
+        found = [
+            finding
+            for finding in checks.notifications(db, clock(), Limits(), {})
+            if finding.key == "notifications.repeat"
+        ]
+
+    assert [finding.magnitude for finding in found] == ([expected] if expected else [])

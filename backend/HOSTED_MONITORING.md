@@ -24,6 +24,7 @@ PYTHONPATH=.:backend python -m app.hosted.monitoring --state /data/monitor.json
 | Delivery failures | `notifications.undelivered` `.attempts` | failed or uncertain batches and attempts in 24 h |
 | Email quota | `notifications.quota` | alerts are waiting for the provider's daily or monthly quota. Silent until the worker records quota refusals (the quota change); before that a refused send appears under delivery failures |
 | Alert burst | `notifications.burst` | one import created over 40 alerts in the last day, which is how repeated postings showed on 2026-12-25 |
+| Repeat alerts | `notifications.repeat` | in 24 h, an alert for a page and posting number the same user was already alerted about, on another row: duplication, however small the volume |
 | Unexpected suppression | `suppression.missing_item` | a new opening matched an eligible user and has no notification item |
 | Locks and deadlocks | `database.deadlocks` `.blocked` `.idle_transaction` `.unreachable` | any new deadlock; a lock wait over 60 s; a transaction idle over 30 min |
 | Database size | `database.growth` | 30% in about a week |
@@ -204,9 +205,10 @@ next runs (`monitor.gap`).
 
 ## At activation
 
-The first look reports everything already wrong in one message. Acknowledge the
-known problems (`--ack KEY` or `HOSTED_MONITOR_ACKNOWLEDGED`) so that only new
-ones repeat.
+The first look with `--deliver email` sends everything still open in one
+message, including what earlier print-only looks had logged: printing is not
+telling. A problem listed in `HOSTED_MONITOR_ACKNOWLEDGED` is left out, so
+list the known ones first. Acknowledge later ones the same way.
 
 ## Limits
 
