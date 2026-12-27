@@ -18,6 +18,7 @@ import { NO_TAXONOMY } from "./hosted/RolePicker.jsx";
 import SettingsPage from "./hosted/SettingsPage.jsx";
 import WatchlistPage from "./hosted/WatchlistPage.jsx";
 import { clearStoredFilters } from "./hosted/matchFilters.js";
+import { clearAllDrafts } from "./hosted/onboardingDraft.js";
 import { AsyncPanel, freshnessFor } from "./hosted/ui.jsx";
 
 const APP_ROUTES = new Set([
@@ -120,6 +121,7 @@ export default function App({ client = hostedApi, initialPath }) {
   const forgetAccount = useCallback(() => {
     session.current += 1;
     clearStoredFilters();
+    clearAllDrafts();
     setSessionError("");
     setResource(NO_WORKSPACE);
     setOnboardingResource(NO_ONBOARDING);

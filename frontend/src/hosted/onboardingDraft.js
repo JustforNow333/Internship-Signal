@@ -36,3 +36,14 @@ export function clearDraft(userId) {
     // Nothing to forget if it cannot be reached.
   }
 }
+
+// On sign-out or an account change nothing of the last account stays behind.
+export function clearAllDrafts() {
+  try {
+    Object.keys(window.sessionStorage)
+      .filter((key) => key.startsWith(storageKey("")))
+      .forEach((key) => window.sessionStorage.removeItem(key));
+  } catch {
+    // Nothing to forget if it cannot be reached.
+  }
+}
