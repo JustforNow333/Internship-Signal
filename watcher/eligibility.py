@@ -292,6 +292,138 @@ _FOREIGN_REGION_ALIASES = frozenset(
         "uae",
     }
 )
+def _names(block: str) -> frozenset[str]:
+    return frozenset(line.strip() for line in block.splitlines() if line.strip())
+
+
+# Boards often write a foreign city with no country. A location is foreign by
+# city only when every part of it is a listed city or a qualifier that cannot be
+# a US place; one unrecognised part leaves the job visible. These names have no
+# US town anyone would post a job in, so they may appear inside a longer part.
+_FOREIGN_CITIES = _names(
+    """
+adliswil
+batu kawan
+beijing
+belo horizonte
+bengaluru
+bangalore
+bintulu
+bucharest
+chengdu
+chennai
+cruiserath
+da nang
+eindhoven
+gratkorn
+guangzhou
+gurgaon
+gurugram
+hangzhou
+hanoi
+ho chi minh
+hsinchu
+hyderabad
+istanbul
+jakarta
+katowice
+kuala lumpur
+mumbai
+nanjing
+nijmegen
+noida
+petah tikva
+pomigliano
+pune
+queretaro
+riyadh
+rotterdam
+sao paulo
+seoul
+shanghai
+shenzhen
+suzhou
+taguig
+taipei
+tel aviv
+tianjin
+tokyo
+toronto
+vilnius
+yokneam
+"""
+)
+# These have US namesakes ("New London", "Paris, TX"), so the part must be
+# exactly the city.
+_FOREIGN_CITIES_WHOLE_PART = _names(
+    """
+amsterdam
+bangkok
+belfast
+belgrade
+berlin
+cambourne
+catania
+cork
+dubai
+dublin
+edinburgh
+gift city
+hkg
+ldn
+linz
+london
+madrid
+manila
+milan
+montreal
+munich
+paris
+penang
+sofia
+stockholm
+subang
+sydney
+treviso
+valbonne
+walldorf
+warsaw
+zurich
+"""
+)
+# Chinese names seen on boards. Script alone says nothing: boards also write US
+# cities in Chinese.
+_FOREIGN_CITIES_NON_LATIN = frozenset({"上海", "北京", "深圳", "杭州", "慕尼黑"})
+# Qualifiers that name no country of their own, or a region outside the US.
+_NEUTRAL_LOCATION_PARTS = frozenset(
+    {
+        "baden wurttemberg",
+        "bc",
+        "hybrid",
+        "in office",
+        "national capital territory",
+        "on",
+        "on site",
+        "onsite",
+        "ontario",
+        "qc",
+        "quebec",
+        "remote",
+        "slaskie",
+        "unknown",
+    }
+)
+_US_STATE_CODES = frozenset(
+    """
+AK AL AR AZ CA CO CT DC DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI MN MO MS
+MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY
+""".split()
+)
+_LOCATION_PART_SPLIT_RE = re.compile(r"[,;|/\u2022]|(?<![,\s])\s+(?:OR|or)\s+")
+# "City, Region, CC, postcode", as SuccessFactors writes it.
+_CITY_REGION_COUNTRY_POSTCODE_RE = re.compile(
+    r"\s*([^,]+),[^,]+,\s*([A-Z]{2})\s*,\s*[A-Z0-9 -]*\d[A-Z0-9 -]*"
+)
 _ISO_ALPHA2_CODES = frozenset(
     """
 AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI BJ BL
@@ -434,6 +566,10 @@ def assess_us_location(job: Mapping[str, object]) -> LocationDecision:
             else f"Explicit United States location evidence found ({detail})."
         )
         return LocationDecision(LOCATION_US, None, explanation)
+    if not foreign_matches:
+        fields = [value for item in evidence if item.allow_bare_us for value in item.text_values]
+        if _names_only_foreign_places(fields):
+            foreign_matches = [_EvidenceMatch(OUTSIDE_US, "location", ", ".join(fields))]
     if foreign_matches:
         detail = _format_evidence_match(foreign_matches[0])
         return LocationDecision(
@@ -796,6 +932,49 @@ def _text_location_status(value: object, *, allow_bare_us: bool) -> str | None:
     if _contains_foreign_location(normalized):
         return OUTSIDE_US
     return None
+
+
+def _names_only_foreign_places(values: list[str]) -> bool:
+    """Whether every location field names listed foreign cities and nothing else."""
+
+    found = False
+    for value in values:
+        formatted = _CITY_REGION_COUNTRY_POSTCODE_RE.fullmatch(value)
+        if formatted:
+            city, country = formatted.groups()
+            # A state code is also a country code (DE, IN, MA): then the city decides.
+            if country not in _US_STRUCTURED_COUNTRY_CODES and (
+                _is_foreign_city(city)
+                or (country in _ISO_ALPHA2_CODES and country not in _US_STATE_CODES)
+            ):
+                found = True
+                continue
+        for part in _LOCATION_PART_SPLIT_RE.split(value):
+            if _is_foreign_city(part):
+                found = True
+            elif not _is_neutral_location_part(part):
+                return False
+    return found
+
+
+def _is_foreign_city(part: str) -> bool:
+    if part.strip() in _FOREIGN_CITIES_NON_LATIN:
+        return True
+    normalized = _normalize_location_text(part)
+    return (
+        _contains_alias(normalized, _FOREIGN_CITIES)
+        # "CORK 01" is an office number after the city.
+        or re.sub(r"(?: \d+)+$", "", normalized) in _FOREIGN_CITIES_WHOLE_PART
+    )
+
+
+def _is_neutral_location_part(part: str) -> bool:
+    text = part.strip()
+    if not text or (len(text) <= 10 and any(character.isdigit() for character in text)):
+        return True
+    if text in _ISO_ALPHA2_CODES or text in _ISO_ALPHA3_CODES:
+        return text not in _US_STRUCTURED_COUNTRY_CODES and text not in _US_STATE_CODES
+    return _normalize_location_text(text) in _NEUTRAL_LOCATION_PARTS
 
 
 def _format_evidence_match(match: _EvidenceMatch) -> str:
