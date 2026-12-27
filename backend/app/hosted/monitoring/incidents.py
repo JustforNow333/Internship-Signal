@@ -2,7 +2,8 @@
 
 State is a small JSON file kept outside the database, so a database outage can
 still be reported. Nothing is marked as announced until delivery succeeded,
-and nothing is dropped while it has yet to be announced.
+and nothing is dropped while it has yet to be announced. Printing is not email:
+what was only printed is still to be emailed once email is turned on.
 """
 
 from __future__ import annotations
@@ -179,6 +180,8 @@ def evaluate(
     checked: set[str],
     now: datetime,
     retired: Callable[[str], bool] = lambda _source: False,
+    *,
+    emailing: bool = False,
 ) -> list[Message]:
     """Update incidents from this look and return what is due to be said.
 
@@ -189,6 +192,11 @@ def evaluate(
     open_incidents = state["open"]
     found = {finding.key: finding for finding in findings if not finding.silent}
     due: list[Message] = []
+    if emailing:
+        for incident in open_incidents.values():
+            # Includes state written before the two were told apart.
+            if not incident.get("emailed") and not incident["acknowledged"]:
+                incident.update(announced_at=None, announced_magnitude=0, announced_severity=None)
 
     def say(event: str, key: str) -> None:
         incident = open_incidents[key]
@@ -281,6 +289,8 @@ def confirm(
     messages: list[Message],
     now: datetime,
     repeated: dict[str, int] | None = None,
+    *,
+    emailed: bool = False,
 ) -> None:
     """Record that ``messages`` were delivered. ``repeated`` gives the
     magnitudes of an earlier email sent again: it said only what it said then,
@@ -306,4 +316,6 @@ def confirm(
             announced_at=now.isoformat(),
             announced_magnitude=told["magnitude"],
             announced_severity=told["severity"],
+            # Whether the latest thing said about it went out by email.
+            emailed=emailed,
         )
