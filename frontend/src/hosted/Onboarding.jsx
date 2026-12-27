@@ -215,6 +215,7 @@ function CompaniesStep({
         companies={companies}
         selectedIds={companyIds}
         onToggle={toggle}
+        onSelectMany={selectMany}
         taxonomy={taxonomy}
       />
       <div className="onboarding-actions">

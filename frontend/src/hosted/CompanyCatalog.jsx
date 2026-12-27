@@ -6,6 +6,7 @@ export default function CompanyCatalog({
   companies,
   selectedIds,
   onToggle,
+  onSelectMany,
   heading = "Supported companies",
   taxonomy,
 }) {
@@ -46,7 +47,11 @@ export default function CompanyCatalog({
           )}
         </label>
       </div>
-      <CompanyFilterSelects filters={filters} total={companies.length} />
+      <CompanyFilterSelects
+        filters={filters}
+        total={companies.length}
+        bulk={onSelectMany && { selectedIds, onAdd: onSelectMany }}
+      />
       {visible.length ? (
         <div className="company-list">
           {visible.map((company) => {

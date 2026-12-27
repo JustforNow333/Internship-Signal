@@ -33,17 +33,17 @@ export default function WatchlistPage({
     .sort()
     .join(",");
 
-  const addTicked = async () => {
-    setSavingId("suggestions");
+  const addMany = async (ids, source) => {
+    setSavingId(source);
     setNotice("");
     setError("");
     try {
       await saveWatchlist([
         ...watchlist,
-        ...toAdd.map((id) => ({ company_id: id, paused: false })),
+        ...ids.map((id) => ({ company_id: id, paused: false })),
       ]);
       setNotice(
-        `${toAdd.length} ${toAdd.length === 1 ? "company" : "companies"} added to your watchlist.`,
+        `${ids.length} ${ids.length === 1 ? "company" : "companies"} added to your watchlist.`,
       );
       setTicked([]);
     } catch (saveError) {
@@ -133,7 +133,7 @@ export default function WatchlistPage({
           />
           {toAdd.length > 0 && (
             <div className="suggestions-add">
-              <button className="primary" disabled={saving} onClick={addTicked}>
+              <button className="primary" disabled={saving} onClick={() => addMany(toAdd, "suggestions")}>
                 Add {toAdd.length}{" "}
                 {toAdd.length === 1 ? "company" : "companies"} to watchlist
               </button>
@@ -161,7 +161,15 @@ export default function WatchlistPage({
             />
           </label>
         </div>
-        <CompanyFilterSelects filters={filters} total={companies.length} />
+        <CompanyFilterSelects
+          filters={filters}
+          total={companies.length}
+          bulk={{
+            selectedIds: watchlist.map((entry) => entry.company_id),
+            onAdd: (ids) => addMany(ids, "shown"),
+            disabled: saving,
+          }}
+        />
         {visible.length ? (
           <div className="watchlist-grid">
             {visible.map((company) => {
