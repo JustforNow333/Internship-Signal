@@ -44,6 +44,9 @@
 - `watcher_job_id` is not an opening's identity: hosted import writes a row only
   on positive proof (`hosted/row_ownership.py`), under the import lock, and a
   sighting never erases identity evidence it omits.
+- A counted location is not a place: it joins ID families only on the same page,
+  requisition and title, and never replaces stated places.
+- A direct iCIMS portal number on the same page is one posting, edited in place.
 - iCIMS postings compare by portal posting number, not URL.
 - Storing an adapter name grants no suppression authority (`PROOF_ADAPTERS`), and
   a source key (company and adapter) never proves a number's scope;
