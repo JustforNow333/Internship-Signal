@@ -415,3 +415,6 @@
   change to what is stored, who processes it or how long it is kept.
 - A non-superuser application role is available (`app.hosted.app_role`);
   switching a service to it is a separately approved production step.
+- Printing is not telling: what was only logged is still emailed when email is
+  turned on. A repeat alert (same user, page and posting number) is a finding
+  however small the volume.

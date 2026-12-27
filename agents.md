@@ -782,3 +782,6 @@ git status --short --ignored
   unchecked or suspended sources. Undelivered problems stay owed.
 - `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any
   change to what is stored, who processes it or how long it is kept.
+- Printing is not telling: what was only logged is still emailed when email is
+  turned on. A repeat alert (same user, page and posting number) is a finding
+  however small the volume.
