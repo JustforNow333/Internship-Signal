@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 
 from sqlalchemy import and_, case, cast, Date, func, or_, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from watcher.config import load_watchlist
 from watcher.health.state import direct_health_key
@@ -411,6 +411,42 @@ def _provider_failures(
     ]
 
 
+def _repeat_alerts(db: Session, since: datetime) -> int:
+    """Alerts since ``since`` for a page and posting number the same user already
+    had an alert about, on another row. One opening, stored twice."""
+
+    newer = aliased(HostedNotificationItem)
+    newer_match, older_match = aliased(UserJobMatch), aliased(UserJobMatch)
+    newer_job, older_job = aliased(HostedJob), aliased(HostedJob)
+    older = aliased(HostedNotificationItem)
+    number = newer_job.source_metadata["requisition_id"].as_string()
+    already = (
+        select(older.id)
+        .join(older_match, older_match.id == older.user_job_match_id)
+        .join(older_job, older_job.id == older_match.job_id)
+        .where(
+            older_match.user_id == newer_match.user_id,
+            older_job.id != newer_job.id,
+            older_job.company_id == newer_job.company_id,
+            older_job.application_url == newer_job.application_url,
+            older_job.source_metadata["requisition_id"].as_string() == number,
+            older.created_at < newer.created_at,
+        )
+    )
+    return db.scalar(
+        select(func.count())
+        .select_from(newer)
+        .join(newer_match, newer_match.id == newer.user_job_match_id)
+        .join(newer_job, newer_job.id == newer_match.job_id)
+        .where(
+            newer.created_at > since,
+            newer_job.application_url != "",
+            number.is_not(None),
+            already.exists(),
+        )
+    )
+
+
 def notifications(db: Session, now: datetime, limits: Limits, _memory: dict) -> list[Finding]:
     batch = HostedNotificationBatch
     attempt = HostedNotificationAttempt
@@ -481,6 +517,17 @@ def notifications(db: Session, now: datetime, limits: Limits, _memory: dict) -> 
                 WARNING,
                 f"one import created {largest} alerts in the last day: check for repeated postings",
                 largest,
+            )
+        )
+    repeats = _repeat_alerts(db, now - timedelta(days=1))
+    if repeats:
+        findings.append(
+            Finding(
+                "notifications.repeat",
+                WARNING,
+                f"{repeats} alert(s) in the last day repeat a posting the same user was already "
+                "alerted about",
+                repeats,
             )
         )
     attempts, failed = db.execute(

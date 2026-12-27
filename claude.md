@@ -401,3 +401,6 @@
   (`monitoring.reader_role`); email and heartbeat need approval.
 - The monitor claims recovery only for what it saw recover: not for regrouped,
   unchecked or suspended sources. Undelivered problems stay owed.
+- Printing is not telling: what was only logged is still emailed when email is
+  turned on. A repeat alert (same user, page and posting number) is a finding
+  however small the volume.

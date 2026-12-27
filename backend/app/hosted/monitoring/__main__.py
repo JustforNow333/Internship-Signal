@@ -229,6 +229,7 @@ def _look_once(args, path: Path, now: datetime, send, railway) -> int:
                     [Message(**message) for message in outbox["messages"]],
                     now,
                     repeated=outbox.get("magnitudes", {}),
+                    emailed=True,
                 )
                 state.pop("undelivered_since", None)
             else:
@@ -255,7 +256,15 @@ def _look_once(args, path: Path, now: datetime, send, railway) -> int:
             )
         )
     off = checks.suspended_prefixes() if "coverage" in checked else ()
-    messages = evaluate(state, findings, checked, now, lambda source: source.startswith(off))
+    emailing = send is not None
+    messages = evaluate(
+        state,
+        findings,
+        checked,
+        now,
+        lambda source: source.startswith(off),
+        emailing=emailing,
+    )
     delivered = not waiting
     if messages:
         subject, body = render(messages, now)
@@ -275,7 +284,7 @@ def _look_once(args, path: Path, now: datetime, send, railway) -> int:
                     },
                 }
     if delivered:
-        confirm(state, messages, now)
+        confirm(state, messages, now, emailed=emailing)
         state.pop("undelivered_since", None)
     else:
         state.setdefault("undelivered_since", now.isoformat())
