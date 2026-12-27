@@ -62,6 +62,31 @@ describe("suggested companies", () => {
     expect(props.onSelectMany).toHaveBeenCalledWith(["stripe", "bank"]);
   });
 
+  it("ticks every current employer across roles at once, each only once", async () => {
+    const second = {
+      role_id: "investment_banking",
+      role_label: "Investment banking",
+      companies: [
+        { company_id: "bank", company: "Small Bank", industry_label: "", open_now: 2, new_last_30_days: 0, collection_delayed: false },
+        { company_id: "boutique", company: "Boutique", industry_label: "", open_now: 1, new_last_30_days: 1, collection_delayed: false },
+      ],
+      earlier: [{ company_id: "past", company: "Past Partners", postings_last_90_days: 2, collection_delayed: false }],
+    };
+    const props = renderSuggestions({ load: () => Promise.resolve({ groups: [...GROUPS, second] }), selectedIds: ["stripe"] });
+    await screen.findByText("Suggested for your choices");
+
+    fireEvent.click(screen.getByRole("button", { name: "Select all 3 suggested employers" }));
+
+    expect(props.onSelectMany).toHaveBeenCalledWith(["bank", "boutique"]);
+  });
+
+  it("offers no second button when one role's list already has it", async () => {
+    renderSuggestions();
+    await screen.findByText("Suggested for your choices");
+
+    expect(screen.queryByRole("button", { name: /suggested employers/ })).toBeNull();
+  });
+
   it("keeps the suggestions on screen while asking again", async () => {
     let answer;
     const load = vi.fn(() =>

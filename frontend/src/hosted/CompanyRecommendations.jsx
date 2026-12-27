@@ -79,6 +79,14 @@ export default function CompanyRecommendations({
     );
   if (!resource.groups.length) return null;
 
+  // Every current employer across the chosen roles, each once. One role's list
+  // already has its own button.
+  const listed = resource.groups.filter((group) => group.companies.length);
+  const everyone = [
+    ...new Set(listed.flatMap((group) => group.companies.map((company) => company.company_id))),
+  ];
+  const notTicked = everyone.filter((id) => !selectedIds.includes(id));
+
   return (
     <section className="suggestions" aria-labelledby="suggestions-title">
       <h2 id="suggestions-title">Suggested for your choices</h2>
@@ -86,6 +94,11 @@ export default function CompanyRecommendations({
         Employers with openings that match what you chose. Nothing is followed
         until you add it.
       </p>
+      {listed.length > 1 && notTicked.length > 1 && (
+        <button type="button" className="text-button" onClick={() => onSelectMany(notTicked)}>
+          Select all {everyone.length} suggested employers
+        </button>
+      )}
       {resource.groups.map((group) => {
         const missing = group.companies
           .map((company) => company.company_id)
