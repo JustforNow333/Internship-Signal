@@ -1960,6 +1960,11 @@ runs the full suite on the new set before Railway deploys it.
 - `HOSTED_VERIFICATION_TOKEN_LIFETIME_SECONDS`
 - `HOSTED_PASSWORD_RESET_TOKEN_LIFETIME_SECONDS`
 - `HOSTED_PUBLIC_FRONTEND_URL`
+- `HOSTED_ACCOUNT_MAIL_PER_HOUR`, `HOSTED_ACCOUNT_MAIL_PER_DAY` (30 and 60 by
+  default): the web service's ceiling on verification and password-reset mail.
+  At the ceiling, signup, forgot-password and resend answer HTTP 429. One
+  visitor (`CF-Connecting-IP`) may call those three 20 times an hour and 50 a
+  day. Both counts are in memory, so a restart clears them
 - `HOSTED_RESEND_API_KEY`, `HOSTED_RESEND_FROM_EMAIL` (sending address only,
   such as `noreply@example.com`; set both or neither)
 - `HOSTED_SMTP_HOST`, `HOSTED_SMTP_PORT`, `HOSTED_SMTP_USERNAME`

@@ -1,10 +1,16 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
+import { securityHeadersPlugin } from "./securityHeaders.js";
 
 // Dev server proxies /api to the FastAPI backend so the app runs with no
 // CORS fuss and no hardcoded URLs in client code.
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ mode }) => ({
+  plugins: [
+    react(),
+    securityHeadersPlugin(
+      loadEnv(mode, ".", "VITE_").VITE_HOSTED_API_BASE_URL,
+    ),
+  ],
   server: {
     port: 5173,
     proxy: {
@@ -19,4 +25,4 @@ export default defineConfig({
     globals: true,
     setupFiles: "./src/__tests__/setup.js",
   },
-});
+}));

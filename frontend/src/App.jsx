@@ -11,11 +11,13 @@ import {
 } from "./hosted/AuthPages.jsx";
 import DashboardPage from "./hosted/DashboardPage.jsx";
 import LandingPage from "./hosted/LandingPage.jsx";
+import PrivacyPage from "./hosted/PrivacyPage.jsx";
 import MatchesPage from "./hosted/MatchesPage.jsx";
 import Onboarding from "./hosted/Onboarding.jsx";
 import { NO_TAXONOMY } from "./hosted/RolePicker.jsx";
 import SettingsPage from "./hosted/SettingsPage.jsx";
 import WatchlistPage from "./hosted/WatchlistPage.jsx";
+import { clearStoredFilters } from "./hosted/matchFilters.js";
 import { AsyncPanel, freshnessFor } from "./hosted/ui.jsx";
 
 const APP_ROUTES = new Set([
@@ -31,8 +33,29 @@ const PUBLIC_ROUTES = new Set([
   "/forgot-password",
   "/reset-password",
   "/verify-email",
+  "/privacy",
 ]);
 const KNOWN_ROUTES = new Set([...PUBLIC_ROUTES, ...APP_ROUTES, "/onboarding"]);
+
+const NO_WORKSPACE = { status: "idle", data: null, error: "" };
+const NO_ONBOARDING = {
+  status: "idle",
+  companies: [],
+  taxonomy: NO_TAXONOMY,
+  error: "",
+};
+
+// Tells this browser's other tabs that the signed-in account changed. Only the
+// time is stored, so nothing about an account is written.
+const ACCOUNT_CHANGED_KEY = "findsooner.account-changed";
+
+function announceAccountChange() {
+  try {
+    window.localStorage.setItem(ACCOUNT_CHANGED_KEY, String(Date.now()));
+  } catch {
+    // Blocked storage: other tabs learn of it from their next request.
+  }
+}
 
 // The preference fields the backend reconciles matches on (see the
 // preferences route); delivery-only fields never change the match list.
@@ -82,20 +105,39 @@ export default function App({ client = hostedApi, initialPath }) {
     useState(null);
   const [sessionError, setSessionError] = useState("");
   const [accountNotice, setAccountNotice] = useState("");
-  const [resource, setResource] = useState({
-    status: "idle",
-    data: null,
-    error: "",
-  });
-  const [onboardingResource, setOnboardingResource] = useState({
-    status: "idle",
-    companies: [],
-    taxonomy: NO_TAXONOMY,
-    error: "",
-  });
+  const [resource, setResource] = useState(NO_WORKSPACE);
+  const [onboardingResource, setOnboardingResource] = useState(NO_ONBOARDING);
+  // The token of an emailed link, held here once it leaves the address bar.
+  const [linkToken, setLinkToken] = useState(() => locationToken(initialPath));
+  useEffect(() => {
+    if (!initialPath && linkToken && window.location.search)
+      window.history.replaceState({}, "", window.location.pathname);
+  }, [initialPath, linkToken]);
+
+  // Counts account changes, so a late answer to an earlier account's request
+  // is dropped rather than shown to the next one.
+  const session = useRef(0);
+  const forgetAccount = useCallback(() => {
+    session.current += 1;
+    clearStoredFilters();
+    setSessionError("");
+    setResource(NO_WORKSPACE);
+    setOnboardingResource(NO_ONBOARDING);
+    setVerificationEmail("");
+    setVerificationDeliveryAccepted(null);
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event) => {
+      if (event.key === ACCOUNT_CHANGED_KEY) forgetAccount();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [forgetAccount]);
 
   const navigate = useCallback(
     (nextPath) => {
+      setLinkToken("");
       if (!initialPath && window.location.pathname !== nextPath)
         window.history.pushState({}, "", nextPath);
       setPath(nextPath);
@@ -106,23 +148,26 @@ export default function App({ client = hostedApi, initialPath }) {
 
   useEffect(() => {
     if (initialPath) return undefined;
-    const onPopState = () => setPath(currentPath());
+    const onPopState = () => {
+      setLinkToken("");
+      setPath(currentPath());
+    };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, [initialPath]);
 
   useEffect(() => {
     const onUnauthorized = () => {
-      setSessionError("");
-      setResource({ status: "idle", data: null, error: "" });
+      forgetAccount();
       navigate("/signin");
     };
     window.addEventListener("hosted-api-unauthorized", onUnauthorized);
     return () =>
       window.removeEventListener("hosted-api-unauthorized", onUnauthorized);
-  }, [navigate]);
+  }, [forgetAccount, navigate]);
 
   const loadWorkspace = useCallback(async () => {
+    const asked = session.current;
     setResource((current) => ({ ...current, status: "loading", error: "" }));
     try {
       const [companies, me, preferences, watchlist, matches, taxonomy] =
@@ -134,14 +179,16 @@ export default function App({ client = hostedApi, initialPath }) {
           client.getMatches(),
           loadTaxonomy(client),
         ]);
+      if (asked !== session.current) return;
       setResource({
         status: "ready",
         error: "",
         data: { companies, me, preferences, watchlist, matches, taxonomy },
       });
     } catch (error) {
+      if (asked !== session.current) return;
       if (error.status === 401) {
-        setResource({ status: "idle", data: null, error: "" });
+        setResource(NO_WORKSPACE);
         navigate("/signin");
         return;
       }
@@ -154,6 +201,7 @@ export default function App({ client = hostedApi, initialPath }) {
   }, [client, navigate]);
 
   const loadOnboardingCompanies = useCallback(async () => {
+    const asked = session.current;
     setOnboardingResource((current) => ({
       ...current,
       status: "loading",
@@ -165,6 +213,7 @@ export default function App({ client = hostedApi, initialPath }) {
         client.getMe(),
         loadTaxonomy(client),
       ]);
+      if (asked !== session.current) return;
       setOnboardingResource({
         status: "ready",
         companies,
@@ -172,6 +221,7 @@ export default function App({ client = hostedApi, initialPath }) {
         error: "",
       });
     } catch (error) {
+      if (asked !== session.current) return;
       if (error.status === 401) {
         navigate("/signin");
         return;
@@ -193,9 +243,10 @@ export default function App({ client = hostedApi, initialPath }) {
       setSessionError(error.message || "We couldn’t sign you out. Try again.");
       return;
     }
-    setResource({ status: "idle", data: null, error: "" });
+    forgetAccount();
+    announceAccountChange();
     navigate("/signin");
-  }, [client, navigate]);
+  }, [client, forgetAccount, navigate]);
 
   // Deletion removes every session server-side and clears the cookie, so no
   // logout request follows. Account data is cleared only after the server
@@ -203,20 +254,12 @@ export default function App({ client = hostedApi, initialPath }) {
   const deleteAccount = useCallback(
     async ({ password }) => {
       await client.deleteAccount({ password });
-      setSessionError("");
-      setResource({ status: "idle", data: null, error: "" });
-      setOnboardingResource({
-        status: "idle",
-        companies: [],
-        taxonomy: NO_TAXONOMY,
-        error: "",
-      });
-      setVerificationEmail("");
-      setVerificationDeliveryAccepted(null);
+      forgetAccount();
+      announceAccountChange();
       setAccountNotice("Your FindSooner account has been deleted.");
       navigate("/signin");
     },
-    [client, navigate],
+    [client, forgetAccount, navigate],
   );
 
   useEffect(() => {
@@ -243,8 +286,10 @@ export default function App({ client = hostedApi, initialPath }) {
 
   const savePreferences = useCallback(
     async (preferences) => {
+      const asked = session.current;
       const previous = storedPreferences.current;
       const saved = await client.updatePreferences(preferences);
+      if (asked !== session.current) return saved;
       setResource((current) =>
         current.data
           ? { ...current, data: { ...current.data, preferences: saved } }
@@ -263,6 +308,7 @@ export default function App({ client = hostedApi, initialPath }) {
           "Your preferences were saved, but your matches could not be refreshed. Reload the page to see your updated matches.",
         );
       }
+      if (asked !== session.current) return saved;
       setResource((current) =>
         current.data
           ? { ...current, data: { ...current.data, matches } }
@@ -275,7 +321,9 @@ export default function App({ client = hostedApi, initialPath }) {
 
   const updateMatch = useCallback(
     async (matchId, changes) => {
+      const asked = session.current;
       const updated = await client.updateMatch(matchId, changes);
+      if (asked !== session.current) return updated;
       setResource((current) => {
         if (!current.data) return current;
         const known = current.data.matches.some(
@@ -310,8 +358,10 @@ export default function App({ client = hostedApi, initialPath }) {
 
   const saveWatchlist = useCallback(
     async (entries) => {
+      const asked = session.current;
       const loaded = workspaceLoaded.current;
       const saved = await client.updateWatchlist({ companies: entries });
+      if (asked !== session.current) return saved;
       setResource((current) =>
         current.data
           ? { ...current, data: { ...current.data, watchlist: saved } }
@@ -329,6 +379,7 @@ export default function App({ client = hostedApi, initialPath }) {
           "Your watchlist was saved, but your matches could not be refreshed. Reload the page to see your updated matches.",
         );
       }
+      if (asked !== session.current) return saved;
       setResource((current) =>
         current.data
           ? { ...current, data: { ...current.data, matches } }
@@ -351,12 +402,15 @@ export default function App({ client = hostedApi, initialPath }) {
   );
 
   if (path === "/") return <LandingPage navigate={navigate} />;
+  if (path === "/privacy") return <PrivacyPage navigate={navigate} />;
   if (path === "/signup")
     return (
       <SignupPage
         navigate={navigate}
         client={client}
         onSignup={(email, result) => {
+          forgetAccount();
+          announceAccountChange();
           setVerificationEmail(email);
           setVerificationDeliveryAccepted(
             result.verification_email_sent ?? null,
@@ -371,13 +425,12 @@ export default function App({ client = hostedApi, initialPath }) {
         client={client}
         notice={accountNotice}
         onSignedIn={(result) => {
-          setSessionError("");
+          forgetAccount();
+          announceAccountChange();
           setAccountNotice("");
-          setResource({ status: "idle", data: null, error: "" });
           // An unverified sign-in lands on /verify-email, which needs the
           // address to offer a resend.
           if (result?.user?.email) setVerificationEmail(result.user.email);
-          setVerificationDeliveryAccepted(null);
         }}
       />
     );
@@ -388,7 +441,7 @@ export default function App({ client = hostedApi, initialPath }) {
       <ResetPasswordPage
         navigate={navigate}
         client={client}
-        token={locationToken(initialPath)}
+        token={linkToken}
       />
     );
   if (path === "/verify-email")
@@ -397,7 +450,7 @@ export default function App({ client = hostedApi, initialPath }) {
         navigate={navigate}
         client={client}
         email={verificationEmail}
-        token={locationToken(initialPath)}
+        token={linkToken}
         deliveryAccepted={verificationDeliveryAccepted}
       />
     );

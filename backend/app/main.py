@@ -21,7 +21,7 @@ from . import config, store
 from .ask import ask
 from .hosted.router import router as hosted_router
 from .hosted.services import HostedServices
-from .hosted.settings import validate_web_settings
+from .hosted.settings import running_on_railway, validate_web_settings
 from .ingest import process_csv
 from .profile import load_profile
 
@@ -318,7 +318,9 @@ async def lifespan(application: FastAPI):
     yield
 
 
-app = FastAPI(title="Internship Signal API", version="1.0.0", lifespan=lifespan)
+# The interactive API docs are a local development aid; production serves none.
+_DOCS = {"docs_url": None, "redoc_url": None, "openapi_url": None} if running_on_railway() else {}
+app = FastAPI(title="Internship Signal API", version="1.0.0", lifespan=lifespan, **_DOCS)
 install_access_log_redaction()
 install_asgi_trace_suppression()
 install_websocket_log_redaction()
@@ -428,6 +430,36 @@ async def redirect_slash_suffixed_auth_routes(request: Request, call_next):
     if canonical is not None:
         return Response(status_code=307, headers={"location": canonical})
     return await call_next(request)
+
+
+# Sent on every API response. The API serves JSON to one frontend, so nothing
+# may frame it, sniff it, run content from it or keep a copy of it.
+API_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+}
+API_ONLY_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "Cache-Control": "no-store",
+}
+# Only meaningful over HTTPS, which the secure-cookie setting states.
+STRICT_TRANSPORT_SECURITY = "max-age=31536000"
+
+
+# Registered last, so it is outermost and also covers the responses the other
+# middleware answer themselves.
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in API_SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if request.url.path.startswith("/api/"):
+        for name, value in API_ONLY_HEADERS.items():
+            response.headers.setdefault(name, value)
+    if request.app.state.hosted_services.settings.secure_cookies:
+        response.headers.setdefault("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY)
+    return response
 
 
 # Hosted authentication routes and DELETE /api/me answer validation failures

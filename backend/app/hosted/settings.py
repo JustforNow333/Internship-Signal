@@ -15,6 +15,7 @@ from email_validator import EmailNotValidError, validate_email
 from internship_signal.domain.roles import taxonomy
 
 from .database import database_url_from_env
+from .request_limits import DEFAULT_MAIL_PER_DAY, DEFAULT_MAIL_PER_HOUR
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +198,7 @@ _PRODUCTION_SECURE_COOKIES_ERROR = (
 RAILWAY_PRODUCTION_SIGNALS = ("RAILWAY_ENVIRONMENT_NAME", "RAILWAY_ENVIRONMENT_ID")
 
 
-def _railway_production() -> bool:
+def running_on_railway() -> bool:
     return any(
         (os.getenv(name) or "").strip() for name in RAILWAY_PRODUCTION_SIGNALS
     )
@@ -327,6 +328,9 @@ class HostedSettings:
     railway_production: bool = False
     # Whether users may choose role tracks beyond the legacy categories.
     role_taxonomy: bool = False
+    # Service-wide ceiling on verification and password-reset mail.
+    account_mail_per_hour: int = DEFAULT_MAIL_PER_HOUR
+    account_mail_per_day: int = DEFAULT_MAIL_PER_DAY
 
     @classmethod
     def from_env(cls) -> HostedSettings:
@@ -364,8 +368,14 @@ class HostedSettings:
             secure_cookies_configured=bool(
                 (os.getenv(SECURE_COOKIES_ENV) or "").strip()
             ),
-            railway_production=_railway_production(),
+            railway_production=running_on_railway(),
             role_taxonomy=role_taxonomy_enabled(),
+            account_mail_per_hour=_positive_int(
+                "HOSTED_ACCOUNT_MAIL_PER_HOUR", DEFAULT_MAIL_PER_HOUR
+            ),
+            account_mail_per_day=_positive_int(
+                "HOSTED_ACCOUNT_MAIL_PER_DAY", DEFAULT_MAIL_PER_DAY
+            ),
         )
 
     @property
