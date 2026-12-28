@@ -37,9 +37,32 @@ describe("privacy page", () => {
     }
   });
 
+  it("says when it was last updated", () => {
+    renderAt("/privacy");
+
+    const date = screen.getByText("December 28, 2026");
+    expect(date).toHaveAttribute("dateTime", "2026-12-28");
+    expect(date.parentElement.textContent).toBe(
+      "Last updated December 28, 2026",
+    );
+  });
+
   it("shows a contact address only when one is configured", () => {
     renderAt("/privacy");
     expect(document.querySelector('a[href^="mailto:"]')).toBeNull();
+    // Never invite a request the page gives no way to send.
+    expect(document.body.textContent).not.toMatch(/contact us/i);
+  });
+
+  it("says who to contact about access, correction and deletion", () => {
+    vi.stubEnv("VITE_CONTACT_EMAIL", "help@example.com");
+    renderAt("/privacy");
+
+    const link = screen.getByRole("link", { name: "help@example.com" });
+    expect(link.parentElement.textContent).toMatch(
+      /contact us .*access to your personal information.*corrected or deleted/i,
+    );
+    vi.unstubAllEnvs();
   });
 
   it("shows the configured contact address", () => {

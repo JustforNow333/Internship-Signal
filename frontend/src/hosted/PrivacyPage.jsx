@@ -1,7 +1,9 @@
 import { Brand, RouteLink } from "./ui.jsx";
 
 // Keep this page true: change it in the same release that changes what is
-// stored, who processes it or how long it is kept.
+// stored, who processes it or how long it is kept, and move LAST_UPDATED.
+const LAST_UPDATED = { iso: "2026-12-28", text: "December 28, 2026" };
+
 export default function PrivacyPage({ navigate }) {
   const contact = import.meta.env.VITE_CONTACT_EMAIL;
   return (
@@ -13,6 +15,10 @@ export default function PrivacyPage({ navigate }) {
         <article className="auth-card privacy-card">
           <p className="eyebrow">Privacy</p>
           <h1>How FindSooner handles your data</h1>
+          <p>
+            Last updated{" "}
+            <time dateTime={LAST_UPDATED.iso}>{LAST_UPDATED.text}</time>
+          </p>
 
           <h2>What we store</h2>
           <ul>
@@ -70,7 +76,9 @@ export default function PrivacyPage({ navigate }) {
           </p>
           {contact && (
             <p>
-              Questions: <a href={`mailto:${contact}`}>{contact}</a>
+              You can contact us to ask for access to your personal
+              information, or to have it corrected or deleted, and with any
+              other question: <a href={`mailto:${contact}`}>{contact}</a>
             </p>
           )}
           <p>
