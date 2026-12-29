@@ -17,6 +17,9 @@
   Reconciliation never deletes history: losing a match stamps
   `no_longer_matches_at`, a later rematch clears it, and `saved_at`/
   `dismissed_at` are user-owned and survive every pass.
+- A direct board not read steadily for seven days, or read by a new adapter,
+  is a baseline (`hosted/source_recovery.py`): its undated postings are shown
+  but never announced.
 - Matching is pure and database-free in `hosted/matching.py`: watched and
   unpaused company, open job, selected hosted role, then location/remote and
   season compatibility. Never use watcher fit scores, LLM or fuzzy ranking,

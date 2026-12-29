@@ -1,5 +1,9 @@
 # Agents Guide
 
+- A direct board not read steadily for seven days, or read by a new adapter,
+  is a baseline (`hosted/source_recovery.py`): its undated postings are shown
+  but never announced.
+
 ## Current integration
 
 - `product-mvp` is the hosted multi-user product branch.
