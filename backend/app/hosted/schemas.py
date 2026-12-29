@@ -129,7 +129,7 @@ class CompanyResponse(BaseModel):
     name: str
     aliases: list[str]
     coverage: Literal[
-        "direct", "direct_practical_partial", "backstop", "delayed"
+        "direct", "direct_practical_partial", "backstop", "delayed", "partial"
     ]
     selectable: bool
     industry: str = ""

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
+import { COVERAGE_NOTES } from "./constants.js";
 import {
   CompanyFilterSelects,
   useCompanyFilters,
@@ -199,6 +200,11 @@ export default function WatchlistPage({
                       {company.industry_label && (
                         <p className="company-industry">
                           {company.industry_label}
+                        </p>
+                      )}
+                      {COVERAGE_NOTES[company.coverage] && (
+                        <p className="company-coverage-note">
+                          {COVERAGE_NOTES[company.coverage]}
                         </p>
                       )}
                     </div>

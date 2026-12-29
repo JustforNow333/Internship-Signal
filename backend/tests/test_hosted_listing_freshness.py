@@ -629,12 +629,14 @@ def _coverage(client) -> dict[str, str]:
         ([({"rows_returned": 0}, 1), ({"rows_returned": 9}, 48)], "delayed"),
         ([(FAILED, 1), ({}, 3)], "direct"),
         ([(FAILED, 48)], "direct"),
-        # A capped or partial list is still delivering openings.
-        ([({"complete": False, "truncated": True, "rows_returned": 200}, 1)], "direct"),
+        # A capped or partial list is still delivering openings, but not all.
+        ([({"complete": False, "truncated": True, "rows_returned": 200}, 1)], "partial"),
+        ([({"complete": False, "incomplete": True, "rows_returned": 200}, 1), ({}, 3)], "direct"),
         ([({"complete": False, "incomplete": True, "rows_returned": 0}, 1)], "delayed"),
     ],
     ids=["unrecorded", "healthy", "failing", "held", "suspect-empty",
          "one-success-today", "only-old-evidence", "partial-with-rows",
+         "partial-after-a-full-read-today",
          "partial-without-rows"],
 )
 def test_the_company_list_says_when_an_employer_source_is_delayed(
@@ -685,7 +687,7 @@ def test_a_failed_health_read_keeps_the_company_list(
     def broken(*_args, **_kwargs):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr("app.hosted.router.delayed_companies", broken)
+    monkeypatch.setattr("app.hosted.router.company_coverage", broken)
 
     assert _coverage(make_client())["stripe"] == "direct"
 
