@@ -44,4 +44,15 @@ describe("phone layout", () => {
   it("keeps the dashboard summary two tiles wide", () => {
     expect(columns(".dashboard-stats").at(-1)).toBe("1fr 1fr");
   });
+
+  // Seen at 320-390 px: "2 of 7 selected" printed under "Select all".
+  it("stacks a role family's count under its name on a phone", () => {
+    expect(columns(".role-family-toggle")).toContain("auto minmax(0, 1fr)");
+    expect(ruleBodies(".role-family-toggle small").join(";")).toMatch(/grid-column:\s*2/);
+  });
+
+  // Seen at 320 px: the fourth view button and the bottom bar ran off the screen.
+  it("lets the match views wrap", () => {
+    expect(ruleBodies(".match-views").join(";")).toMatch(/flex-wrap:\s*wrap/);
+  });
 });

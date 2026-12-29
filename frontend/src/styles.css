@@ -796,7 +796,7 @@ button.danger:hover { background: #9f3021; color: white; }
 .match-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 /* Results can be long: keep Undo and action errors in view below the sticky header. */
 .match-notice, .match-action-error { position: sticky; top: 83px; z-index: 15; box-shadow: var(--shadow); }
-.match-views { display: flex; gap: 6px; margin-bottom: 14px; }
+.match-views { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 .match-views button { padding: 6px 14px; border: 1px solid var(--line); border-radius: 99px; background: transparent; color: var(--ink-soft); font-size: 12px; }
 .match-views button.active { border-color: var(--line-strong); color: var(--ink); font-weight: 650; }
 .match-deadline { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: -6px 0 10px; color: var(--ink-soft); font-size: 11.5px; }
@@ -998,3 +998,9 @@ button.danger:hover { background: #9f3021; color: white; }
   .modal-actions { align-items: stretch; flex-direction: column-reverse; }
 }
 .link-button { border: 0; background: none; padding: 0; min-height: 24px; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+
+/* A role family's count goes under its name where one line cannot hold both. */
+@media (max-width: 480px) {
+  .role-family-toggle { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; row-gap: 2px; }
+  .role-family-toggle small { grid-column: 2; margin-left: 0; }
+}
