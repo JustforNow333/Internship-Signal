@@ -169,12 +169,21 @@ def _current_key(source_key: str | None, adapter: object) -> str | None:
 def delayed_companies(
     db: Session, companies: Iterable[tuple[str, str]], *, now: datetime
 ) -> frozenset[str]:
-    """IDs of the ``(id, name)`` companies whose own sources deliver nothing usable.
+    """IDs of the ``(id, name)`` companies whose own sources deliver nothing usable."""
 
-    A company is delayed when its sources were recorded in the coverage window
-    and none returned a believable result: a success that is either a full list
-    or has rows in it. Unlike a listing's degraded flag, a capped or partial
-    list does not count against a company. One query, whatever the count.
+    return company_coverage(db, companies, now=now)[0]
+
+
+def company_coverage(
+    db: Session, companies: Iterable[tuple[str, str]], *, now: datetime
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Which ``(id, name)`` companies are delayed, and which are only read in part.
+
+    Both are judged from the sources recorded in the coverage window. A company
+    is delayed when none returned a believable result: a success that is either
+    a full list or has rows in it. It is partial when some delivered but none
+    delivered a full list, so openings may be missing. One query, whatever the
+    count.
     """
 
     observation = HostedSourceObservation
@@ -184,8 +193,13 @@ def delayed_companies(
         not_(suspect_result(observation)),
         or_(full_result(observation), func.coalesce(observation.rows_returned, 0) > 0),
     )
+    whole = and_(usable, full_result(observation))
     rows = db.execute(
-        select(observation.source_key, func.bool_or(usable))
+        select(
+            observation.source_key,
+            func.bool_or(usable),
+            func.bool_or(func.coalesce(whole, False)),
+        )
         .where(
             observation.source_kind == _DIRECT,
             observation.observed_at >= now - COVERAGE_WINDOW,
@@ -193,18 +207,24 @@ def delayed_companies(
         )
         .group_by(observation.source_key)
     ).all()
-    usable_by_company: dict[str, bool] = {}
-    for key, is_usable in rows:
+    found: dict[str, tuple[bool, bool]] = {}
+    for key, is_usable, is_whole in rows:
         company = key.partition(f":{_DIRECT}:")[0]
-        usable_by_company[company] = usable_by_company.get(company, False) or bool(is_usable)
-    return frozenset(
-        company_id
-        for company_id, name in companies
-        if usable_by_company.get(
+        had_usable, had_whole = found.get(company, (False, False))
+        found[company] = (had_usable or bool(is_usable), had_whole or bool(is_whole))
+    delayed: set[str] = set()
+    partial: set[str] = set()
+    for company_id, name in companies:
+        state = found.get(
             direct_health_key(name, "any").partition(f":{_DIRECT}:")[0]
         )
-        is False
-    )
+        if state is None:
+            continue
+        if not state[0]:
+            delayed.add(company_id)
+        elif not state[1]:
+            partial.add(company_id)
+    return frozenset(delayed), frozenset(partial)
 
 
 def recent_source_health(
