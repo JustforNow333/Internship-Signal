@@ -131,7 +131,8 @@
   Prefer collected structured country/location metadata, keep city-only
   evidence ambiguous, preserve diagnostics, and never derive country from
   state abbreviations or alter scores/ranking. Exception: a location made only
-  of listed foreign cities is `outside_us`; any unknown part stays ambiguous.
+  of listed foreign cities is `outside_us`; any unknown part, state-and-ZIP, US
+  place beside a dash or bracket, or "+N more" stays ambiguous.
 - Role rules prioritize title/core duties over incidental keywords. Technical
   AI integration, digital solutions, quant, product, and umbrella programs
   require explicit central technical evidence; physical engineering, consumer

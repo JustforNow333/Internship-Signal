@@ -424,6 +424,127 @@ MT NC ND NE NH NJ NM NV NY OH OK OR PA RI SC SD TN TX UT VA VT WA WI WV WY
 """.split()
 )
 _LOCATION_PART_SPLIT_RE = re.compile(r"[,;|/\u2022]|(?<![,\s])\s+(?:OR|or)\s+")
+# "&", "+" and "and" join two places as surely as a comma does. "+2 more" is not
+# a join: it counts places the line leaves out.
+_CITY_PART_SPLIT_RE = re.compile(
+    _LOCATION_PART_SPLIT_RE.pattern + r"|&|\+(?!\s*\d)|\s+(?i:and)\s+"
+)
+# Dashes and brackets set an office code, a site name or a second place apart.
+_CITY_SEGMENT_SPLIT_RE = re.compile(r"[-\u2010-\u2015:()\[\]{}]")
+_US_STATE_NAMES = _names(
+    """
+alabama
+alaska
+arizona
+arkansas
+california
+colorado
+connecticut
+delaware
+district of columbia
+florida
+georgia
+hawaii
+idaho
+illinois
+indiana
+iowa
+kansas
+kentucky
+louisiana
+maine
+maryland
+massachusetts
+michigan
+minnesota
+mississippi
+missouri
+montana
+nebraska
+nevada
+new hampshire
+new jersey
+new mexico
+new york
+north carolina
+north dakota
+ohio
+oklahoma
+oregon
+pennsylvania
+rhode island
+south carolina
+south dakota
+tennessee
+texas
+utah
+vermont
+virginia
+washington
+west virginia
+wisconsin
+wyoming
+"""
+)
+# US cities that boards write beside another place. Only used to keep a posting
+# visible, never to exclude one.
+_US_CITIES = _names(
+    """
+arlington
+atlanta
+austin
+bay area
+bellevue
+boston
+brooklyn
+charlotte
+chicago
+cupertino
+dallas
+denver
+detroit
+durham
+houston
+irvine
+jersey city
+los angeles
+manhattan
+mclean
+menlo park
+miami
+minneapolis
+mountain view
+nashville
+new york city
+nyc
+palo alto
+philadelphia
+phoenix
+pittsburgh
+plano
+portland
+raleigh
+redmond
+redwood city
+salt lake city
+san diego
+san francisco
+san francisco bay area
+san jose
+san mateo
+santa clara
+seattle
+sf
+sf bay area
+silicon valley
+sunnyvale
+washington d c
+washington dc
+"""
+)
+_ZIP_RE = re.compile(r"(?<!\d)\d{5}(?!\d)")
+_ZIP_PLUS_FOUR_RE = re.compile(r"(?<!\d)\d{5}-\d{4}(?!\d)")
+_UNNAMED_PLACES_RE = re.compile(r"(?i)\b(?:more|others?|locations?|sites?|offices?|cities)\b")
 # "City, Region, CC, postcode", as SuccessFactors writes it.
 _CITY_REGION_COUNTRY_POSTCODE_RE = re.compile(
     r"\s*([^,]+),[^,]+,\s*([A-Z]{2})\s*,\s*[A-Z0-9 -]*\d[A-Z0-9 -]*"
@@ -953,7 +1074,7 @@ def _names_only_foreign_places(values: list[str]) -> bool:
             ):
                 found = True
                 continue
-        for part in _LOCATION_PART_SPLIT_RE.split(value):
+        for part in _CITY_PART_SPLIT_RE.split(value):
             if _is_foreign_city(part):
                 found = True
             elif not _is_neutral_location_part(part):
@@ -970,17 +1091,43 @@ def _is_foreign_city(part: str) -> bool:
         for city, state in _US_NAMESAKE_STATES.items()
     ):
         return False
+    # "CORK 01" is an office number after the city.
+    if re.sub(r"(?: \d+)+$", "", normalized) in _FOREIGN_CITIES_WHOLE_PART:
+        return True
+    # Inside a longer part the rest is an office code or a site name
+    # ("IN-Bangalore (3811)"), unless a piece of it names a US place.
+    return _contains_alias(normalized, _FOREIGN_CITIES) and not any(
+        _names_a_us_place(segment) for segment in _CITY_SEGMENT_SPLIT_RE.split(part)
+    )
+
+
+def _names_a_us_place(segment: str) -> bool:
+    # A state code that is also a country code ("CA", "IN", "IL") proves nothing.
     return (
-        _contains_alias(normalized, _FOREIGN_CITIES)
-        # "CORK 01" is an office number after the city.
-        or re.sub(r"(?: \d+)+$", "", normalized) in _FOREIGN_CITIES_WHOLE_PART
+        segment.strip() in _US_STATE_CODES - _ISO_ALPHA2_CODES
+        or _normalize_location_text(segment) in _US_STATE_NAMES | _US_CITIES
+    )
+
+
+def _is_us_postal_part(text: str) -> bool:
+    """A state beside a ZIP code, or a ZIP+4 code: "CA 94568", "43140-1234"."""
+
+    if _ZIP_PLUS_FOUR_RE.search(text):
+        return True
+    normalized = _normalize_location_text(text)
+    return _ZIP_RE.search(text) is not None and (
+        any(word.upper() in _US_STATE_CODES for word in normalized.split())
+        or _contains_alias(normalized, _US_STATE_NAMES)
     )
 
 
 def _is_neutral_location_part(part: str) -> bool:
     text = part.strip()
-    if not text or (len(text) <= 10 and any(character.isdigit() for character in text)):
+    if not text:
         return True
+    if len(text) <= 10 and any(character.isdigit() for character in text):
+        # An office number or a foreign postcode, not a US one and not "+2 more".
+        return not (_is_us_postal_part(text) or _UNNAMED_PLACES_RE.search(text))
     if text in _ISO_ALPHA2_CODES or text in _ISO_ALPHA3_CODES:
         return text not in _US_STRUCTURED_COUNTRY_CODES and text not in _US_STATE_CODES
     return _normalize_location_text(text) in _NEUTRAL_LOCATION_PARTS

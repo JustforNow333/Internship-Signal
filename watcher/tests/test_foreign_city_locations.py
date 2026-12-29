@@ -120,3 +120,73 @@ def test_a_city_in_a_description_sentence_is_not_a_location_field():
     job = {"location": "", "description": "Our office in London partners with this team."}
 
     assert assess_us_location(job).status != OUTSIDE_US
+
+
+# Ordinary US address formats, and postings that offer a US office beside a
+# foreign one. Each of these was rejected as foreign before the second review.
+US_EVIDENCE_BESIDE_A_FOREIGN_NAME = [
+    # State and ZIP code are not an office number.
+    "Dublin, CA 94568",
+    "London, OH 43140",
+    "Paris, TX 75460",
+    "Toronto, OH 43964",
+    "London, Ohio 43140",
+    "Toronto, NY 12345",
+    "Rotterdam, NY 12306",
+    "Dublin, OH 43017-1234",
+    "London, 43140-1234",
+    # Two places joined by a word or a sign, not by punctuation.
+    "Seattle & Toronto",
+    "Tokyo and Seattle",
+    "New York and Toronto",
+    "Toronto AND Austin",
+    "Toronto + NYC",
+    "London & Remote",
+    # A US place set off by a dash or brackets.
+    "Toronto - Seattle",
+    "Seattle - Toronto",
+    "Toronto (New York)",
+    "Toronto - SF Bay Area",
+    "Tokyo [Washington, DC]",
+    "London – Boston",
+    # Places the line counts but does not name could be anywhere.
+    "Katowice, Śląskie, PL, 40-202 +1 more…",
+    "London, GB, SE1 2AF +12 more…",
+    "London, +2 more",
+    "Toronto, 3 sites",
+]
+
+# Board formats that decorate one foreign city. They must stay excluded.
+DECORATED_FOREIGN_CITY = [
+    "IN-Bangalore (3811)",
+    "IN: Lilly Bengaluru",
+    "CA-ON - Toronto - TOR",
+    "CA-Toronto-York St 24",
+    "IL - Petah Tikva",
+    "CH - Adliswil",
+    "VN - Da Nang",
+    "Bangalore - Bagmane Tridib",
+    "Hyderabad - Phoenix Equinox Tower 2",
+    "Hyderabad - TS - IN",
+    "GYEONGGI-DO (Seoul)",
+    "Tel Aviv-Yafo Municipality",
+    "Federal Territory of Kuala Lumpur",
+    "Ho Chi Minh City",
+    "Tokyo and Jakarta",
+    "Toronto & Vilnius",
+    "Zurich, CH, 8005",
+    "Toronto, ON M5H 0B3",
+    "Warsaw, 00-950",
+    "Bangalore, 560001",
+    "London & Amsterdam",
+]
+
+
+@pytest.mark.parametrize("location", US_EVIDENCE_BESIDE_A_FOREIGN_NAME)
+def test_credible_us_evidence_keeps_a_posting_visible(location):
+    assert assess_us_location({"location": location}).status != OUTSIDE_US
+
+
+@pytest.mark.parametrize("location", DECORATED_FOREIGN_CITY)
+def test_a_decorated_foreign_city_stays_outside(location):
+    assert assess_us_location({"location": location}).status == OUTSIDE_US
