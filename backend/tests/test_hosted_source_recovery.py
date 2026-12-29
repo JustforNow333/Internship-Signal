@@ -289,6 +289,18 @@ def test_an_opening_dated_after_the_watch_is_still_announced(hosted, catalog) ->
     assert stored(services) == (1, 1, [True])
 
 
+def test_nothing_is_judged_while_the_shadow_is_off(hosted, catalog) -> None:
+    """Observations are only kept up to date while the shadow writes them."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+
+    run_import(services.database, catalog, clock, [undated()], "a", shadow=False)
+
+    assert stored(services) == (1, 1, [False])
+
+
 def test_a_job_list_row_for_a_recovering_employer_is_announced(hosted, catalog) -> None:
     services, _mailer, clock = hosted
     watcher_since_last_month(services, clock)

@@ -8,7 +8,9 @@ as ``--career-stage-backfill`` marks them, so an undated one is never announced,
 and a user who turned recent openings off gets no match for it. A posting date
 after a watch began is the employer's own word and still counts.
 
-Only the recorded history is read, and nothing is judged without it.
+Only the recorded history is read, and nothing is judged without it. That
+history is written by the identity shadow, so with the shadow off the import
+does not look at it and behaves as it did before.
 """
 
 from __future__ import annotations

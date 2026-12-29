@@ -325,8 +325,14 @@ class JobImportService:
                     placements = dict(
                         zip(unresolved, zip(postings, planned), strict=True)
                     )
-                    baseline_rows = _baseline_rows(
-                        db, final_jobs, mapped.jobs, source_evidence, observed_at
+                    # Observations are written only while the shadow is on, so
+                    # without it there is no current history to judge by.
+                    baseline_rows = (
+                        _baseline_rows(
+                            db, final_jobs, mapped.jobs, source_evidence, observed_at
+                        )
+                        if self.identity_shadow
+                        else frozenset()
                     )
                     for index, mapped_job in enumerate(mapped.jobs):
                         target_id = targets[index]
