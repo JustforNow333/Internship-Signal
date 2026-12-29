@@ -52,7 +52,7 @@ def history(services, clock, *observations) -> None:
             _observe(db, key, clock() - timedelta(hours=hours), **flags)
 
 
-def collect(services, catalog, clock, jobs, marker="a"):
+def collect(services, catalog, clock, jobs, marker="a", *, whole=True):
     return run_import(
         services.database,
         catalog,
@@ -60,7 +60,12 @@ def collect(services, catalog, clock, jobs, marker="a"):
         jobs,
         marker,
         source_evidence=evidence(
-            attempt(observed_at=clock(), complete=True, incomplete=False)
+            attempt(
+                observed_at=clock(),
+                complete=whole,
+                incomplete=not whole,
+                rows_returned=len(jobs),
+            )
         ),
     )
 
@@ -157,10 +162,88 @@ def test_a_paused_collector_is_not_a_failed_source(hosted, catalog) -> None:
     assert stored(services) == (1, 1, [False])
 
 
-def test_an_employer_with_no_history_is_unchanged(hosted, catalog) -> None:
+def test_a_source_read_for_the_first_time_is_a_baseline(hosted, catalog) -> None:
+    """An employer only the job list covered gains a board of its own."""
+
     services, _mailer, clock = hosted
     watcher_since_last_month(services, clock)
     history(services, clock, ("company:other:direct:lever", 1, {}))
+
+    collect(services, catalog, clock, [undated()])
+
+    assert stored(services) == (1, 0, [True])
+
+
+def test_a_partial_first_read_does_not_end_the_baseline(hosted, catalog) -> None:
+    """The next read may reach postings the first one did not."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [undated(1)], whole=False)
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [undated(1), undated(2)], "b", whole=False)
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [undated(1), undated(2), undated(3)], "c")
+    assert stored(services)[1] == 0
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [undated(n) for n in (1, 2, 3, 4)], "d")
+    assert stored(services)[1] == 1
+
+
+def test_a_board_never_read_whole_is_settled_after_a_week(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    part = {"complete": False, "incomplete": True, "rows_returned": 20}
+    history(services, clock, *((DIRECT_KEY, hours, part) for hours in (2, 24 * 4, 24 * 9)))
+
+    collect(services, catalog, clock, [undated()], whole=False)
+
+    assert stored(services) == (1, 1, [False])
+
+
+def test_a_failed_first_attempt_by_a_new_adapter_changes_nothing(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(
+        services,
+        clock,
+        (OTHER_ADAPTER_KEY, 24, {"rows_returned": 30}),
+        (DIRECT_KEY, 2, FAILED),
+    )
+
+    collect(services, catalog, clock, [undated()])
+
+    assert stored(services) == (1, 0, [True])
+
+
+def test_a_board_that_answered_empty_for_weeks_is_a_baseline_when_it_returns(
+    hosted, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    empty = {"rows_returned": 0}
+    history(
+        services,
+        clock,
+        (DIRECT_KEY, 24 * 20, {"rows_returned": 40}),
+        *((DIRECT_KEY, hours, empty) for hours in (2, 24 * 3, 24 * 10)),
+    )
+
+    collect(services, catalog, clock, [undated()])
+
+    assert stored(services) == (1, 0, [True])
+
+
+def test_a_board_that_has_always_been_empty_announces_its_first_opening(
+    hosted, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    empty = {"rows_returned": 0}
+    history(services, clock, *((DIRECT_KEY, hours, empty) for hours in (2, 24 * 10)))
 
     collect(services, catalog, clock, [undated()])
 
