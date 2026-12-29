@@ -40,8 +40,8 @@ DIRECT_BATCH_CONFIG = {
         "https://www.wolve.com/open-positions",
     ),
     "Old Mission Capital": (
-        "greenhouse",
-        "oldmissioncapital",
+        "ashby",
+        "old-mission-capital",
         "https://www.oldmissioncapital.com/careers/",
     ),
     "Belvedere Trading": (
