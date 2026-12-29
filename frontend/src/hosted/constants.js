@@ -135,7 +135,7 @@ export const COVERAGE_LABELS = {
 // Said only where an employer's own board cannot be fully checked right now.
 export const COVERAGE_NOTES = {
   delayed: "We can’t fully check this employer right now.",
-  partial: "Some openings here may be missing. Check the employer’s site too.",
+  partial: "We may be missing some openings or details here. Check the employer’s site too.",
 };
 
 export const LOCATION_OPTIONS = [

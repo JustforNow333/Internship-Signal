@@ -5,7 +5,8 @@ import CompanyCatalog from "../hosted/CompanyCatalog.jsx";
 import WatchlistPage from "../hosted/WatchlistPage.jsx";
 
 const DELAYED = "We can’t fully check this employer right now.";
-const PARTIAL = "Some openings here may be missing. Check the employer’s site too.";
+const PARTIAL =
+  "We may be missing some openings or details here. Check the employer’s site too.";
 
 const company = (name, coverage) => ({
   id: name,
