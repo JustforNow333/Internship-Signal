@@ -269,21 +269,30 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
         self._completed_retry_attempts = 0
         self._start_crawl_attempt()
         host, prefix, locale = _required_config(company)
+        listed: dict[str, dict] = {}
         try:
-            return self._crawl(company, host, prefix, locale)
+            return self._crawl(company, host, prefix, locale, listed=listed)
         except _ChangingTotalError:
             # Offset pages from the first board state cannot be mixed with the
             # new total. Discard every crawl-local value and retry exactly once
             # from offset zero with fresh diagnostics and transport budgets.
             self._archive_crawl_request_counts()
             self._start_crawl_attempt()
-            return self._crawl(
-                company,
-                host,
-                prefix,
-                locale,
-                restart_recovered=True,
-            )
+            try:
+                return self._crawl(
+                    company,
+                    host,
+                    prefix,
+                    locale,
+                    listed=listed,
+                    restart_recovered=True,
+                )
+            except _ChangingTotalError:
+                if not listed:
+                    raise
+                return self._finish_partial(
+                    list(listed.values()), failed_request_count=self.retry_attempts
+                )
 
     def _start_crawl_attempt(self) -> None:
         self._begin_direct_diagnostics()
@@ -301,6 +310,7 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
         prefix: str,
         locale: str,
         *,
+        listed: dict[str, dict],
         restart_recovered: bool = False,
     ) -> list[dict]:
         expected_total: int | None = None
@@ -383,6 +393,8 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
                 diagnostics=self._record_parse_diagnostics,
             )
             duplicates += _merge_rows(rows, row_index, parsed)
+            for row in parsed:
+                listed.setdefault(row["source_url"], row)
             raw_seen += len(page.records)
             if raw_seen > page.total_results:
                 raise SourceSchemaError(

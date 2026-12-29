@@ -5,10 +5,11 @@ requisitions, exactly matching Bechtel's refineSearch inventory. The 26 extra
 SAP pages were English/Spanish publication pairs, not additional requisitions.
 This is evidence for this tenant only, not a reusable Phenom contract.
 
-Offset ordering is unstable even at constant totals. Accept only two consecutive
+Offset ordering is unstable even at constant totals. Only two consecutive
 independently clean passes with equal totals and requisition sets, within three
-passes. Never union passes. Pagination failures discard the entire pass; schema,
-transport, access, and safety-budget failures stop the fetch. No per-request
+passes, prove a complete list. Without them, every requisition any pass listed
+is published as an incomplete result. Schema, transport, access, and
+safety-budget failures stop the fetch. No per-request
 retries, cookies, bootstrap, detail enrichment, or watcher state are used.
 
 At 938 jobs each pass is 500 + 438 + terminal zero (three requests); stabilization
@@ -128,12 +129,13 @@ class BechtelSource(DirectDiagnosticsMixin):
         self.pass_reports = []
         self.last_response_metadata = {}
         previous: tuple[int, frozenset[str]] | None = None
+        listed: dict[str, dict] = {}
         try:
             for _ in range(MAX_PASSES):
                 report = BechtelPassReport()
                 self.pass_reports.append(report)
                 try:
-                    rows = self._fetch_pass(company, report)
+                    rows = self._fetch_pass(company, report, listed)
                 except _PassRejected as exc:
                     report.rejection_reason = exc.reason
                     previous = None
@@ -148,6 +150,8 @@ class BechtelSource(DirectDiagnosticsMixin):
                     self._finish_direct_diagnostics(rows)
                     return rows
                 previous = signature
+            if listed:
+                return self._finish_partial(list(listed.values()))
             raise SourceSchemaError(
                 "bechtel snapshots did not stabilize within three passes"
             )
@@ -168,7 +172,9 @@ class BechtelSource(DirectDiagnosticsMixin):
             )
             raise
 
-    def _fetch_pass(self, company: CompanyCfg, report: BechtelPassReport) -> list[dict]:
+    def _fetch_pass(
+        self, company: CompanyCfg, report: BechtelPassReport, listed: dict[str, dict]
+    ) -> list[dict]:
         rows: list[dict] = []
         ids: set[str] = set()
         urls: set[str] = set()
@@ -213,6 +219,12 @@ class BechtelSource(DirectDiagnosticsMixin):
 
             parsed = [_posting(job, company) for job in jobs]
             page_ids = [row["extra"]["source_requisition_id"] for row in parsed]
+            # Shifting pages can show an edited posting twice; one response cannot.
+            on_page: dict[str, dict] = {}
+            for requisition, row in zip(page_ids, parsed):
+                if on_page.setdefault(requisition, row) != row:
+                    raise SourceSchemaError("bechtel conflicting posting identity")
+                listed.setdefault(requisition, row)
             fingerprint = page_fingerprint(page_ids)
             report.unique_requisitions = len(ids | set(page_ids))
             if fingerprint in fingerprints:

@@ -195,7 +195,7 @@ def test_complete_job_set_change_then_consecutive_convergence_succeeds():
     assert [row["extra"]["ibm_native_id"] for row in rows] == ["101", "102", "104"]
 
 
-def test_persistent_complete_job_set_instability_fails():
+def test_persistent_complete_job_set_instability_is_never_complete():
     responses = iter(
         pass_pages("101", "102", "103")
         + pass_pages("101", "102", "104")
@@ -207,8 +207,8 @@ def test_persistent_complete_job_set_instability_fails():
         max_snapshot_passes=3,
     )
 
-    with pytest.raises(SourceSchemaError, match="did not stabilize"):
-        source.fetch(company())
+    assert len(source.fetch(company())) == 5
+    assert source.last_health_diagnostics.complete is False
 
 
 def test_page_boundary_movement_violating_url_order_fails():
@@ -331,12 +331,12 @@ def test_nonempty_all_malformed_response_fails():
         ],
     ],
 )
-def test_repeated_premature_or_changing_pagination_fails(payloads):
+def test_repeated_premature_or_changing_pagination_is_never_complete(payloads):
     responses = iter(payloads * 3)
     source = IbmSource(request_json=lambda *_: next(responses), page_size=2)
 
-    with pytest.raises(SourceSchemaError, match="did not stabilize"):
-        source.fetch(company())
+    assert len(source.fetch(company())) == 2
+    assert source.last_health_diagnostics.complete is False
 
 
 def test_short_nonfinal_page_is_premature():

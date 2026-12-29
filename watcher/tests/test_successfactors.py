@@ -256,18 +256,15 @@ def test_second_changing_total_fails_closed_after_only_one_restart():
         return next(pages)
 
     source = SuccessFactorsSource(request_text=request)
-    with pytest.raises(
-        SourceSchemaError,
-        match=r"total changed.*expected=6 observed=7 page=2 startrow=2",
-    ):
-        source.fetch(company())
+    rows = source.fetch(company())
 
+    assert len(rows) == 4
     assert offsets == [0, 2, 0, 2]
     assert source.request_count == 4
-    assert source.last_health_diagnostics.succeeded is None
+    assert source.last_health_diagnostics.complete is False
 
 
-def test_second_changing_total_exposes_no_partial_rows_to_collection():
+def test_second_changing_total_reaches_collection_only_as_incomplete():
     pages = iter(
         (
             page_html(first=1, last=2, total=4, page=1, pages=2, ids=(1, 2)),
@@ -286,13 +283,11 @@ def test_second_changing_total_exposes_no_partial_rows_to_collection():
         stats=stats,
     )
 
-    assert rows == []
-    assert len(errors) == 1
-    assert "successfactors total changed during pagination" in errors[0]
+    assert (len(rows), errors) == (4, [])
     attempt = stats.source_attempts[0]
-    assert attempt.succeeded is False
-    assert attempt.rows_returned is None
-    assert attempt.reason_codes == ("schema_failure",)
+    assert attempt.succeeded is True
+    assert attempt.rows_returned == 4
+    assert attempt.reason_codes == ("snapshot_unstable",)
     assert attempt.incomplete is True
     assert attempt.complete is False
 
@@ -764,7 +759,7 @@ def test_whole_crawl_restart_gets_a_fresh_transport_retry_budget():
     assert diagnostics.complete is True
 
 
-def test_a_retried_page_returning_a_changed_total_still_fails_closed():
+def test_a_retried_page_returning_a_changed_total_is_never_complete():
     first_page, _ = _two_page_board()
     changed = page_html(first=3, last=4, total=5, page=2, pages=3, ids=(8003, 8004))
     board = _FlakyBoard((first_page, changed), {2: _retryable()})
@@ -772,8 +767,8 @@ def test_a_retried_page_returning_a_changed_total_still_fails_closed():
         request_text=board, sleeper=lambda _delay: None, jitter=lambda _a, _b: 0.0
     )
 
-    with pytest.raises(SourceSchemaError, match="total changed during pagination"):
-        source.fetch(company())
+    source.fetch(company())
+    assert source.last_health_diagnostics.complete is False
 
-    # The retry happened; the total-stability check still rejected the crawl.
+    # The retry happened; the total-stability check still refused to call it whole.
     assert source.retry_attempts == 1

@@ -77,6 +77,15 @@ def assert_failed(source, *, match=None):
     assert source.last_health_diagnostics.retained_row_count == 0
 
 
+def assert_incomplete(source, count):
+    """A read that proves nothing complete still says what it listed."""
+
+    rows = source.fetch(company())
+    diagnostics = source.last_health_diagnostics
+    assert len(rows) == count
+    assert (diagnostics.complete, diagnostics.incomplete) == (False, True)
+
+
 def test_actual_fixture_fields_and_listing_only_requests():
     records = FIXTURE["populated"]["refineSearch"]["data"]["jobs"]
     source, calls = source_for(snapshot(records) * 2)
@@ -143,11 +152,11 @@ def test_failed_duplicate_omission_pass_then_two_clean_passes():
     assert source.last_health_diagnostics.duplicate_row_count == 0
 
 
-def test_three_duplicate_passes_fail_without_union_or_partial_results():
+def test_three_duplicate_passes_are_published_only_as_incomplete():
     records = jobs(501)
     records[-1] = deepcopy(records[-2])
     source, calls = source_for(snapshot(records)[:2] * 3)
-    assert_failed(source, match="three passes")
+    assert_incomplete(source, 500)
     assert len(calls) == 6
     assert len(source.pass_reports) == 3
     assert all(r.rejection_reason == "duplicate_requisition" for r in source.pass_reports)
@@ -156,14 +165,14 @@ def test_three_duplicate_passes_fail_without_union_or_partial_results():
 def test_clean_failure_clean_are_not_consecutive():
     records = jobs(2)
     source, _ = source_for(snapshot(records) + [page([records[0]] * 2)] + snapshot(records))
-    assert_failed(source, match="three passes")
+    assert_incomplete(source, 2)
     assert [r.clean for r in source.pass_reports] == [True, False, True]
 
 
 def test_three_different_clean_sets_do_not_stabilize():
     a, b, c = jobs(3)
     source, _ = source_for(snapshot([a]) + snapshot([b]) + snapshot([c]))
-    assert_failed(source, match="three passes")
+    assert_incomplete(source, 3)
     assert all(r.clean and not r.matched_previous for r in source.pass_reports)
 
 
@@ -203,14 +212,14 @@ def test_premature_empty_or_short_page_is_never_completion(returned):
 def test_repeated_page_is_rejected():
     first = page(jobs(500), 1000)
     source, _ = source_for([first, first] * 3)
-    assert_failed(source)
+    assert_incomplete(source, 500)
     assert all(r.rejection_reason == "repeated_page" for r in source.pass_reports)
 
 
 @pytest.mark.parametrize("terminal", [page([], 0), page(jobs(1), 2), page([], 3)])
 def test_invalid_terminal_total_or_membership_rejects_the_whole_pass(terminal):
     source, _ = source_for([page(jobs(2)), terminal] * 3)
-    assert_failed(source)
+    assert_incomplete(source, 2)
     assert len(source.pass_reports) == 3
 
 

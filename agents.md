@@ -4,6 +4,10 @@
   is a baseline (`hosted/source_recovery.py`): its undated postings are never
   announced, and users with recent openings off get no match for them. It works
   only while the identity shadow is on, which writes the history it reads.
+- A direct read that cannot prove the whole board (shifting pages, a failed
+  later page) is published `incomplete`, never `complete`; it retires nothing.
+  Schema errors, and two different postings under one ID in one response,
+  still fail closed.
 
 ## Current integration
 

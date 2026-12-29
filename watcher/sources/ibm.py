@@ -12,7 +12,11 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from watcher.config import CompanyCfg
-from watcher.sources.contracts import JsonHttpResponse, SourceSchemaError
+from watcher.sources.contracts import (
+    JsonHttpResponse,
+    SourceFetchError,
+    SourceSchemaError,
+)
 from watcher.sources.diagnostics import DirectDiagnosticsMixin
 from watcher.sources.parsing import page_fingerprint, parse_records
 from watcher.sources.retry import (
@@ -138,10 +142,19 @@ class IbmSource(DirectDiagnosticsMixin):
         self._retrier.reset()
         self.last_response_metadata = {}
         previous_snapshot: _IbmSnapshot | None = None
+        listed: dict[str, dict] = {}
         for pass_number in range(1, self.max_snapshot_passes + 1):
             self.snapshot_passes_requested += 1
             try:
-                snapshot = self._fetch_snapshot(company)
+                snapshot = self._fetch_snapshot(company, listed)
+            except SourceFetchError:
+                if not listed:
+                    raise
+                return self._finish_partial(
+                    list(listed.values()),
+                    reason="pagination_request_failed",
+                    failed_request_count=self.retry_attempts + 1,
+                )
             except _IbmSnapshotUnstable:
                 previous_snapshot = None
                 if pass_number == self.max_snapshot_passes:
@@ -156,11 +169,17 @@ class IbmSource(DirectDiagnosticsMixin):
                 return self._finish(list(snapshot.rows), snapshot.duplicate_count)
             previous_snapshot = snapshot
 
+        if listed:
+            return self._finish_partial(
+                list(listed.values()), failed_request_count=self.retry_attempts
+            )
         raise SourceSchemaError(
             "ibm snapshot did not stabilize within the bounded pass limit"
         )
 
-    def _fetch_snapshot(self, company: CompanyCfg) -> _IbmSnapshot:
+    def _fetch_snapshot(
+        self, company: CompanyCfg, listed: dict[str, dict]
+    ) -> _IbmSnapshot:
         expected_total: int | None = None
         seen_pages: set[str] = set()
         page_membership: list[str] = []
@@ -266,6 +285,7 @@ class IbmSource(DirectDiagnosticsMixin):
                 job_id_by_document_id[document_id] = job_id
                 rows_by_job_id[job_id] = row
                 rows.append(row)
+                listed.setdefault(job_id, row)
 
             if raw_seen == total:
                 if ordered_urls != sorted(ordered_urls):
