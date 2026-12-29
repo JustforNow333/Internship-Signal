@@ -35,6 +35,7 @@ from .identity_shadow import (
     SourceEvidence,
     plan_identity_resolution,
     record_import_identities,
+    row_source_key,
     run_identity_shadow,
 )
 from .job_mapper import (
@@ -63,6 +64,7 @@ from .row_ownership import (
     stored_evidence,
 )
 from .services import utc_now
+from .source_recovery import baseline_sources
 from .timing import HostedTiming, stage
 
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
@@ -323,15 +325,19 @@ class JobImportService:
                     placements = dict(
                         zip(unresolved, zip(postings, planned), strict=True)
                     )
+                    baseline_rows = _baseline_rows(
+                        db, final_jobs, mapped.jobs, source_evidence, observed_at
+                    )
                     for index, mapped_job in enumerate(mapped.jobs):
                         target_id = targets[index]
+                        stored_quietly = backfill or index in baseline_rows
                         if target_id is None:
                             posting, placement = placements[index]
                             outcome, job_id = self._upsert_job(
                                 db,
                                 mapped_job,
                                 observed_at,
-                                backfill=backfill,
+                                backfill=stored_quietly,
                                 posting=posting,
                                 placement=placement,
                                 non_specific_urls=non_specific,
@@ -342,7 +348,7 @@ class JobImportService:
                                 target_id,
                                 mapped_job,
                                 observed_at,
-                                backfill=backfill,
+                                backfill=stored_quietly,
                             )
                         if shadow_jobs is not None:
                             shadow_jobs.append(
@@ -881,6 +887,35 @@ class JobImportService:
             attempt.status = "failed"
             attempt.completed_at = observed_at
             attempt.failure_summary = failure_summary[:400]
+
+
+def _baseline_rows(
+    db: Session,
+    final_jobs: Sequence[Mapping[str, object]],
+    mapped_jobs: Sequence[MappedJob],
+    evidence: SourceEvidence | None,
+    now: datetime,
+) -> frozenset[int]:
+    """Positions of the rows read from an employer board that is a baseline."""
+
+    if evidence is None:
+        return frozenset()
+    sources = baseline_sources(db, evidence.attempts, now=now)
+    if not sources:
+        return frozenset()
+    raw = {
+        str(job.get("id") or "").strip(): job
+        for job in final_jobs
+        if isinstance(job, Mapping)
+    }
+    found = frozenset(
+        index
+        for index, mapped in enumerate(mapped_jobs)
+        if row_source_key(raw.get(mapped.watcher_job_id, {}), mapped, sources)
+        is not None
+    )
+    print(f"HOSTED-RECOVERY baseline_sources={len(sources)} rows={len(found)}")
+    return found
 
 
 def _acquire_import_lock(db: Session) -> None:
