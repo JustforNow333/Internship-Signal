@@ -210,10 +210,12 @@ export default function App({ client = hostedApi, initialPath }) {
       error: "",
     }));
     try {
-      const [companies, me, taxonomy] = await Promise.all([
+      const [companies, me, taxonomy, preferences, watchlist] = await Promise.all([
         client.listCompanies(),
         client.getMe(),
         loadTaxonomy(client),
+        client.getPreferences(),
+        client.getWatchlist(),
       ]);
       if (asked !== session.current) return;
       setOnboardingResource({
@@ -221,6 +223,8 @@ export default function App({ client = hostedApi, initialPath }) {
         userId: me.id,
         companies,
         taxonomy,
+        preferences,
+        watchlist,
         error: "",
       });
     } catch (error) {
@@ -283,6 +287,11 @@ export default function App({ client = hostedApi, initialPath }) {
     path,
     resource.data?.companies,
   ]);
+
+  // What setup reads is fetched afresh on each visit: a finished setup changes it.
+  useEffect(() => {
+    if (path !== "/onboarding") setOnboardingResource(NO_ONBOARDING);
+  }, [path]);
 
   const storedPreferences = useRef(null);
   storedPreferences.current = resource.data?.preferences ?? null;
@@ -483,6 +492,9 @@ export default function App({ client = hostedApi, initialPath }) {
         savePreferences={savePreferences}
         saveWatchlist={saveWatchlist}
         suggestCompanies={client.getCompanyRecommendations}
+        listCompanies={() => client.listCompanies()}
+        storedPreferences={resource.data?.preferences || onboardingResource.preferences}
+        watchlist={resource.data?.watchlist || onboardingResource.watchlist}
         userId={resource.data?.me.id || onboardingResource.userId}
       />
     );

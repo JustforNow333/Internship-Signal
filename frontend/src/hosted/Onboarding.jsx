@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import CompanyCatalog from "./CompanyCatalog.jsx";
+import { WATCHLIST_LIMIT } from "./CompanyFilters.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
 import {
   ALERT_FREQUENCIES,
@@ -186,9 +187,19 @@ function CompaniesStep({
   onBack,
   onNext,
 }) {
-  const toggle = (id) => setCompanyIds(toggleSelection(companyIds, id));
-  const selectMany = (ids) =>
-    setCompanyIds([...new Set([...companyIds, ...ids])]);
+  const room = WATCHLIST_LIMIT - companyIds.length;
+  const toggle = (id) => {
+    if (room > 0 || companyIds.includes(id))
+      setCompanyIds(toggleSelection(companyIds, id));
+  };
+  const selectMany = (ids) => {
+    const next = [...new Set([...companyIds, ...ids])];
+    if (next.length <= WATCHLIST_LIMIT) setCompanyIds(next);
+  };
+  let status = `${companyIds.length} ${companyIds.length === 1 ? "company" : "companies"} will be watched`;
+  if (!companyIds.length) status = "Add at least one company to continue";
+  if (room < 0)
+    status = `A watchlist holds up to ${WATCHLIST_LIMIT} companies. Remove ${-room} to continue.`;
   return (
     <section
       className="onboarding-card wide"
@@ -207,6 +218,7 @@ function CompaniesStep({
           load={suggest}
           requestKey={suggestKey}
           selectedIds={companyIds}
+          room={room}
           onToggle={toggle}
           onSelectMany={selectMany}
         />
@@ -222,9 +234,10 @@ function CompaniesStep({
         <button className="ghost-back" onClick={onBack}>
           ← Back
         </button>
+        <p role="status">{status}</p>
         <button
           className="primary large"
-          disabled={!companyIds.length}
+          disabled={!companyIds.length || room < 0}
           onClick={onNext}
         >
           Continue to alerts <span aria-hidden="true">→</span>
@@ -477,6 +490,58 @@ function CompleteStep({
   );
 }
 
+// Setup replaces the whole watchlist and the stored choices, so it is only for
+// an account that is not watching anyone yet.
+function AlreadySetUp({ navigate, companyCount }) {
+  return (
+    <section className="onboarding-card confirmation-card" aria-labelledby="onboarding-title">
+      <span className="confirmation-mark" aria-hidden="true">
+        ✓
+      </span>
+      <p className="eyebrow">Your signal is live</p>
+      <h1 id="onboarding-title">You’re already set up.</h1>
+      <p>
+        You are watching {companyCount} {companyCount === 1 ? "company" : "companies"}. Change
+        them on your watchlist, or change roles and alerts in Settings. Nothing was changed.
+      </p>
+      <div className="confirmation-actions">
+        <button className="primary large" onClick={() => navigate("/app/dashboard")}>
+          Go to my dashboard <span aria-hidden="true">→</span>
+        </button>
+        <button type="button" className="secondary" onClick={() => navigate("/app/watchlist")}>
+          Edit watchlist
+        </button>
+      </div>
+    </section>
+  );
+}
+
+const STORED_CHOICES = [
+  "career_levels",
+  "preferred_locations",
+  "include_remote",
+  "internship_season",
+  "education_level",
+  "class_standing",
+  "alert_frequency",
+  "globally_paused",
+  "include_recent_openings",
+];
+
+// Sign-up stores defaults the student never chose; only a later save counts.
+function savedChoices(stored) {
+  if (!stored?.updated_at || stored.updated_at === stored.created_at) return null;
+  return {
+    roles: { role_ids: stored.role_ids || [], role_tracks: stored.role_tracks || [] },
+    preferences: Object.fromEntries(
+      STORED_CHOICES.filter((key) => stored[key] !== undefined).map((key) => [key, stored[key]]),
+    ),
+  };
+}
+
+const usableIds = (companies) =>
+  new Set(companies.filter((item) => item.selectable !== false).map((item) => item.id));
+
 // Matches that only a new track makes are not emailed until the server says so.
 function silentRoles(taxonomy, roles) {
   if (!taxonomy.expanded || taxonomy.track_emails || !roles.role_tracks.length)
@@ -491,14 +556,30 @@ export default function Onboarding({
   savePreferences,
   saveWatchlist,
   suggestCompanies,
+  listCompanies,
+  storedPreferences,
+  watchlist = [],
   userId,
 }) {
+  // Decided once, so that finishing setup does not replace its own last page.
+  const [alreadyWatching] = useState(() => watchlist.length);
+  const [stored] = useState(() => savedChoices(storedPreferences));
   const [draft] = useState(() => storedDraft(userId));
-  const [step, setStep] = useState(draft?.step || 1);
-  const [roles, setRoles] = useState(draft?.roles || { role_ids: [], role_tracks: [] });
+  const [catalog, setCatalog] = useState(companies);
   // Only what is still offered: an employer can be withdrawn between visits.
-  const [companyIds, setCompanyIds] = useState(() =>
-    (draft?.companyIds || []).filter((id) => companies.some((item) => item.id === id)),
+  const [companyIds, setCompanyIds] = useState(() => {
+    const usable = usableIds(companies);
+    return (draft?.companyIds || []).filter((id) => usable.has(id));
+  });
+  // How many picked employers had to be left out.
+  const [dropped, setDropped] = useState(() => (draft?.companyIds || []).length - companyIds.length);
+  const [step, setStep] = useState(() => {
+    const wanted = draft?.step || 1;
+    const revisit = dropped || !companyIds.length || companyIds.length > WATCHLIST_LIMIT;
+    return wanted === 4 && revisit ? 3 : wanted;
+  });
+  const [roles, setRoles] = useState(
+    draft?.roles || stored?.roles || { role_ids: [], role_tracks: [] },
   );
   const [preferences, setPreferences] = useState({
     career_levels: [...DEFAULT_CAREER_LEVELS],
@@ -510,14 +591,15 @@ export default function Onboarding({
     alert_frequency: "as_detected",
     globally_paused: false,
     include_recent_openings: true,
+    ...stored?.preferences,
     ...draft?.preferences,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
-    if (step > 4) clearDraft(userId);
+    if (step > 4 || alreadyWatching) clearDraft(userId);
     else storeDraft(userId, { step, roles, companyIds, preferences });
-  }, [userId, step, roles, companyIds, preferences]);
+  }, [userId, step, roles, companyIds, preferences, alreadyWatching]);
   // The choices so far; locations and season can still change on step 4.
   const choices = {
     roles: [
@@ -530,7 +612,26 @@ export default function Onboarding({
     internship_season: preferences.internship_season,
   };
 
+  // After a refusal: drop what the server no longer offers and show the list again.
+  const reviewCompanies = async () => {
+    if (!listCompanies) return false;
+    const latest = await listCompanies().catch(() => null);
+    if (!latest) return false;
+    const usable = usableIds(latest);
+    const kept = companyIds.filter((id) => usable.has(id));
+    if (kept.length === companyIds.length) return false;
+    setCatalog(latest);
+    setCompanyIds(kept);
+    setDropped(companyIds.length - kept.length);
+    setStep(3);
+    return true;
+  };
+
   const finish = async () => {
+    if (!companyIds.length) {
+      setStep(3);
+      return;
+    }
     setSaving(true);
     setError("");
     try {
@@ -550,6 +651,7 @@ export default function Onboarding({
       );
       setStep(5);
     } catch (saveError) {
+      if (saveError.status === 400 && (await reviewCompanies())) return;
       setError(saveError.message || "We couldn’t activate your watchlist.");
     } finally {
       setSaving(false);
@@ -565,7 +667,18 @@ export default function Onboarding({
         </button>
       </header>
       <main className="onboarding-main">
+        {alreadyWatching ? (
+          <AlreadySetUp navigate={navigate} companyCount={alreadyWatching} />
+        ) : (
+          <>
         {step <= 4 && <Progress step={step} />}
+        {step === 3 && dropped > 0 && (
+          <p className="error-banner" role="status">
+            {dropped === 1
+              ? "1 employer you had picked is no longer available and was removed."
+              : `${dropped} employers you had picked are no longer available and were removed.`}
+          </p>
+        )}
         {step === 1 && (
           <CareerStagesStep
             careerLevels={preferences.career_levels}
@@ -586,7 +699,7 @@ export default function Onboarding({
         )}
         {step === 3 && (
           <CompaniesStep
-            companies={companies}
+            companies={catalog}
             taxonomy={taxonomy}
             companyIds={companyIds}
             setCompanyIds={setCompanyIds}
@@ -617,6 +730,8 @@ export default function Onboarding({
             listedWindowDays={taxonomy.listed_window_days}
             silentRoles={silentRoles(taxonomy, roles)}
           />
+        )}
+          </>
         )}
       </main>
     </div>

@@ -10,10 +10,12 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App.jsx";
 import { HostedApiError, createMockHostedApi } from "../hosted/api.js";
 import { makeHostedFixtures } from "../hosted/fixtures.js";
+import { newAccountFixtures } from "./newAccount.js";
 import WatchlistPage from "../hosted/WatchlistPage.jsx";
 
 function renderApp(path, options = {}) {
-  const client = options.client || createMockHostedApi(options);
+  const setup = path === "/onboarding" && !options.fixtures ? { fixtures: newAccountFixtures() } : {};
+  const client = options.client || createMockHostedApi({ ...options, ...setup });
   return { client, ...render(<App initialPath={path} client={client} />) };
 }
 
@@ -201,6 +203,7 @@ describe("hosted Internship Signal MVP", () => {
   it("does not allow an unavailable catalog company to be selected", async () => {
     const fixtures = makeHostedFixtures();
     fixtures.companies = [{ ...fixtures.companies[0], selectable: false }];
+    fixtures.watchlist = [];
     renderApp("/onboarding", { fixtures });
     await continueFromCareerStages();
     fireEvent.click(
@@ -671,6 +674,7 @@ describe("hosted Internship Signal MVP", () => {
   it("loads onboarding when an unrelated matches request is unavailable", async () => {
     const client = createMockHostedApi({
       failures: { matches: "Matches are temporarily unavailable." },
+      fixtures: newAccountFixtures(),
     });
     renderApp("/onboarding", { client });
     expect(

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import App from "../App.jsx";
 import { createMockHostedApi } from "../hosted/api.js";
-import { makeHostedFixtures } from "../hosted/fixtures.js";
+import { newAccountFixtures } from "./newAccount.js";
 
 const track = (id, label, legacy = false) => ({
   id,
@@ -31,7 +31,7 @@ const taxonomy = (trackEmails) => ({
 
 async function finishSetup({ roles, trackEmails = false }) {
   const client = createMockHostedApi({
-    fixtures: { ...makeHostedFixtures(), taxonomy: taxonomy(trackEmails) },
+    fixtures: newAccountFixtures({ taxonomy: taxonomy(trackEmails) }),
   });
   render(<App initialPath="/onboarding" client={client} />);
   fireEvent.click(

@@ -994,3 +994,7 @@ button.danger:hover { background: #9f3021; color: white; }
   .modal-actions { align-items: stretch; flex-direction: column-reverse; }
 }
 .link-button { border: 0; background: none; padding: 0; min-height: 24px; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+
+.confirmation-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 18px; }
+.limit-note { margin: 8px 0; font-weight: 600; }
+.onboarding-actions [role="status"] { margin: 0; }

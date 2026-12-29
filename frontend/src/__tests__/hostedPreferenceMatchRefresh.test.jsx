@@ -3,14 +3,15 @@ import { describe, expect, it, vi } from "vitest";
 
 import App from "../App.jsx";
 import { HostedApiError, createMockHostedApi } from "../hosted/api.js";
+import { newAccountFixtures } from "./newAccount.js";
 
 const EXCLUDED_TITLE = "Software Engineering Intern, Payments";
 
 // The backend reconciles a user's matches when a matching preference changes,
 // so after the save the Active list it serves no longer contains the
 // now-ineligible posting. The mock models that server-side effect here.
-function reconcilingClient() {
-  const client = createMockHostedApi();
+function reconcilingClient(fixtures) {
+  const client = createMockHostedApi({ fixtures });
   const getMatches = client.getMatches;
   const original = client.updatePreferences;
   let reconciled = false;
@@ -96,7 +97,7 @@ describe("Active matches after a preference save", () => {
 
 describe("onboarding preference save", () => {
   it("does not request matches before a workspace is loaded", async () => {
-    const { client, matchesSpy, updatePreferences } = reconcilingClient();
+    const { client, matchesSpy, updatePreferences } = reconcilingClient(newAccountFixtures());
     renderApp("/onboarding", client);
     fireEvent.click(await screen.findByRole("button", { name: /Continue to roles/i }));
     fireEvent.click((await screen.findByText("Software Engineering")).closest("label"));

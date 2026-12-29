@@ -1,7 +1,13 @@
 import { useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
-import { CompanyFilterSelects, useCompanyFilters } from "./CompanyFilters.jsx";
+import {
+  CompanyFilterSelects,
+  useCompanyFilters,
+  WatchlistFull,
+  WATCHLIST_FULL,
+  WATCHLIST_LIMIT,
+} from "./CompanyFilters.jsx";
 import {
   CompanyMark,
   RequestCompanyDialog,
@@ -27,6 +33,7 @@ export default function WatchlistPage({
   // Suggested employers ticked but not yet added.
   const [ticked, setTicked] = useState([]);
   const toAdd = ticked.filter((id) => !entryFor(id));
+  const room = WATCHLIST_LIMIT - watchlist.length;
   // Suggestions leave out watched employers, so ask again after a change.
   const suggestKey = watchlist
     .map((entry) => entry.company_id)
@@ -34,9 +41,13 @@ export default function WatchlistPage({
     .join(",");
 
   const addMany = async (ids, source) => {
-    setSavingId(source);
     setNotice("");
     setError("");
+    if (ids.length > room) {
+      setError(room > 0 ? `A watchlist holds up to ${WATCHLIST_LIMIT} companies; there is room for ${room}.` : WATCHLIST_FULL);
+      return;
+    }
+    setSavingId(source);
     try {
       await saveWatchlist([
         ...watchlist,
@@ -122,6 +133,7 @@ export default function WatchlistPage({
             load={() => suggestCompanies()}
             requestKey={suggestKey}
             selectedIds={toAdd}
+            room={room - toAdd.length}
             onToggle={(id) =>
               setTicked(
                 ticked.includes(id)
@@ -170,6 +182,7 @@ export default function WatchlistPage({
             disabled: saving,
           }}
         />
+        <WatchlistFull room={room} />
         {visible.length ? (
           <div className="watchlist-grid">
             {visible.map((company) => {
@@ -219,7 +232,7 @@ export default function WatchlistPage({
                     ) : (
                       <button
                         className="add-button"
-                        disabled={saving || company.selectable === false}
+                        disabled={saving || company.selectable === false || room <= 0}
                         onClick={() => persist(company, "add")}
                       >
                         {company.selectable === false

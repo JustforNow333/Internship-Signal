@@ -6,6 +6,7 @@ import App from "../App.jsx";
 import { createMockHostedApi } from "../hosted/api.js";
 import { ROLE_OPTIONS } from "../hosted/constants.js";
 import { makeHostedFixtures } from "../hosted/fixtures.js";
+import { newAccountFixtures } from "./newAccount.js";
 import MatchCard from "../hosted/MatchCard.jsx";
 import MatchDrawer from "../hosted/MatchDrawer.jsx";
 import { careerLevelLabel, normalizeMatch, reasonText } from "../hosted/matchModel.js";
@@ -208,7 +209,7 @@ describe("FindSooner branding and copy", () => {
   });
 
   it("has no stale copy during onboarding", async () => {
-    renderApp("/onboarding");
+    renderApp("/onboarding", newAccountFixtures());
     await screen.findByRole("heading", {
       name: "What kind of opportunities are you looking for?",
     });

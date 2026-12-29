@@ -3,13 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App.jsx";
 import { createMockHostedApi } from "../hosted/api.js";
+import { newAccountFixtures } from "./newAccount.js";
 
 function renderApp(path, client = createMockHostedApi()) {
   return { client, ...render(<App initialPath={path} client={client} />) };
 }
 
 const signedInAs = (id) => {
-  const client = createMockHostedApi();
+  const client = createMockHostedApi({ fixtures: newAccountFixtures() });
   const load = client.getMe.bind(client);
   client.getMe = async () => ({ ...(await load()), id });
   return client;

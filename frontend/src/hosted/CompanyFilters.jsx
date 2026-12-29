@@ -72,6 +72,16 @@ const FAMILIES = [
   { id: "business", label: "Business & consulting" },
 ];
 
+export const WATCHLIST_FULL = `Your watchlist is full (${WATCHLIST_LIMIT} companies). Remove one to add another.`;
+
+export function WatchlistFull({ room }) {
+  return room > 0 ? null : (
+    <p className="scan-note limit-note" role="status">
+      {WATCHLIST_FULL}
+    </p>
+  );
+}
+
 // Follow a whole narrowed list at once, such as every bank. Never offered for
 // the unfiltered catalog.
 function AddAllShown({ visible, selectedIds, onAdd, disabled }) {

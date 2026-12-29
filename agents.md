@@ -136,6 +136,14 @@
   the schema, so services and migrations can sign in as it. Switching a
   service's database URL is a separately approved production step.
 
+## Onboarding and watchlist
+
+- Setup replaces preferences and the watchlist, so it is offered only while an
+  account watches nothing. Drafts keep only selectable employers, and a save
+  refused for an unsupported one returns to the company list.
+- `WATCHLIST_LIMIT` (200) matches `WatchlistUpdate`; every way of adding must
+  respect it before a request is sent.
+
 ## Required every prompt
 
 - After every user prompt, update the root `agents.md`, `claude.md`, and

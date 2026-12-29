@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { WatchlistFull, WATCHLIST_LIMIT } from "./CompanyFilters.jsx";
 
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -12,13 +13,14 @@ function evidence(company) {
   return parts.join(" · ");
 }
 
-function Choice({ company, detail, checked, onToggle, note }) {
+function Choice({ company, detail, checked, onToggle, note, full }) {
   return (
     <li>
       <label className={checked ? "selected" : ""}>
         <input
           type="checkbox"
           checked={checked}
+          disabled={full && !checked}
           onChange={() => onToggle(company.company_id)}
         />
         <span>
@@ -35,6 +37,7 @@ function Choice({ company, detail, checked, onToggle, note }) {
  * Employers that match the user's choices, ticked into `selectedIds`.
  * Nothing is followed here; the caller decides what to do with the ticks.
  * `load` answers the API's groups; `requestKey` changes when they may.
+ * `room` is how many more the watchlist can take.
  */
 export default function CompanyRecommendations({
   load,
@@ -42,6 +45,7 @@ export default function CompanyRecommendations({
   selectedIds,
   onToggle,
   onSelectMany,
+  room = Infinity,
 }) {
   const [resource, setResource] = useState({ status: "loading", groups: [] });
   useEffect(() => {
@@ -86,6 +90,8 @@ export default function CompanyRecommendations({
     ...new Set(listed.flatMap((group) => group.companies.map((company) => company.company_id))),
   ];
   const notTicked = everyone.filter((id) => !selectedIds.includes(id));
+  // A button that would overfill the watchlist is not offered.
+  const crowded = room > 0 && notTicked.length > room;
 
   return (
     <section className="suggestions" aria-labelledby="suggestions-title">
@@ -94,7 +100,14 @@ export default function CompanyRecommendations({
         Employers with openings that match what you chose. Nothing is followed
         until you add it.
       </p>
-      {listed.length > 1 && notTicked.length > 1 && (
+      <WatchlistFull room={room} />
+      {crowded && (
+        <p className="scan-note limit-note" role="status">
+          Your watchlist has room for {room} more {room === 1 ? "company" : "companies"} (limit{" "}
+          {WATCHLIST_LIMIT}). Tick the ones you want.
+        </p>
+      )}
+      {listed.length > 1 && notTicked.length > 1 && notTicked.length <= room && (
         <button type="button" className="text-button" onClick={() => onSelectMany(notTicked)}>
           Select all {everyone.length} suggested employers
         </button>
@@ -106,7 +119,7 @@ export default function CompanyRecommendations({
         return (
           <fieldset key={group.role_id}>
             <legend>{group.role_label}</legend>
-            {missing.length > 1 && (
+            {missing.length > 1 && missing.length <= room && (
               <button
                 type="button"
                 className="text-button"
@@ -130,6 +143,7 @@ export default function CompanyRecommendations({
                   note={company.collection_delayed ? UNCHECKED : ""}
                   checked={selectedIds.includes(company.company_id)}
                   onToggle={onToggle}
+                  full={room <= 0}
                 />
               ))}
             </ul>
@@ -147,6 +161,7 @@ export default function CompanyRecommendations({
                       note={company.collection_delayed ? UNCHECKED : ""}
                       checked={selectedIds.includes(company.company_id)}
                       onToggle={onToggle}
+                      full={room <= 0}
                     />
                   ))}
                 </ul>

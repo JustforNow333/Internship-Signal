@@ -418,3 +418,5 @@
 - Printing is not telling: what was only logged is still emailed when email is
   turned on. A repeat alert (same user, page and posting number) is a finding
   however small the volume.
+- Setup is offered only to an account that watches nothing; the watchlist cap
+  (200) is enforced in the UI before any request.
