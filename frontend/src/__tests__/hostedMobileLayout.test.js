@@ -55,4 +55,9 @@ describe("phone layout", () => {
   it("lets the match views wrap", () => {
     expect(ruleBodies(".match-views").join(";")).toMatch(/flex-wrap:\s*wrap/);
   });
+
+  // "Select all", "Sign out" and "Exit setup" were 19-23 px tall.
+  it("gives text buttons a target of at least 24 px", () => {
+    expect(ruleBodies(".text-button").join(";")).toMatch(/min-height:\s*(2[4-9]|[3-9]\d)px/);
+  });
 });
