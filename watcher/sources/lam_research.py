@@ -18,7 +18,12 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from watcher.config import CompanyCfg
-from watcher.sources.contracts import JsonHttpResponse, SourceError, SourceSchemaError
+from watcher.sources.contracts import (
+    JsonHttpResponse,
+    SourceError,
+    SourceFetchError,
+    SourceSchemaError,
+)
 from watcher.sources.diagnostics import DirectDiagnosticsMixin
 from watcher.sources.retry import DEFAULT_MAX_ATTEMPTS, RequestRetrier, RetryPolicy
 from watcher.sources.rows import iso_date, make_row
@@ -134,10 +139,19 @@ class LamResearchSource(DirectDiagnosticsMixin):
 
         previous: _Snapshot | None = None
         last_instability: _SnapshotUnstable | None = None
+        listed: dict[str, dict] = {}
         for _pass_number in range(1, self.max_snapshot_passes + 1):
             self.snapshot_passes_requested += 1
             try:
-                snapshot = self._snapshot(company)
+                snapshot = self._snapshot(company, listed)
+            except SourceFetchError:
+                if not listed:
+                    raise
+                return self._finish_partial(
+                    list(listed.values()),
+                    reason="pagination_request_failed",
+                    failed_request_count=self.retry_attempts + 1,
+                )
             except _SnapshotUnstable as exc:
                 last_instability = exc
                 previous = None
@@ -151,17 +165,22 @@ class LamResearchSource(DirectDiagnosticsMixin):
                 return self._finish(list(snapshot.rows))
             previous = snapshot
 
+        if listed:
+            return self._finish_partial(
+                list(listed.values()), failed_request_count=self.retry_attempts
+            )
         detail = f": {last_instability}" if last_instability is not None else ""
         raise SourceSchemaError(
             "lam_research snapshot did not stabilize within the bounded pass limit"
             f"{detail}"
         )
 
-    def _snapshot(self, company: CompanyCfg) -> _Snapshot:
+    def _snapshot(self, company: CompanyCfg, listed: dict[str, dict]) -> _Snapshot:
         rows: list[dict] = []
         identities: set[str] = set()
         requisition_ids: set[str] = set()
         urls: set[str] = set()
+        by_identity: dict[str, dict] = {}
         expected_total: int | None = None
         raw_count = 0
 
@@ -234,6 +253,10 @@ class LamResearchSource(DirectDiagnosticsMixin):
                 identity = str(row["extra"]["lam_research_pcsx_id"])
                 requisition_id = str(row["extra"]["source_requisition_id"])
                 source_url = str(row["source_url"])
+                if by_identity.setdefault(identity, row) != row:
+                    raise SourceSchemaError(
+                        "lam_research returned conflicting PCSX posting IDs"
+                    )
                 if identity in identities:
                     raise _SnapshotUnstable(
                         "lam_research returned a duplicate PCSX posting ID"
@@ -250,6 +273,7 @@ class LamResearchSource(DirectDiagnosticsMixin):
                 requisition_ids.add(requisition_id)
                 urls.add(source_url)
                 rows.append(row)
+                listed.setdefault(identity, row)
 
         raise SourceSchemaError(
             "lam_research exhausted its maximum page safeguard"

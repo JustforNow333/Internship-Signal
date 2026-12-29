@@ -130,7 +130,7 @@ def test_explicit_exact_zero_must_repeat_before_being_accepted():
     assert src.last_health_diagnostics.complete
 
 
-def test_unstable_complete_snapshots_fail_closed():
+def test_unstable_complete_snapshots_are_never_called_complete():
     payload = fixture_payload()
     changed = copy.deepcopy(payload)
     changed["hits"][0]["metas"][2]["value"] = "Changed title"
@@ -139,20 +139,22 @@ def test_unstable_complete_snapshots_fail_closed():
         max_snapshot_passes=2,
     )
 
-    with pytest.raises(SourceSchemaError, match="stable complete inventory"):
-        src.fetch(company())
+    rows = src.fetch(company())
+
+    assert len(rows) == 2
+    assert src.last_health_diagnostics.incomplete
     assert not src.last_health_diagnostics.complete
 
 
-def test_only_approximate_terminal_probes_fail_closed():
+def test_only_approximate_terminal_probes_are_never_called_complete():
     payload = fixture_payload()
     src, calls = source(
         [payload, terminal(payload, estimated=True), terminal(payload, estimated=True)],
         max_terminal_probes=2,
     )
 
-    with pytest.raises(SourceSchemaError, match="exact terminal total"):
-        src.fetch(company())
+    assert len(src.fetch(company())) == 2
+    assert not src.last_health_diagnostics.complete
     assert len(calls) == 3
 
 

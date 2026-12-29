@@ -5,10 +5,11 @@ public ``/apisearch/card_search_api`` endpoint. Offset pages are not safe: the
 date sort has ties and repeated live passes produced duplicate/omitted records
 whose counts cancelled out. This adapter therefore never paginates.
 
-Each accepted inventory has one atomic response containing every result. A
+Each complete inventory has one atomic response containing every result. A
 one-record request at its reported terminal boundary must then return an exact,
-non-estimated empty result with the same total. Two consecutive complete
-inventories must agree after sorting by stable ``card_id``. The endpoint's
+non-estimated empty result with the same total, and two consecutive inventories
+must agree after sorting by stable ``card_id``. Where that cannot be shown, the
+postings that were listed are published as an incomplete result. The endpoint's
 current inventory fits below its tested 1,000-result request limit; growth past
 that bound fails closed instead of silently truncating. The board is already
 scoped to Dassault Systèmes group careers by the official host and
@@ -77,6 +78,14 @@ class _Snapshot:
     postings: tuple[_Posting, ...]
 
 
+class _Unproven(SourceSchemaError):
+    """An inventory whose terminal boundary could not be confirmed."""
+
+    def __init__(self, message: str, postings: tuple[_Posting, ...]) -> None:
+        super().__init__(message)
+        self.postings = postings
+
+
 class DassaultSource(DirectDiagnosticsMixin):
     """Collect the official group-wide Dassault careers inventory."""
 
@@ -120,14 +129,26 @@ class DassaultSource(DirectDiagnosticsMixin):
         self._begin_direct_diagnostics()
         self.request_count = 0
         previous: _Snapshot | None = None
+        listed: dict[str, _Posting] = {}
         for _ in range(self.max_snapshot_passes):
-            current = self._fetch_snapshot()
+            try:
+                current = self._fetch_snapshot()
+            except _Unproven as exc:
+                # Asking again has not helped, and would only add requests.
+                listed.update((posting.identity, posting) for posting in exc.postings)
+                if not listed:
+                    raise
+                break
+            listed.update((posting.identity, posting) for posting in current.postings)
             if current == previous:
                 rows = [_row(posting, company) for posting in current.postings]
                 self._finish_direct_diagnostics(rows)
                 return rows
             previous = current
-        raise SourceSchemaError("dassault could not prove a stable complete inventory")
+        if not listed:
+            raise SourceSchemaError("dassault could not prove a stable complete inventory")
+        ordered = sorted(listed.values(), key=lambda posting: int(posting.identity))
+        return self._finish_partial([_row(posting, company) for posting in ordered])
 
     def _fetch_snapshot(self) -> _Snapshot:
         hits, total, estimated = _envelope(
@@ -142,6 +163,7 @@ class DassaultSource(DirectDiagnosticsMixin):
         if len(hits) != total:
             raise SourceSchemaError("dassault atomic response omitted inventory records")
 
+        unproven = ""
         for _ in range(self.max_terminal_probes):
             terminal_hits, terminal_total, terminal_estimated = _envelope(
                 self._request(start=total, results=1),
@@ -149,13 +171,15 @@ class DassaultSource(DirectDiagnosticsMixin):
                 result_limit=1,
             )
             if terminal_total != total:
-                raise SourceSchemaError("dassault inventory total changed during snapshot")
+                unproven = "dassault inventory total changed during snapshot"
+                break
             if terminal_hits:
-                raise SourceSchemaError("dassault terminal probe found omitted records")
+                unproven = "dassault terminal probe found omitted records"
+                break
             if not terminal_estimated:
                 break
         else:
-            raise SourceSchemaError("dassault could not obtain an exact terminal total")
+            unproven = "dassault could not obtain an exact terminal total"
 
         postings = tuple(sorted((_posting(hit) for hit in hits), key=lambda job: int(job.identity)))
         identities = [posting.identity for posting in postings]
@@ -164,6 +188,8 @@ class DassaultSource(DirectDiagnosticsMixin):
             raise SourceSchemaError("dassault duplicate posting identity")
         if len(urls) != len(set(urls)):
             raise SourceSchemaError("dassault duplicate canonical posting URL")
+        if unproven:
+            raise _Unproven(unproven, postings)
         return _Snapshot(postings)
 
     def _request(self, *, start: int, results: int) -> Any:

@@ -11,6 +11,7 @@ import socket
 import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from json import JSONDecodeError
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
@@ -46,7 +47,7 @@ def fetch_json(url: str, source_name: str, timeout: int = DEFAULT_TIMEOUT_SECOND
             body = response.read()
     except HTTPError as exc:
         raise SourceFetchError(f"{source_name} fetch failed with HTTP {exc.code}: {url}") from exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         raise SourceFetchError(f"{source_name} fetch failed: {url}") from exc
 
     try:
@@ -78,7 +79,7 @@ def fetch_text(
         raise SourceFetchError(
             f"{source_name} fetch failed with HTTP {exc.code}: {_safe_url(url)}"
         ) from exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         raise SourceFetchError(f"{source_name} fetch failed: {_safe_url(url)}") from exc
     if len(body) > max_response_bytes:
         raise SourceFetchError(
@@ -217,7 +218,7 @@ def post_form_text_response(
             status_code=exc.code,
             retryable=exc.code == 429 or exc.code in {500, 502, 503, 504},
         ) from exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} POST failed: code={code} endpoint={_safe_url(url)}",
@@ -279,7 +280,7 @@ def _post_encoded_response(
                 status_code=exc.code,
                 retryable=exc.code == 429 or exc.code in {500, 502, 503, 504},
             ) from diagnostic_exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} POST failed: code={code} endpoint={_safe_url(url)}",
@@ -332,7 +333,7 @@ def get_json_response(
                 status_code=exc.code,
                 retryable=exc.code == 429 or exc.code in {500, 502, 503, 504},
             ) from diagnostic_exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} GET failed: code={code} endpoint={_safe_url(url)}",
@@ -371,7 +372,7 @@ def get_text_response(
             source_name=source_name,
             max_response_bytes=max_response_bytes,
         )
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} GET failed: code={code} endpoint={_safe_url(url)}",

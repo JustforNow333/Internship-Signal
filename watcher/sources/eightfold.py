@@ -15,7 +15,11 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 from watcher.config import CompanyCfg
-from watcher.sources.contracts import JsonHttpResponse, SourceSchemaError
+from watcher.sources.contracts import (
+    JsonHttpResponse,
+    SourceFetchError,
+    SourceSchemaError,
+)
 from watcher.sources.direct import DirectRecordAdapter
 from watcher.sources.parsing import page_fingerprint
 from watcher.sources.retry import DEFAULT_MAX_ATTEMPTS, RequestRetrier, RetryPolicy
@@ -93,7 +97,16 @@ class EightfoldSource(DirectRecordAdapter):
         for page_number in range(1, self.max_pages + 2):
             if page_number > 1 and self.page_delay_seconds:
                 self._sleeper(self.page_delay_seconds)
-            payload = self._fetch_page(host, domain, self.raw_count)
+            try:
+                payload = self._fetch_page(host, domain, self.raw_count)
+            except SourceFetchError:
+                if not rows:
+                    raise
+                return self._finish_partial(
+                    rows,
+                    reason="pagination_request_failed",
+                    failed_request_count=self.retry_attempts + 1,
+                )
             records, total = _page_records(payload, domain)
             self.pages_requested += 1
 

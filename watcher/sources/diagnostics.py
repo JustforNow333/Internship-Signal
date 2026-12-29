@@ -62,6 +62,29 @@ class DirectDiagnosticsMixin:
         self._diagnostic_reasons: list[str] = []
         self.last_health_diagnostics = DirectSourceDiagnostics()
 
+    def _finish_partial(
+        self,
+        rows: list[dict],
+        *,
+        reason: str = "snapshot_unstable",
+        failed_request_count: int = 0,
+    ) -> list[dict]:
+        """Publish postings from a read that could not prove it saw them all.
+
+        Every row was listed by the source just now, so it is kept. The result
+        is incomplete: it never retires a posting or counts as a full list.
+        """
+
+        self._finish_direct_diagnostics(
+            rows,
+            failed_request_count=failed_request_count,
+            incomplete=True,
+            degraded=True,
+            complete=False,
+            reason_codes=(reason,),
+        )
+        return rows
+
     def _record_parse_diagnostics(
         self,
         malformed_rows: int,
