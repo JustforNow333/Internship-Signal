@@ -1,5 +1,9 @@
 # Agents Guide
 
+- A direct read that cannot prove the whole board (shifting pages, a failed
+  later page) is published `incomplete`, never `complete`; it retires nothing.
+  Schema and identity conflicts still fail closed.
+
 ## Current integration
 
 - `product-mvp` is the hosted multi-user product branch.

@@ -248,7 +248,8 @@ or inconsistent pages, and uses same-host numeric posting-detail IDs. A
 retryable page fetch gets at most three attempts and each crawl gets at most
 five retries. If a credible total changes, all rows and pagination state are
 discarded and one fresh crawl starts at offset zero; only a fully consistent
-replacement crawl succeeds. The adapter never performs per-job enrichment.
+replacement crawl is complete, and a second change publishes the parsed rows as
+incomplete. The adapter never performs per-job enrichment.
 
 **Bain & Company** uses the official anonymous, referer-gated careers-search
 API. `start` is a zero-based page number; stable `totalResults`, full bounded
@@ -259,8 +260,8 @@ detail/program URLs are required.
 with `appid=careers`, `sortby=url`, `fr`/`nr`, and one-based page metadata. A
 result is trusted only after two consecutive complete snapshots agree on the
 total, sanitized page membership, canonical rows, duplicates, and parse
-diagnostics. At most three complete passes are attempted and passes are never
-unioned. Only posting-specific `careers.ibm.com` URLs are accepted.
+diagnostics. At most three complete passes are attempted; passes are unioned
+only into an incomplete result. Only posting-specific `careers.ibm.com` URLs are accepted.
 
 **Epic** requires exact ID-set agreement between the official server-rendered
 Next.js Flight jobs contract and `/cached-api/jobs/search/`. Published listing
@@ -313,13 +314,14 @@ query/location, and zero-based `start`; its default sort is `timestamp` and its
 pages contain at most ten rows. Require a stable exact `count`, exact page
 arithmetic, unique numeric PCSX and ATS IDs, canonical `/careers/job/{id}` URLs,
 an empty request at the exact terminal offset, and two consecutive complete
-snapshots agreeing on total and both identity sets. Title, locations, and
+snapshots agreeing on total and both identity sets; otherwise the listed rows
+are incomplete. Title, locations, and
 posting timestamp are required; department is optional because the live global
 inventory contains a legitimate blank. Use a conservative per-page delay and
 the shared transport's truthful project user agent. Failed envelopes, applied
 filters, fuzzy search, malformed identities, duplicates/omissions, drift,
 premature termination, retries exhausted after throttling, and safety-cap
-exhaustion fail closed; never rotate identity or bypass tenant authorization.
+exhaustion are never complete; never rotate identity or bypass tenant authorization.
 
 **MediaTek** uses its own first-party careers portal and stays a separate
 adapter because the portal's tRPC input schema, locale enum, and property
@@ -398,8 +400,8 @@ overlay matched on position, location, and duration, which narrows a row's
 `active` flag without adding or removing postings.
 
 Require an array payload, a positive integer id, non-empty position, category,
-availability, city, team, duration, and overview, and a two-sided salary range
-when either bound is present. The inventory publishes no posting date, so none
+availability, city, team, duration (which a `Full-Time` role may omit), and
+overview, and a two-sided salary range when either bound is present. The inventory publishes no posting date, so none
 is claimed. Malformed or schema-invalid records, a row count that disagrees
 with the payload, duplicate ids or URLs, a non-closed or malformed overlay
 entry, a payload past the record safeguard, and an inventory that does not

@@ -61,8 +61,13 @@ concurrency origin, a watchlist entry, and tests.
 **Direct-complete is a claim with a standard behind it.** An adapter may only
 report `complete=true` when it can prove exact totals, page termination,
 stable posting identity, canonical URLs, and observable failure behavior, and
-when two consecutive snapshots agree. Anything less fails closed, or registers
-as practical-partial and permanently publishes `complete=false`. Counts are
+when two consecutive snapshots agree. Anything less is never `complete=true`:
+it fails closed, or registers as practical-partial and permanently publishes
+`complete=false`. Bechtel, Dassault, IBM, Lam Research, SuccessFactors, and
+Eightfold also publish an *incomplete* result when a board keeps shifting or a
+later page fails: the postings listed are kept with `incomplete=true`, so
+nothing is retired on them. Schema and identity conflicts, including one posting
+ID with two different contents, still fail closed. Counts are
 never inferred from "the payload looked big."
 
 Company coverage is layered: the original 251-company recognizable-tech
