@@ -908,6 +908,11 @@ button.danger:hover { background: #9f3021; color: white; }
 .modal p { color: var(--ink-soft); }
 .modal-copy p { margin-bottom: 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; }
+.feedback-modal { max-height: 100%; overflow-y: auto; }
+.feedback-modal textarea { width: 100%; resize: vertical; font: inherit; }
+.feedback-attach { display: flex; align-items: flex-start; gap: 8px; color: var(--ink-soft); font-size: 12.5px; }
+.app-feedback { margin-top: 28px; text-align: center; font-size: 12.5px; }
+.drawer-report { padding: 14px 27px; font-size: 12.5px; }
 .modal-heading { display: flex; justify-content: space-between; gap: 20px; }
 .icon-button { border: 0; background: transparent; font-size: 22px; }
 .modal .field { margin: 16px 0; }
