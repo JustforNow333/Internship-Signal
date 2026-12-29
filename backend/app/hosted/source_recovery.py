@@ -4,9 +4,9 @@ Storing an opening for the first time normally means it is new, and it is
 announced. That is wrong for a board that has been unreadable for days, that
 answered with nothing it used to hold, or that a newly configured adapter
 reads: its backlog is new only to us. Jobs stored from such a board are marked
-as ``--career-stage-backfill`` marks them, so they are shown to watchers but an
-undated one is never announced. A posting date after a watch began is the
-employer's own word and still counts.
+as ``--career-stage-backfill`` marks them, so an undated one is never announced,
+and a user who turned recent openings off gets no match for it. A posting date
+after a watch began is the employer's own word and still counts.
 
 Only the recorded history is read, and nothing is judged without it.
 """
@@ -35,14 +35,14 @@ def baseline_sources(
     """Source keys among this collection's successful attempts that are a baseline.
 
     A source is steady, and so announces, when it has had a whole, believable
-    reading in the last ``RECOVERY_AFTER``; when its latest observation is such
-    a reading, because the collector was merely paused; or, for a board that is
-    never read whole, when it has been delivering for longer than that without
-    a gap as long. Anything else read now is a baseline. A first partial read
-    does not end that: the next one may reach postings it missed.
+    reading in the last ``RECOVERY_AFTER``, or, for a board that is never read
+    whole, when it has been delivering for longer than that without a gap as
+    long. Anything else read now is a baseline. A first partial read does not
+    end that: the next one may reach postings it missed.
 
     If nothing at all has been recorded for that long, the history says nothing
-    about today and no source is judged.
+    about today and no source is judged, not even a new adapter's: the collector
+    was stopped, or observations are no longer being written.
     """
 
     read = sorted(
@@ -104,7 +104,6 @@ def baseline_sources(
     rows = db.execute(
         select(
             marked.c.key,
-            func.max(marked.c.at).label("seen"),
             func.max(marked.c.at).filter(marked.c.whole).label("whole"),
             func.min(marked.c.at).filter(marked.c.delivered).label("first"),
             func.max(marked.c.at).filter(marked.c.delivered).label("last"),
@@ -117,7 +116,7 @@ def baseline_sources(
 
     steady: set[str] = set()
     for row in rows:
-        if row.whole is not None and (row.whole >= since or row.whole == row.seen):
+        if row.whole is not None and row.whole >= since:
             steady.add(row.key)
         elif row.last is not None and row.last >= since:
             if (row.resumed or row.first) < since:

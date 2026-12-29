@@ -155,11 +155,28 @@ def test_a_short_outage_still_announces(hosted, catalog) -> None:
 def test_a_paused_collector_is_not_a_failed_source(hosted, catalog) -> None:
     services, _mailer, clock = hosted
     watcher_since_last_month(services, clock)
-    history(services, clock, (DIRECT_KEY, 24 * 9, {}), ("company:other:direct:lever", 1, {}))
+    history(services, clock, (DIRECT_KEY, 24 * 9, {}))
 
     collect(services, catalog, clock, [undated()])
 
     assert stored(services) == (1, 1, [False])
+
+
+def test_an_adapter_dropped_and_configured_again_is_a_baseline(hosted, catalog) -> None:
+    """Its last reading was whole, but the collector ran on without it."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(
+        services,
+        clock,
+        (DIRECT_KEY, 24 * 10, {}),
+        *((OTHER_ADAPTER_KEY, hours, {}) for hours in (2, 24 * 4, 24 * 9)),
+    )
+
+    collect(services, catalog, clock, [undated()])
+
+    assert stored(services) == (1, 0, [True])
 
 
 def test_a_source_read_for_the_first_time_is_a_baseline(hosted, catalog) -> None:

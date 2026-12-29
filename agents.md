@@ -1,8 +1,8 @@
 # Agents Guide
 
 - A direct board not read steadily for seven days, or read by a new adapter,
-  is a baseline (`hosted/source_recovery.py`): its undated postings are shown
-  but never announced.
+  is a baseline (`hosted/source_recovery.py`): its undated postings are never
+  announced, and users with recent openings off get no match for them.
 
 ## Current integration
 
