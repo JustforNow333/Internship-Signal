@@ -22,7 +22,7 @@ EXPECTED_CONFIG = {
     "Cadence": ("workday", "cadence", "wd1", "External_Careers"),
     "Marvell": ("workday", "marvell", "wd1", "MarvellCareers"),
     "Intel": ("workday", "intel", "wd1", "External"),
-    "NXP": ("workday", "nxp", "wd3", "careers"),
+    "NXP": ("workday", "nxp", "wd116", "careers"),
     "KLA": ("workday", "kla", "wd1", "Search"),
     "Snap": ("workday", "snapchat", "wd1", "snap"),
     "Cisco": ("workday", "cisco", "wd5", "Cisco_Careers"),
