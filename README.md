@@ -63,11 +63,12 @@ report `complete=true` when it can prove exact totals, page termination,
 stable posting identity, canonical URLs, and observable failure behavior, and
 when two consecutive snapshots agree. Anything less is never `complete=true`:
 it fails closed, or registers as practical-partial and permanently publishes
-`complete=false`. Bechtel, Dassault, IBM, Lam Research, SuccessFactors, and
-Eightfold also publish an *incomplete* result when a board keeps shifting or a
-later page fails: the postings listed are kept with `incomplete=true`, so
-nothing is retired on them. Schema and identity conflicts, including one posting
-ID with two different contents, still fail closed. Counts are
+`complete=false`. Some adapters also publish an *incomplete* result instead of
+nothing: when a board keeps shifting (Bechtel, IBM, Lam Research,
+SuccessFactors), when no exact terminal total is given (Dassault), or when a
+later page fails (IBM, Lam Research, Eightfold). The postings listed are kept
+with `incomplete=true`, so nothing is retired on them. Schema errors still fail
+closed, as do two different postings under one ID in one response. Counts are
 never inferred from "the payload looked big."
 
 Company coverage is layered: the original 251-company recognizable-tech

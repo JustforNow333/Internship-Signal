@@ -2,7 +2,8 @@
 
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.
-  Schema and identity conflicts still fail closed.
+  Schema errors, and two different postings under one ID in one response,
+  still fail closed.
 
 ## Current integration
 

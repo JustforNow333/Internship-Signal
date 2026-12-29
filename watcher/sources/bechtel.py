@@ -179,7 +179,6 @@ class BechtelSource(DirectDiagnosticsMixin):
         ids: set[str] = set()
         urls: set[str] = set()
         fingerprints: set[str] = set()
-        by_requisition: dict[str, dict] = {}
         offset = 0
         for _ in range(self.max_pages):
             if self.request_count >= self.max_requests:
@@ -220,8 +219,10 @@ class BechtelSource(DirectDiagnosticsMixin):
 
             parsed = [_posting(job, company) for job in jobs]
             page_ids = [row["extra"]["source_requisition_id"] for row in parsed]
+            # Shifting pages can show an edited posting twice; one response cannot.
+            on_page: dict[str, dict] = {}
             for requisition, row in zip(page_ids, parsed):
-                if by_requisition.setdefault(requisition, row) != row:
+                if on_page.setdefault(requisition, row) != row:
                     raise SourceSchemaError("bechtel conflicting posting identity")
                 listed.setdefault(requisition, row)
             fingerprint = page_fingerprint(page_ids)

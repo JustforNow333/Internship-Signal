@@ -19,7 +19,8 @@
   `dismissed_at` are user-owned and survive every pass.
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.
-  Schema and identity conflicts still fail closed.
+  Schema errors, and two different postings under one ID in one response,
+  still fail closed.
 - Matching is pure and database-free in `hosted/matching.py`: watched and
   unpaused company, open job, selected hosted role, then location/remote and
   season compatibility. Never use watcher fit scores, LLM or fuzzy ranking,

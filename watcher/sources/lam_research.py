@@ -180,7 +180,6 @@ class LamResearchSource(DirectDiagnosticsMixin):
         identities: set[str] = set()
         requisition_ids: set[str] = set()
         urls: set[str] = set()
-        by_identity: dict[str, dict] = {}
         expected_total: int | None = None
         raw_count = 0
 
@@ -248,12 +247,14 @@ class LamResearchSource(DirectDiagnosticsMixin):
                     "lam_research returned more postings than its total"
                 )
 
+            # Shifting pages can show an edited posting twice; one response cannot.
+            on_page: dict[str, dict] = {}
             for record in records:
                 row = _row(record, company)
                 identity = str(row["extra"]["lam_research_pcsx_id"])
                 requisition_id = str(row["extra"]["source_requisition_id"])
                 source_url = str(row["source_url"])
-                if by_identity.setdefault(identity, row) != row:
+                if on_page.setdefault(identity, row) != row:
                     raise SourceSchemaError(
                         "lam_research returned conflicting PCSX posting IDs"
                     )

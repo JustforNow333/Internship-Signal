@@ -117,6 +117,55 @@ def test_lam_research_with_two_postings_under_one_id_still_fails() -> None:
         source.fetch(lam.company())
 
 
+def lam_positions(count: int) -> list[dict]:
+    base = lam.fixture()["data"]["positions"][0]
+    return [
+        dict(
+            base,
+            id=base["id"] + index,
+            atsJobId=str(203757 + index),
+            displayJobId=str(203757 + index),
+            positionUrl=f"/careers/job/{base['id'] + index}",
+        )
+        for index in range(count)
+    ]
+
+
+def lam_page(records: list[dict], total: int) -> dict:
+    response = lam.fixture()
+    response["data"].update(count=total, positions=records)
+    return response
+
+
+def test_lam_research_posting_edited_while_the_pages_shift_is_read_again() -> None:
+    records = lam_positions(11)
+    edited = dict(records[0], name="Retitled while being read")
+    stable = [lam_page(records[:10], 11), lam_page(records[10:], 11), lam_page([], 11)]
+    # The first pass sees the first posting again, changed, on its second page.
+    responses = iter([lam_page(records[:10], 11), lam_page([edited], 11)] + stable * 2)
+    source, _ = lam.source(mutate=lambda *_: next(responses))
+
+    rows = source.fetch(lam.company())
+
+    assert len(rows) == 11
+    assert source.last_health_diagnostics.incomplete is False
+
+
+def test_bechtel_posting_edited_while_the_pages_shift_is_read_again() -> None:
+    records = bechtel.jobs(BECHTEL_PAGE + 1)
+    edited = dict(records[0], title="Retitled while being read")
+    shifted = [
+        bechtel.page(records[:BECHTEL_PAGE], len(records)),
+        bechtel.page([edited], len(records)),
+    ]
+    source, _ = bechtel.source_for(shifted + bechtel.snapshot(records) * 2)
+
+    rows = source.fetch(bechtel.company())
+
+    assert len(rows) == BECHTEL_PAGE + 1
+    assert source.last_health_diagnostics.incomplete is False
+
+
 def test_successfactors_whose_total_changes_again_after_the_restart() -> None:
     pages = iter(
         (
