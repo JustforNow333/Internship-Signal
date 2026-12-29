@@ -66,8 +66,10 @@ view but keeps its saved, dismissed, and applied state, and education changes
 never send notifications; see `backend/HOSTED_BACKEND.md` for details.
 
 Company objects expose only `id`, `name`, optional `aliases`, `coverage`, and
-`selectable`. Coverage is `direct`, `backstop`, or (only with reliable current
-evidence) `delayed`. ATS tokens, Workday configuration, source URLs, health
+`selectable`. Coverage is `direct`, `direct_practical_partial`, `backstop`, or
+(only with reliable current evidence) `delayed` or `partial`. `delayed` means the
+employer's own board returned nothing believable in the last day; `partial` means
+it returned postings but no whole list. ATS tokens, Workday configuration, source URLs, health
 details, notes, and alumni data are never part of this response.
 
 Match endpoints (`GET /api/matches`, `GET /api/matches/{id}`,
