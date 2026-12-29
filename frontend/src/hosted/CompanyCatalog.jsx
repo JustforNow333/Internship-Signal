@@ -1,16 +1,23 @@
 import EmptyState from "../components/EmptyState.jsx";
-import { CompanyFilterSelects, useCompanyFilters } from "./CompanyFilters.jsx";
+import {
+  CompanyFilterSelects,
+  useCompanyFilters,
+  WatchlistFull,
+  WATCHLIST_LIMIT,
+} from "./CompanyFilters.jsx";
 import { CompanyMark } from "./ui.jsx";
 
 export default function CompanyCatalog({
   companies,
   selectedIds,
   onToggle,
+  onSelectMany,
   heading = "Supported companies",
   taxonomy,
 }) {
   const filters = useCompanyFilters(companies, taxonomy);
   const { query, setQuery, visible } = filters;
+  const room = WATCHLIST_LIMIT - selectedIds.length;
 
   return (
     <section
@@ -46,7 +53,12 @@ export default function CompanyCatalog({
           )}
         </label>
       </div>
-      <CompanyFilterSelects filters={filters} total={companies.length} />
+      <CompanyFilterSelects
+        filters={filters}
+        total={companies.length}
+        bulk={onSelectMany && { selectedIds, onAdd: onSelectMany }}
+      />
+      <WatchlistFull room={room} />
       {visible.length ? (
         <div className="company-list">
           {visible.map((company) => {
@@ -73,7 +85,7 @@ export default function CompanyCatalog({
                       ? `${selected ? "Remove" : "Add"} ${company.name}`
                       : `${company.name} unavailable`
                   }
-                  disabled={!selectable}
+                  disabled={!selectable || (!selected && room <= 0)}
                   onClick={() => onToggle(company.id)}
                 >
                   {!selectable ? (

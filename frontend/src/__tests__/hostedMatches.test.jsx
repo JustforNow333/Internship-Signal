@@ -612,14 +612,14 @@ describe("hosted match views", () => {
     render(
       <App initialPath="/app/dashboard" client={createMockHostedApi()} />,
     );
-    await screen.findByRole("heading", { name: "Good morning." });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
     expect(screen.getByText(DEMO_BANNER)).toBeInTheDocument();
   });
 
   it("does not show the demo-data banner in live mode", async () => {
     const client = liveClientWith(async () => [normalizeMatch(apiMatch())]);
     render(<App initialPath="/app/dashboard" client={client} />);
-    await screen.findByRole("heading", { name: "Good morning." });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
     expect(screen.queryByText(DEMO_BANNER)).not.toBeInTheDocument();
   });
 });

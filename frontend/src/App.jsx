@@ -18,6 +18,7 @@ import { NO_TAXONOMY } from "./hosted/RolePicker.jsx";
 import SettingsPage from "./hosted/SettingsPage.jsx";
 import WatchlistPage from "./hosted/WatchlistPage.jsx";
 import { clearStoredFilters } from "./hosted/matchFilters.js";
+import { clearAllDrafts } from "./hosted/onboardingDraft.js";
 import { AsyncPanel, freshnessFor } from "./hosted/ui.jsx";
 
 const APP_ROUTES = new Set([
@@ -120,6 +121,7 @@ export default function App({ client = hostedApi, initialPath }) {
   const forgetAccount = useCallback(() => {
     session.current += 1;
     clearStoredFilters();
+    clearAllDrafts();
     setSessionError("");
     setResource(NO_WORKSPACE);
     setOnboardingResource(NO_ONBOARDING);
@@ -208,16 +210,21 @@ export default function App({ client = hostedApi, initialPath }) {
       error: "",
     }));
     try {
-      const [companies, , taxonomy] = await Promise.all([
+      const [companies, me, taxonomy, preferences, watchlist] = await Promise.all([
         client.listCompanies(),
         client.getMe(),
         loadTaxonomy(client),
+        client.getPreferences(),
+        client.getWatchlist(),
       ]);
       if (asked !== session.current) return;
       setOnboardingResource({
         status: "ready",
+        userId: me.id,
         companies,
         taxonomy,
+        preferences,
+        watchlist,
         error: "",
       });
     } catch (error) {
@@ -280,6 +287,11 @@ export default function App({ client = hostedApi, initialPath }) {
     path,
     resource.data?.companies,
   ]);
+
+  // What setup reads is fetched afresh on each visit: a finished setup changes it.
+  useEffect(() => {
+    if (path !== "/onboarding") setOnboardingResource(NO_ONBOARDING);
+  }, [path]);
 
   const storedPreferences = useRef(null);
   storedPreferences.current = resource.data?.preferences ?? null;
@@ -480,6 +492,10 @@ export default function App({ client = hostedApi, initialPath }) {
         savePreferences={savePreferences}
         saveWatchlist={saveWatchlist}
         suggestCompanies={client.getCompanyRecommendations}
+        listCompanies={() => client.listCompanies()}
+        storedPreferences={resource.data?.preferences || onboardingResource.preferences}
+        watchlist={resource.data?.watchlist || onboardingResource.watchlist}
+        userId={resource.data?.me.id || onboardingResource.userId}
       />
     );
   }

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import App from "../App.jsx";
 import { HostedApiError, createMockHostedApi } from "../hosted/api.js";
+import { newAccountFixtures } from "./newAccount.js";
 import { Brand } from "../hosted/ui.jsx";
 
 function renderApp(path, client) {
@@ -11,7 +12,7 @@ function renderApp(path, client) {
 }
 
 function unverifiedClient(overrides = {}) {
-  const client = createMockHostedApi();
+  const client = createMockHostedApi({ fixtures: newAccountFixtures() });
   return { ...client, ...overrides };
 }
 
@@ -182,6 +183,6 @@ describe("login verification gate", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /^Sign in$/i }));
 
-    await screen.findByRole("heading", { name: /Good morning/i });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
   });
 });

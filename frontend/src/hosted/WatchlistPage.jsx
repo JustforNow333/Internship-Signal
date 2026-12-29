@@ -1,7 +1,13 @@
 import { useState } from "react";
 import EmptyState from "../components/EmptyState.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
-import { CompanyFilterSelects, useCompanyFilters } from "./CompanyFilters.jsx";
+import {
+  CompanyFilterSelects,
+  useCompanyFilters,
+  WatchlistFull,
+  WATCHLIST_FULL,
+  WATCHLIST_LIMIT,
+} from "./CompanyFilters.jsx";
 import {
   CompanyMark,
   RequestCompanyDialog,
@@ -27,23 +33,28 @@ export default function WatchlistPage({
   // Suggested employers ticked but not yet added.
   const [ticked, setTicked] = useState([]);
   const toAdd = ticked.filter((id) => !entryFor(id));
+  const room = WATCHLIST_LIMIT - watchlist.length;
   // Suggestions leave out watched employers, so ask again after a change.
   const suggestKey = watchlist
     .map((entry) => entry.company_id)
     .sort()
     .join(",");
 
-  const addTicked = async () => {
-    setSavingId("suggestions");
+  const addMany = async (ids, source) => {
     setNotice("");
     setError("");
+    if (ids.length > room) {
+      setError(room > 0 ? `A watchlist holds up to ${WATCHLIST_LIMIT} companies; there is room for ${room}.` : WATCHLIST_FULL);
+      return;
+    }
+    setSavingId(source);
     try {
       await saveWatchlist([
         ...watchlist,
-        ...toAdd.map((id) => ({ company_id: id, paused: false })),
+        ...ids.map((id) => ({ company_id: id, paused: false })),
       ]);
       setNotice(
-        `${toAdd.length} ${toAdd.length === 1 ? "company" : "companies"} added to your watchlist.`,
+        `${ids.length} ${ids.length === 1 ? "company" : "companies"} added to your watchlist.`,
       );
       setTicked([]);
     } catch (saveError) {
@@ -122,6 +133,7 @@ export default function WatchlistPage({
             load={() => suggestCompanies()}
             requestKey={suggestKey}
             selectedIds={toAdd}
+            room={room - toAdd.length}
             onToggle={(id) =>
               setTicked(
                 ticked.includes(id)
@@ -133,7 +145,7 @@ export default function WatchlistPage({
           />
           {toAdd.length > 0 && (
             <div className="suggestions-add">
-              <button className="primary" disabled={saving} onClick={addTicked}>
+              <button className="primary" disabled={saving} onClick={() => addMany(toAdd, "suggestions")}>
                 Add {toAdd.length}{" "}
                 {toAdd.length === 1 ? "company" : "companies"} to watchlist
               </button>
@@ -161,7 +173,16 @@ export default function WatchlistPage({
             />
           </label>
         </div>
-        <CompanyFilterSelects filters={filters} total={companies.length} />
+        <CompanyFilterSelects
+          filters={filters}
+          total={companies.length}
+          bulk={{
+            selectedIds: watchlist.map((entry) => entry.company_id),
+            onAdd: (ids) => addMany(ids, "shown"),
+            disabled: saving,
+          }}
+        />
+        <WatchlistFull room={room} />
         {visible.length ? (
           <div className="watchlist-grid">
             {visible.map((company) => {
@@ -211,7 +232,7 @@ export default function WatchlistPage({
                     ) : (
                       <button
                         className="add-button"
-                        disabled={saving || company.selectable === false}
+                        disabled={saving || company.selectable === false || room <= 0}
                         onClick={() => persist(company, "add")}
                       >
                         {company.selectable === false

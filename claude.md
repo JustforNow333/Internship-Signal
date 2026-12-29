@@ -130,7 +130,9 @@
   explicit foreign country/region yields `outside_us`, and ambiguity passes.
   Prefer collected structured country/location metadata, keep city-only
   evidence ambiguous, preserve diagnostics, and never derive country from
-  state abbreviations or alter scores/ranking.
+  state abbreviations or alter scores/ranking. Exception: a location made only
+  of listed foreign cities is `outside_us`; any unknown part, state-and-ZIP, US
+  place beside a dash or bracket, or "+N more" stays ambiguous.
 - Role rules prioritize title/core duties over incidental keywords. Technical
   AI integration, digital solutions, quant, product, and umbrella programs
   require explicit central technical evidence; physical engineering, consumer
@@ -418,3 +420,5 @@
 - Printing is not telling: what was only logged is still emailed when email is
   turned on. A repeat alert (same user, page and posting number) is a finding
   however small the volume.
+- Setup is offered only to an account that watches nothing; the watchlist cap
+  (200) is enforced in the UI before any request.

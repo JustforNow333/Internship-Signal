@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App.jsx";
 import { createMockHostedApi } from "../hosted/api.js";
 import { makeHostedFixtures } from "../hosted/fixtures.js";
+import { newAccountFixtures } from "./newAccount.js";
 import { normalizeMatch } from "../hosted/matchModel.js";
 
 const track = (id, label, legacy = false) => ({
@@ -37,7 +38,11 @@ function fixtures(overrides = {}) {
 }
 
 function renderApp(path, options = {}) {
-  const client = createMockHostedApi(options);
+  const client = createMockHostedApi(
+    path === "/onboarding"
+      ? { ...options, fixtures: newAccountFixtures(options.fixtures && { ...options.fixtures, watchlist: [] }) }
+      : options,
+  );
   const update = vi.spyOn(client, "updatePreferences");
   render(<App initialPath={path} client={client} />);
   return { client, update };

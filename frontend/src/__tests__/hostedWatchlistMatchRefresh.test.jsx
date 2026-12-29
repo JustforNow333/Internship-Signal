@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App.jsx";
 import { HostedApiError, createMockHostedApi } from "../hosted/api.js";
 import { makeHostedFixtures } from "../hosted/fixtures.js";
+import { newAccountFixtures } from "./newAccount.js";
 
 const STRIPE_TITLE = "Software Engineering Intern, Payments";
 const NVIDIA_TITLE = "Machine Learning Systems Intern";
@@ -216,7 +217,7 @@ describe("Active matches after a watchlist save", () => {
 
 describe("onboarding watchlist save", () => {
   it("does not request matches before a workspace is loaded", async () => {
-    const { client, matchesSpy, updateWatchlist } = reconcilingClient();
+    const { client, matchesSpy, updateWatchlist } = reconcilingClient(() => newAccountFixtures());
     renderApp("/onboarding", client);
     fireEvent.click(await screen.findByRole("button", { name: /Continue to roles/i }));
     fireEvent.click((await screen.findByText("Software Engineering")).closest("label"));

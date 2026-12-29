@@ -136,6 +136,14 @@
   the schema, so services and migrations can sign in as it. Switching a
   service's database URL is a separately approved production step.
 
+## Onboarding and watchlist
+
+- Setup replaces preferences and the watchlist, so it is offered only while an
+  account watches nothing. Drafts keep only selectable employers, and a save
+  refused for an unsupported one returns to the company list.
+- `WATCHLIST_LIMIT` (200) matches `WatchlistUpdate`; every way of adding must
+  respect it before a request is sent.
+
 ## Required every prompt
 
 - After every user prompt, update the root `agents.md`, `claude.md`, and
@@ -443,8 +451,12 @@ into a general utility module.
   foreign country/region evidence yields `outside_us`; ambiguous text passes.
   Prefer already-collected structured country/location metadata over
   free-form text, keep city-only evidence ambiguous, and preserve diagnostic
-  evidence. Location eligibility must not change backend fit scores, actions,
-  or roles.
+  evidence. The one exception: a location field made only of listed foreign
+  cities (and qualifiers that cannot be a US place) is `outside_us`; any
+  unrecognised part, including a US state code, leaves it ambiguous. So do a
+  state beside a ZIP code, a US place set off by a dash or brackets, and an
+  uncounted place ("+2 more"). Location eligibility must not change backend fit
+  scores, actions, or roles.
 - Graduate/advanced-degree internships are excluded from digests with
   `watcher_eligible=false` and `fit_score=0`.
 - Role classification prioritizes title and core duties over incidental

@@ -69,8 +69,8 @@ export default function LandingPage({ navigate }) {
             <h1>Never apply late again.</h1>
             <p className="hero-lede">
               Choose the companies and roles you care about. FindSooner
-              monitors supported career pages for new openings and emails you
-              shortly after we detect a match.
+              monitors supported career pages for new internship and new-grad
+              openings and emails you shortly after we detect a match.
             </p>
             <div className="hero-actions">
               <RouteLink
@@ -89,8 +89,9 @@ export default function LandingPage({ navigate }) {
               </RouteLink>
             </div>
             <p className="honest-note">
-              Currently monitors supported companies only. Coverage and scan
-              timing vary by career site.
+              Currently monitors supported companies only. Most openings we
+              find are in software and technology; coverage and scan timing vary
+              by career site.
             </p>
           </div>
           <div className="hero-visual">
@@ -131,7 +132,7 @@ export default function LandingPage({ navigate }) {
               <h3>Choose companies</h3>
               <p>
                 Build your own watchlist from the employers we currently
-                support.
+                support. You only hear about the ones you add.
               </p>
             </li>
             <li>
@@ -199,7 +200,7 @@ export default function LandingPage({ navigate }) {
 
       <footer className="public-footer">
         <Brand navigate={navigate} compact />
-        <p>Early signals for new job openings.</p>
+        <p>Early signals for new internship and new-grad openings.</p>
         <p>Coverage is limited to supported companies.</p>
         <RouteLink navigate={navigate} to="/privacy">
           Privacy

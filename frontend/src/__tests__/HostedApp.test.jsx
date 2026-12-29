@@ -10,10 +10,12 @@ import { describe, expect, it, vi } from "vitest";
 import App from "../App.jsx";
 import { HostedApiError, createMockHostedApi } from "../hosted/api.js";
 import { makeHostedFixtures } from "../hosted/fixtures.js";
+import { newAccountFixtures } from "./newAccount.js";
 import WatchlistPage from "../hosted/WatchlistPage.jsx";
 
 function renderApp(path, options = {}) {
-  const client = options.client || createMockHostedApi(options);
+  const setup = path === "/onboarding" && !options.fixtures ? { fixtures: newAccountFixtures() } : {};
+  const client = options.client || createMockHostedApi({ ...options, ...setup });
   return { client, ...render(<App initialPath={path} client={client} />) };
 }
 
@@ -201,6 +203,7 @@ describe("hosted Internship Signal MVP", () => {
   it("does not allow an unavailable catalog company to be selected", async () => {
     const fixtures = makeHostedFixtures();
     fixtures.companies = [{ ...fixtures.companies[0], selectable: false }];
+    fixtures.watchlist = [];
     renderApp("/onboarding", { fixtures });
     await continueFromCareerStages();
     fireEvent.click(
@@ -268,7 +271,7 @@ describe("hosted Internship Signal MVP", () => {
   it("renders the dashboard with watchlist status and newest matches", async () => {
     renderApp("/app/dashboard");
     expect(
-      await screen.findByRole("heading", { name: "Good morning." }),
+      await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ }),
     ).toBeInTheDocument();
     expect(screen.getByText("Companies watched")).toBeInTheDocument();
     expect(screen.getByText("Last successful scan")).toBeInTheDocument();
@@ -299,7 +302,7 @@ describe("hosted Internship Signal MVP", () => {
 
   it("toggles saved state from the dashboard", async () => {
     renderApp("/app/dashboard");
-    await screen.findByRole("heading", { name: "Good morning." });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
     const save = screen.getAllByRole("button", { name: "☆ Save" })[0];
 
     // Saving now persists through the hosted API, so the label updates after
@@ -597,7 +600,7 @@ describe("hosted Internship Signal MVP", () => {
     const client = createMockHostedApi();
     const logout = vi.spyOn(client, "logout");
     renderApp("/app/dashboard", { client });
-    await screen.findByRole("heading", { name: "Good morning." });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
@@ -613,7 +616,7 @@ describe("hosted Internship Signal MVP", () => {
       .fn()
       .mockRejectedValue(new Error("Sign-out unavailable."));
     renderApp("/app/dashboard", { client });
-    await screen.findByRole("heading", { name: "Good morning." });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
 
@@ -621,7 +624,7 @@ describe("hosted Internship Signal MVP", () => {
       "Sign-out unavailable.",
     );
     expect(
-      screen.getByRole("heading", { name: "Good morning." }),
+      screen.getByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ }),
     ).toBeInTheDocument();
   });
 
@@ -671,6 +674,7 @@ describe("hosted Internship Signal MVP", () => {
   it("loads onboarding when an unrelated matches request is unavailable", async () => {
     const client = createMockHostedApi({
       failures: { matches: "Matches are temporarily unavailable." },
+      fixtures: newAccountFixtures(),
     });
     renderApp("/onboarding", { client });
     expect(

@@ -54,6 +54,30 @@ describe("account data on a shared browser", () => {
     expect(storedFilterKeys()).toEqual([]);
   });
 
+  it.each(["sign out", "an ended session"])(
+    "forgets a half-finished setup on %s",
+    async (how) => {
+      await openMatchesAndSearch(createMockHostedApi());
+      window.sessionStorage.setItem(
+        "findsooner.onboarding.some-account",
+        JSON.stringify({ step: 2 }),
+      );
+
+      act(() => {
+        if (how === "sign out")
+          fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+        else window.dispatchEvent(new CustomEvent("hosted-api-unauthorized"));
+      });
+
+      await signInHeading();
+      expect(
+        Object.keys(window.sessionStorage).filter((key) =>
+          key.startsWith("findsooner.onboarding."),
+        ),
+      ).toEqual([]);
+    },
+  );
+
   it("drops account data that arrives after sign out", async () => {
     const client = createMockHostedApi();
     const matches = await client.getMatches();
@@ -107,7 +131,7 @@ describe("account data on a shared browser", () => {
   it("tells other tabs when this one signs out", async () => {
     const client = createMockHostedApi();
     render(<App initialPath="/app/dashboard" client={client} />);
-    await screen.findByRole("heading", { name: "Good morning." });
+    await screen.findByRole("heading", { name: /^Good (morning|afternoon|evening)\.$/ });
     expect(window.localStorage.getItem("findsooner.account-changed")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));

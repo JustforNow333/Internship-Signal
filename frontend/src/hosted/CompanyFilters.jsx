@@ -1,5 +1,8 @@
 import { useMemo, useState } from "react";
 
+// The most companies a watchlist holds; the server refuses more.
+export const WATCHLIST_LIMIT = 200;
+
 // An employer's industry says what the company does. The role families say what
 // kinds of early-career openings it has right now. Both narrow this list only:
 // which postings match is decided by the roles chosen in Settings.
@@ -69,7 +72,38 @@ const FAMILIES = [
   { id: "business", label: "Business & consulting" },
 ];
 
-export function CompanyFilterSelects({ filters, total }) {
+export const WATCHLIST_FULL = `Your watchlist is full (${WATCHLIST_LIMIT} companies). Remove one to add another.`;
+
+export function WatchlistFull({ room }) {
+  return room > 0 ? null : (
+    <p className="scan-note limit-note" role="status">
+      {WATCHLIST_FULL}
+    </p>
+  );
+}
+
+// Follow a whole narrowed list at once, such as every bank. Never offered for
+// the unfiltered catalog.
+function AddAllShown({ visible, selectedIds, onAdd, disabled }) {
+  const ids = visible
+    .filter((company) => company.selectable !== false && !selectedIds.includes(company.id))
+    .map((company) => company.id);
+  if (ids.length < 2) return null;
+  if (selectedIds.length + ids.length > WATCHLIST_LIMIT)
+    return (
+      <p className="scan-note">
+        Narrow the list to add them all: a watchlist holds up to {WATCHLIST_LIMIT}{" "}
+        companies.
+      </p>
+    );
+  return (
+    <button type="button" className="secondary" disabled={disabled} onClick={() => onAdd(ids)}>
+      Add all {ids.length} shown
+    </button>
+  );
+}
+
+export function CompanyFilterSelects({ filters, total, bulk }) {
   if (!filters.industries.length) return null;
   return (
     <div className="company-filters">
@@ -112,6 +146,7 @@ export function CompanyFilterSelects({ filters, total }) {
           </>
         )}
       </p>
+      {bulk && filters.narrowed && <AddAllShown visible={filters.visible} {...bulk} />}
     </div>
   );
 }
