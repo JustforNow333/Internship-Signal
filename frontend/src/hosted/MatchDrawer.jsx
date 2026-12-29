@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { FeedbackButton } from "./Feedback.jsx";
 import { careerLevelLabel } from "./matchModel.js";
 import { freshnessFor, relativeDetection } from "./ui.jsx";
 import {
@@ -161,6 +162,9 @@ export default function MatchDrawer({ match, onClose }) {
             </a>
           </section>
         )}
+        <FeedbackButton wrapperClassName="drawer-report" opening={match}>
+          Report a problem with this opening
+        </FeedbackButton>
         {match.source_url && (
           <div className="drawer-sticky-action">
             <a
