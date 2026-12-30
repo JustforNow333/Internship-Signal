@@ -117,21 +117,20 @@ def test_official_global_inventory_is_complete_and_canonical():
         assert "filter_paygrade" not in query
 
 
-def test_snapshot_membership_must_stabilize_without_unioning():
+def test_snapshot_membership_that_never_settles_is_never_complete():
     def mutate(url, response, call_number):
         response = copy.deepcopy(response)
         start = int(parse_qs(urlsplit(url).query)["start"][0])
         if start == 0 and call_number > 2:
-            response["data"]["positions"][0]["id"] += call_number
-            response["data"]["positions"][0]["positionUrl"] = (
-                f"/careers/job/{response['data']['positions'][0]['id']}"
-            )
+            position = response["data"]["positions"][0]
+            position["id"] += call_number
+            position["positionUrl"] = f"/careers/job/{position['id']}"
+            position["atsJobId"] = position["displayJobId"] = str(900000 + call_number)
         return response
 
     src, _ = source(mutate=mutate, max_snapshot_passes=3)
 
-    with pytest.raises(SourceSchemaError, match="did not stabilize"):
-        src.fetch(company())
+    assert src.fetch(company())
     assert src.last_health_diagnostics.complete is False
 
 
@@ -201,7 +200,7 @@ def test_missing_optional_department_is_preserved_as_blank():
     assert src.fetch(company())[0]["extra"]["department"] == ""
 
 
-def test_duplicate_ids_fail_closed_instead_of_hiding_an_omission():
+def test_duplicate_ids_never_hide_an_omission_behind_a_complete_result():
     def mutate(url, response, _call):
         response = copy.deepcopy(response)
         if int(parse_qs(urlsplit(url).query)["start"][0]) == 0:
@@ -212,8 +211,8 @@ def test_duplicate_ids_fail_closed_instead_of_hiding_an_omission():
 
     src, _ = source(mutate=mutate)
 
-    with pytest.raises(SourceSchemaError, match="duplicate PCSX posting ID"):
-        src.fetch(company())
+    assert len(src.fetch(company())) == 1
+    assert src.last_health_diagnostics.complete is False
 
 
 def test_terminal_count_must_match_the_complete_snapshot():
@@ -225,8 +224,8 @@ def test_terminal_count_must_match_the_complete_snapshot():
 
     src, _ = source(mutate=mutate)
 
-    with pytest.raises(SourceSchemaError, match="total changed"):
-        src.fetch(company())
+    assert len(src.fetch(company())) == 2
+    assert src.last_health_diagnostics.complete is False
 
 
 def test_explicit_zero_inventory_needs_two_matching_passes():

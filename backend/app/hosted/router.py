@@ -51,7 +51,7 @@ from .dependencies import (
     require_mail_capacity,
     require_trusted_origin,
 )
-from .listing_freshness import delayed_companies, describe_jobs
+from .listing_freshness import company_coverage, describe_jobs
 from .mailer import (
     MailerDeliveryError,
     password_reset_message,
@@ -1147,13 +1147,14 @@ def _delete_verified_account(
 def companies(
     services: HostedServices = Depends(get_services),
 ) -> list[CompanyResponse]:
-    delayed = _delayed_company_ids(services)
+    delayed, partial = _company_coverage(services)
     families = _company_families(services)
     return [
         CompanyResponse(
             **{
                 **company.as_dict(),
                 **({"coverage": "delayed"} if company.id in delayed else {}),
+                **({"coverage": "partial"} if company.id in partial else {}),
                 "hiring_families": list(families.get(company.id, ())),
             }
         )
@@ -1188,22 +1189,30 @@ def _company_families(services: HostedServices) -> dict[str, tuple[str, ...]]:
 
 
 def _delayed_company_ids(services: HostedServices) -> frozenset[str]:
-    """Employers whose own sources cannot currently be believed.
+    """Employers whose own sources cannot currently be believed."""
+
+    return _company_coverage(services)[0]
+
+
+def _company_coverage(
+    services: HostedServices,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Employers that are delayed, and employers only read in part.
 
     Read at most once per ``COMPANY_HEALTH_TTL``, since this request is public.
     A failed read leaves the catalog as configured.
     """
 
     if services.database is None:
-        return frozenset()
+        return frozenset(), frozenset()
     now = services.clock()
     cached = services.company_health
     if cached and timedelta(0) <= now - cached[0] < COMPANY_HEALTH_TTL:
         return cached[1]
-    delayed: frozenset[str] = frozenset()
+    states: tuple[frozenset[str], frozenset[str]] = (frozenset(), frozenset())
     try:
         with services.database.session_factory() as db:
-            delayed = delayed_companies(
+            states = company_coverage(
                 db,
                 [
                     (company.id, company.name)
@@ -1215,8 +1224,8 @@ def _delayed_company_ids(services: HostedServices) -> frozenset[str]:
             db.rollback()
     except Exception as exc:  # noqa: BLE001 - the company list must still answer
         logger.warning("Company coverage is unavailable (%s).", type(exc).__name__)
-    services.company_health = (now, delayed)
-    return delayed
+    services.company_health = (now, states)
+    return states
 
 
 @router.get(

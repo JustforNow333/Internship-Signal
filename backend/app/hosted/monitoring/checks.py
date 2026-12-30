@@ -21,6 +21,7 @@ from watcher.config import load_watchlist
 from watcher.health.state import direct_health_key
 
 from ..coverage_report import FAMILY_SIZE, standing_states
+from ..source_coverage import full_result
 from ..models import (
     HostedJob,
     HostedJobImportRun,
@@ -84,6 +85,7 @@ class Limits:
     # An import ends matches on jobs it closes in the same transaction.
     closed_match_grace: timedelta = timedelta(hours=1)
     source_never_delivered: timedelta = timedelta(days=7)
+    partial_only: timedelta = timedelta(hours=24)
     widespread_share: float = 0.15
     # Counted in collections, not hours: failures do not end by growing old.
     provider_collections: int = 2
@@ -278,6 +280,7 @@ def coverage(db: Session, now: datetime, limits: Limits, _memory: dict) -> list[
         )
     findings.extend(_provider_failures(db, now, limits, off, degraded))
     findings.extend(_unjudged_providers(db, now, limits, off, history))
+    findings.extend(_partial_only(db, now, limits, off, degraded))
     watched = [source for source in states if source in productive]
     if watched and len(degraded) / len(watched) >= limits.widespread_share:
         findings.append(
@@ -408,6 +411,63 @@ def _provider_failures(
         for adapter in sorted(sources)
         if len(sources[adapter]) >= limits.provider_sources
         and failed[adapter] >= attempts[adapter] * limits.provider_share
+    ]
+
+
+def _partial_only(
+    db: Session, now: datetime, limits: Limits, off: tuple[str, ...], degraded: dict
+) -> list[Finding]:
+    """Sources that used to list everything and lately have only listed part.
+
+    A partial read is a success, so nothing else says that postings may be
+    missing and none are being retired. Workday boards are left to the failure
+    share: many of them are rarely read whole.
+    """
+
+    observation = HostedSourceObservation
+    direct = observation.source_kind == "direct"
+    recent = db.execute(
+        select(
+            observation.source_key,
+            func.bool_or(func.coalesce(full_result(observation), False)).label("full"),
+            func.bool_or(
+                func.coalesce(
+                    and_(observation.succeeded, observation.incomplete), False
+                )
+            ).label("part"),
+        )
+        .where(direct, observation.observed_at >= now - limits.partial_only)
+        .group_by(observation.source_key)
+    ).all()
+    candidates = [
+        row.source_key
+        for row in recent
+        if row.part
+        and not row.full
+        and not row.source_key.endswith(":direct:workday")
+        and not row.source_key.startswith(off)
+        and row.source_key not in degraded
+    ]
+    if not candidates:
+        return []
+    once_full = sorted(
+        db.scalars(
+            select(observation.source_key)
+            .where(observation.source_key.in_(candidates), full_result(observation))
+            .distinct()
+        )
+    )
+    if not once_full:
+        return []
+    return [
+        Finding(
+            "coverage.partial_only",
+            WARNING,
+            f"{len(once_full)} source(s) have listed only part of their board for a day: "
+            f"{_names(once_full)}",
+            len(once_full),
+            members=tuple(once_full),
+        )
     ]
 
 

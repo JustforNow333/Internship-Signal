@@ -296,10 +296,11 @@ companies:
     source_url: "https://www.ibm.com/careers/search"
 
   - name: "ICEYE"
-    ats: workable
+    ats: ashby
     token: "iceye"
     alumni_match: ["iceye"]
-    source_url: "https://apply.workable.com/iceye/"
+    source_url: "https://jobs.ashbyhq.com/iceye"
+    note: "Moved from Workable; iceye.com/careers reads this Ashby board (checked 2026-12-29)"
 
   - name: "Indeed"
     ats: bespoke
@@ -1422,11 +1423,11 @@ companies:
   - name: "NXP"
     ats: workday
     token: "nxp"
-    workday_shard: "wd3"
+    workday_shard: "wd116"
     workday_site: "careers"
     aliases: ["NXP Semiconductors"]
     alumni_match: ["nxp"]
-    source_url: "https://nxp.wd3.myworkdayjobs.com/careers"
+    source_url: "https://nxp.wd116.myworkdayjobs.com/careers"
 
   - name: "KLA"
     ats: workday
@@ -1981,12 +1982,12 @@ companies:
     note: "Complete Pinpoint inventory cross-checked against the official unpaginated board metadata and sitemap"
 
   - name: "Old Mission Capital"
-    ats: greenhouse
-    token: "oldmissioncapital"
+    ats: ashby
+    token: "old-mission-capital"
     aliases: ["Old Mission"]
     alumni_match: ["old mission capital", "old mission"]
     source_url: "https://www.oldmissioncapital.com/careers/"
-    note: "Greenhouse board embedded by the official careers page"
+    note: "Ashby board embedded by the official careers page (checked 2026-12-29)"
 
   - name: "Belvedere Trading"
     ats: lever

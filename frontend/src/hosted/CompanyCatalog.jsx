@@ -6,6 +6,7 @@ import {
   WATCHLIST_LIMIT,
 } from "./CompanyFilters.jsx";
 import { CompanyMark } from "./ui.jsx";
+import { COVERAGE_NOTES } from "./constants.js";
 
 export default function CompanyCatalog({
   companies,
@@ -74,6 +75,11 @@ export default function CompanyCatalog({
                   <h3>{company.name}</h3>
                   {company.industry_label && (
                     <p className="company-industry">{company.industry_label}</p>
+                  )}
+                  {COVERAGE_NOTES[company.coverage] && (
+                    <p className="company-coverage-note">
+                      {COVERAGE_NOTES[company.coverage]}
+                    </p>
                   )}
                 </div>
                 <button

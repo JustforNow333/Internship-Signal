@@ -11,6 +11,7 @@ import socket
 import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from json import JSONDecodeError
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
@@ -27,6 +28,35 @@ from watcher.sources.sanitize import _safe_body_preview, _safe_url
 USER_AGENT = "internship-signal-watcher/0.1"
 DEFAULT_TIMEOUT_SECONDS = 20
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+
+# Trouble that passes by itself. A refusal, a challenge, a redirect to a page or
+# maintenance is not in it, whatever the transport would retry.
+_PASSING_FAILURES = frozenset(
+    {
+        "rate_limited",
+        "transient_http_error",
+        "timeout",
+        "connection_reset",
+        "dns_failure",
+        "network_failure",
+        "compressed_decode_failure",
+        "empty_response",
+    }
+)
+
+
+def is_passing_failure(error: SourceFetchError) -> bool:
+    """Whether a later request's failure leaves the pages already read usable.
+
+    Anything else stays a failure of the whole read, so it is counted as one and
+    the board is rested instead of being asked again every run.
+    """
+
+    # A challenge page sent as 429 or 503 is coded by its status, not its body.
+    if error.response_metadata.get("body_kind") == "html_challenge":
+        return False
+    return error.error_code in _PASSING_FAILURES
 
 
 class _DecodedBodyTooLarge(ValueError):
@@ -46,7 +76,7 @@ def fetch_json(url: str, source_name: str, timeout: int = DEFAULT_TIMEOUT_SECOND
             body = response.read()
     except HTTPError as exc:
         raise SourceFetchError(f"{source_name} fetch failed with HTTP {exc.code}: {url}") from exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         raise SourceFetchError(f"{source_name} fetch failed: {url}") from exc
 
     try:
@@ -78,7 +108,7 @@ def fetch_text(
         raise SourceFetchError(
             f"{source_name} fetch failed with HTTP {exc.code}: {_safe_url(url)}"
         ) from exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         raise SourceFetchError(f"{source_name} fetch failed: {_safe_url(url)}") from exc
     if len(body) > max_response_bytes:
         raise SourceFetchError(
@@ -217,7 +247,7 @@ def post_form_text_response(
             status_code=exc.code,
             retryable=exc.code == 429 or exc.code in {500, 502, 503, 504},
         ) from exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} POST failed: code={code} endpoint={_safe_url(url)}",
@@ -279,7 +309,7 @@ def _post_encoded_response(
                 status_code=exc.code,
                 retryable=exc.code == 429 or exc.code in {500, 502, 503, 504},
             ) from diagnostic_exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} POST failed: code={code} endpoint={_safe_url(url)}",
@@ -332,7 +362,7 @@ def get_json_response(
                 status_code=exc.code,
                 retryable=exc.code == 429 or exc.code in {500, 502, 503, 504},
             ) from diagnostic_exc
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} GET failed: code={code} endpoint={_safe_url(url)}",
@@ -371,7 +401,7 @@ def get_text_response(
             source_name=source_name,
             max_response_bytes=max_response_bytes,
         )
-    except (TimeoutError, URLError, OSError) as exc:
+    except (TimeoutError, URLError, OSError, HTTPException) as exc:
         code = _network_error_code(exc)
         raise SourceFetchError(
             f"{source_name} GET failed: code={code} endpoint={_safe_url(url)}",

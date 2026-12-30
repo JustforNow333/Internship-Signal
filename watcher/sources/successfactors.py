@@ -269,21 +269,44 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
         self._completed_retry_attempts = 0
         self._start_crawl_attempt()
         host, prefix, locale = _required_config(company)
+        listed: dict[str, dict] = {}
         try:
-            return self._crawl(company, host, prefix, locale)
+            return self._crawl(company, host, prefix, locale, listed=listed)
         except _ChangingTotalError:
             # Offset pages from the first board state cannot be mixed with the
             # new total. Discard every crawl-local value and retry exactly once
             # from offset zero with fresh diagnostics and transport budgets.
             self._archive_crawl_request_counts()
-            self._start_crawl_attempt()
-            return self._crawl(
-                company,
-                host,
-                prefix,
-                locale,
-                restart_recovered=True,
+            skipped = (
+                self._diagnostic_malformed_rows,
+                self._diagnostic_schema_rows,
+                tuple(self._diagnostic_reasons),
             )
+            self._start_crawl_attempt()
+            try:
+                return self._crawl(
+                    company,
+                    host,
+                    prefix,
+                    locale,
+                    listed=listed,
+                    restart_recovered=True,
+                )
+            except _ChangingTotalError:
+                if not listed:
+                    raise
+                # A partial result also holds the first crawl's postings, so it
+                # reports the worse of the two crawls' unreadable records.
+                self._diagnostic_malformed_rows = max(
+                    self._diagnostic_malformed_rows, skipped[0]
+                )
+                self._diagnostic_schema_rows = max(
+                    self._diagnostic_schema_rows, skipped[1]
+                )
+                self._record_parse_diagnostics(0, 0, skipped[2])
+                return self._finish_partial(
+                    list(listed.values()), failed_request_count=self.retry_attempts
+                )
 
     def _start_crawl_attempt(self) -> None:
         self._begin_direct_diagnostics()
@@ -301,6 +324,7 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
         prefix: str,
         locale: str,
         *,
+        listed: dict[str, dict],
         restart_recovered: bool = False,
     ) -> list[dict]:
         expected_total: int | None = None
@@ -327,6 +351,18 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
                     duplicate_count=0,
                     restart_recovered=restart_recovered,
                 )
+
+            # One response is one view of the board, so all of it is judged
+            # before its pagination: a changed total explains neither unreadable
+            # records nor two records of one posting that disagree.
+            parsed = parse_records(
+                list(page.records),
+                lambda record: _parse_posting(record, company, host, prefix),
+                source_name=self.name,
+                company_name=company.name,
+                diagnostics=self._record_parse_diagnostics,
+            )
+            _merge_rows([], {}, parsed)
 
             if expected_total is None:
                 expected_total = page.total_results
@@ -375,14 +411,10 @@ class SuccessFactorsSource(DirectDiagnosticsMixin):
                     "successfactors pagination ended a full page prematurely"
                 )
 
-            parsed = parse_records(
-                list(page.records),
-                lambda record: _parse_posting(record, company, host, prefix),
-                source_name=self.name,
-                company_name=company.name,
-                diagnostics=self._record_parse_diagnostics,
-            )
             duplicates += _merge_rows(rows, row_index, parsed)
+            # A later reading of a posting replaces an earlier one.
+            for row in parsed:
+                listed[row["extra"]["source_requisition_id"]] = row
             raw_seen += len(page.records)
             if raw_seen > page.total_results:
                 raise SourceSchemaError(

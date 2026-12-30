@@ -6,13 +6,17 @@ import random
 import re
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from watcher.config import CompanyCfg
-from watcher.sources.contracts import JsonHttpResponse, SourceSchemaError
+from watcher.sources.contracts import (
+    JsonHttpResponse,
+    SourceFetchError,
+    SourceSchemaError,
+)
 from watcher.sources.diagnostics import DirectDiagnosticsMixin
 from watcher.sources.parsing import page_fingerprint, parse_records
 from watcher.sources.retry import (
@@ -22,7 +26,7 @@ from watcher.sources.retry import (
 )
 from watcher.sources.rows import make_row
 from watcher.sources.sanitize import html_to_text
-from watcher.sources.transport import get_json_response
+from watcher.sources.transport import get_json_response, is_passing_failure
 
 API_HOST = "www-api.ibm.com"
 CAREERS_HOST = "careers.ibm.com"
@@ -63,6 +67,15 @@ class _IbmSnapshot:
     malformed_rows: int
     schema_error_rows: int
     reason_codes: tuple[str, ...]
+
+
+@dataclass
+class _Skipped:
+    """The most records any one pass could not read, for a partial result."""
+
+    malformed: int = 0
+    schema_errors: int = 0
+    reasons: list[str] = field(default_factory=list)
 
 
 class IbmSource(DirectDiagnosticsMixin):
@@ -138,10 +151,21 @@ class IbmSource(DirectDiagnosticsMixin):
         self._retrier.reset()
         self.last_response_metadata = {}
         previous_snapshot: _IbmSnapshot | None = None
+        listed: dict[str, dict] = {}
+        skipped = _Skipped()
         for pass_number in range(1, self.max_snapshot_passes + 1):
             self.snapshot_passes_requested += 1
             try:
-                snapshot = self._fetch_snapshot(company)
+                snapshot = self._fetch_snapshot(company, listed, skipped)
+            except SourceFetchError as exc:
+                if not listed or not is_passing_failure(exc):
+                    raise
+                return self._finish_listed(
+                    listed,
+                    skipped,
+                    reason="pagination_request_failed",
+                    failed_request_count=self.retry_attempts + 1,
+                )
             except _IbmSnapshotUnstable:
                 previous_snapshot = None
                 if pass_number == self.max_snapshot_passes:
@@ -156,11 +180,34 @@ class IbmSource(DirectDiagnosticsMixin):
                 return self._finish(list(snapshot.rows), snapshot.duplicate_count)
             previous_snapshot = snapshot
 
+        if listed:
+            return self._finish_listed(
+                listed, skipped, failed_request_count=self.retry_attempts
+            )
         raise SourceSchemaError(
             "ibm snapshot did not stabilize within the bounded pass limit"
         )
 
-    def _fetch_snapshot(self, company: CompanyCfg) -> _IbmSnapshot:
+    def _finish_listed(
+        self,
+        listed: dict[str, dict],
+        skipped: _Skipped,
+        *,
+        reason: str = "snapshot_unstable",
+        failed_request_count: int,
+    ) -> list[dict]:
+        self._record_parse_diagnostics(
+            skipped.malformed, skipped.schema_errors, skipped.reasons
+        )
+        return self._finish_partial(
+            list(listed.values()),
+            reason=reason,
+            failed_request_count=failed_request_count,
+        )
+
+    def _fetch_snapshot(
+        self, company: CompanyCfg, listed: dict[str, dict], skipped: _Skipped
+    ) -> _IbmSnapshot:
         expected_total: int | None = None
         seen_pages: set[str] = set()
         page_membership: list[str] = []
@@ -185,6 +232,10 @@ class IbmSource(DirectDiagnosticsMixin):
             for reason in reasons:
                 if reason not in reason_codes:
                     reason_codes.append(reason)
+                if reason not in skipped.reasons:
+                    skipped.reasons.append(reason)
+            skipped.malformed = max(skipped.malformed, malformed_rows)
+            skipped.schema_errors = max(skipped.schema_errors, schema_error_rows)
 
         for page_number in range(1, self.max_pages + 1):
             start = (page_number - 1) * self.page_size
@@ -201,6 +252,22 @@ class IbmSource(DirectDiagnosticsMixin):
                 expected_start=start,
                 page_size=self.page_size,
             )
+            # One response is one view of the index, so all of it is judged
+            # before its pagination: a moving index explains neither an
+            # unreadable response nor two records that contradict each other.
+            parsed = parse_records(
+                documents,
+                lambda document: _parse_document(document, company),
+                source_name=self.name,
+                company_name=company.name,
+                diagnostics=record_parse_diagnostics,
+            )
+            _check_response(parsed)
+            # An index that moved between requests returns fewer, never these.
+            if documents and start + len(documents) > total:
+                raise SourceSchemaError(
+                    "ibm returned more documents than totalresults"
+                )
             if expected_total is None:
                 expected_total = total
             elif total != expected_total:
@@ -234,20 +301,9 @@ class IbmSource(DirectDiagnosticsMixin):
             page_membership.append(fingerprint)
             self.documents_seen += len(documents)
             raw_seen += len(documents)
-            if raw_seen > total:
-                raise _IbmSnapshotUnstable(
-                    "ibm returned more documents than totalresults"
-                )
             if raw_seen < total and len(documents) != self.page_size:
                 raise _IbmSnapshotUnstable("ibm pagination ended prematurely")
 
-            parsed = parse_records(
-                documents,
-                lambda document: _parse_document(document, company),
-                source_name=self.name,
-                company_name=company.name,
-                diagnostics=record_parse_diagnostics,
-            )
             for row in parsed:
                 ordered_urls.append(row["source_url"])
                 job_id = row["extra"]["source_requisition_id"]
@@ -266,6 +322,7 @@ class IbmSource(DirectDiagnosticsMixin):
                 job_id_by_document_id[document_id] = job_id
                 rows_by_job_id[job_id] = row
                 rows.append(row)
+                listed.setdefault(job_id, row)
 
             if raw_seen == total:
                 if ordered_urls != sorted(ordered_urls):
@@ -316,6 +373,22 @@ class IbmSource(DirectDiagnosticsMixin):
             reason_codes=reasons,
         )
         return rows
+
+
+def _check_response(rows: list[dict]) -> None:
+    """Refuse two records of one response that contradict each other."""
+
+    jobs: dict[str, dict] = {}
+    job_of_document: dict[str, str] = {}
+    for row in rows:
+        job_id = row["extra"]["source_requisition_id"]
+        if jobs.setdefault(job_id, row) != row:
+            raise SourceSchemaError("ibm returned a conflicting jobId")
+        document_id = row["extra"]["ibm_index_document_id"]
+        if job_of_document.setdefault(document_id, job_id) != job_id:
+            raise SourceSchemaError(
+                "ibm index document ID identified conflicting jobs"
+            )
 
 
 def _get_json(url: str, source_name: str) -> JsonHttpResponse:

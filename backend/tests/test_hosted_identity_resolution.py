@@ -1635,6 +1635,17 @@ def test_diagnostic_import_transaction_is_statement_identical_to_legacy(
     _truncate(database)
     diagnostic = capture(shadow=True)
 
+    # The one thing shadow adds inside the import is reading the history it
+    # records, to keep a returning board quiet (``source_recovery``).
+    recovery = [
+        statement
+        for statement in diagnostic
+        if statement.startswith(
+            ("SELECT max(hosted_source_observations.observed_at)", "WITH judged AS")
+        )
+    ]
+    assert len(recovery) == 2
+    diagnostic = [statement for statement in diagnostic if statement not in recovery]
     assert diagnostic[: len(legacy)] == legacy
     assert diagnostic[len(legacy)].startswith("SET LOCAL lock_timeout")
     assert "hosted_job_identities" not in "\n".join(legacy).casefold()
