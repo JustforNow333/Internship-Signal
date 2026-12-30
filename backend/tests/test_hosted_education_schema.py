@@ -111,7 +111,7 @@ def _checks(connection) -> dict[str, str]:
 
 
 def _assert_head_shape(connection) -> None:
-    assert _revision(connection) == "20261224_0014"
+    assert _revision(connection) == "20261230_0015"
     assert _columns(connection) == {
         ("hosted_user_preferences", "education_level"): EXPECTED_PREFERENCE_COLUMN,
         ("hosted_user_preferences", "class_standing"): EXPECTED_PREFERENCE_COLUMN,
@@ -217,6 +217,7 @@ def test_upgrade_supplies_defaults_and_rewrites_no_existing_row(
                     LATER_COLUMN,
                     "legacy_first_seen_at",
                     "legacy_first_seen_in_backfill",
+                    "recovery_history_at",
                 ),
             ) == jobs_before
             assert _stored_rows(

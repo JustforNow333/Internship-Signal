@@ -25,9 +25,9 @@ INDEX_NAME = "ix_hosted_user_job_matches_user_applied"
 
 def test_applied_revision_follows_0010_directly() -> None:
     scripts = ScriptDirectory.from_config(Config(str(BACKEND_DIR / "alembic.ini")))
-    # 20261224_0014 (role tracks) is the single head;
+    # 20261230_0015 (recovery history) is the single head;
     # see test_hosted_role_tracks.
-    assert scripts.get_heads() == ["20261224_0014"]
+    assert scripts.get_heads() == ["20261230_0015"]
     assert scripts.get_revision(APPLIED_REVISION).down_revision == PREVIOUS_REVISION
     # Exactly one new revision follows 0010.
     assert [

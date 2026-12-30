@@ -361,6 +361,11 @@ class HostedJob(TimestampMixin, Base):
     first_seen_in_backfill: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
     )
+    # Set when a recovering board's read found the posting already older than
+    # the freshness window. It is never announced as new after that.
+    recovery_history_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # Set when a posting only the role tracks placed later fits a legacy
     # category. For that category it is first seen then; for the tracks it was
     # seen when stored (revision 20261224_0014).
