@@ -35,6 +35,7 @@ COLUMNS = {
     "hosted_user_company_watches": ("user_id", "company_id", "created_at"),
     "hosted_user_job_matches": (
         "id", "user_id", "job_id", "matched_at", "dismissed_at", "no_longer_matches_at",
+        "location_held_at",
     ),
     "hosted_notification_items": (
         "id", "user_job_match_id", "created_at", "source_import_run_id",

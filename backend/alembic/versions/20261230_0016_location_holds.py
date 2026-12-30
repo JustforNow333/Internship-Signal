@@ -29,6 +29,13 @@ def upgrade() -> None:
             "hosted_user_job_matches",
             sa.Column(name, sa.DateTime(timezone=True), nullable=True),
         )
+    # The monitor reads columns one by one, and its alert check needs this one.
+    op.execute(
+        "DO $$ BEGIN "
+        "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'findsooner_monitor') THEN "
+        "GRANT SELECT (location_held_at) ON hosted_user_job_matches TO findsooner_monitor; "
+        "END IF; END $$"
+    )
 
 
 def downgrade() -> None:

@@ -51,3 +51,38 @@ def test_the_migration_does_not_wait_behind_a_lock(
 
     assert not waited, "the migration was still waiting for its lock"
     assert failure and "lock timeout" in str(failure[0]).lower()
+
+
+def test_the_migration_lets_the_monitor_read_the_hold(database, notification_postgres_url) -> None:
+    """So the monitor works as soon as the release does, with no grant by hand."""
+
+    alembic = _alembic(notification_postgres_url)
+    database.engine.dispose()
+    command.downgrade(alembic, "20261230_0015")
+    with database.engine.begin() as db:
+        made = not db.scalar(
+            text("SELECT 1 FROM pg_roles WHERE rolname = 'findsooner_monitor'")
+        )
+        if made:
+            db.execute(text("CREATE ROLE findsooner_monitor"))
+    try:
+        command.upgrade(alembic, "head")
+        with database.engine.connect() as db:
+            readable = {
+                name: db.scalar(
+                    text(
+                        "SELECT has_column_privilege('findsooner_monitor', "
+                        "'hosted_user_job_matches', :name, 'SELECT')"
+                    ),
+                    {"name": name},
+                )
+                for name in ("location_held_at", "location_confirmed_at")
+            }
+    finally:
+        command.upgrade(alembic, "head")
+        if made:
+            with database.engine.begin() as db:
+                db.execute(text("DROP OWNED BY findsooner_monitor"))
+                db.execute(text("DROP ROLE findsooner_monitor"))
+
+    assert readable == {"location_held_at": True, "location_confirmed_at": False}

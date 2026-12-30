@@ -85,6 +85,7 @@ def test_the_reader_sees_the_sessions_of_others(database, reader) -> None:
         "SELECT * FROM hosted_authentication_sessions",
         "SELECT * FROM hosted_notification_batches",
         "SELECT saved_at FROM hosted_user_job_matches",
+        "SELECT location_confirmed_at FROM hosted_user_job_matches",
     ],
 )
 def test_the_reader_can_neither_write_nor_read_what_it_does_not_need(reader, statement) -> None:
