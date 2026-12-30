@@ -16,6 +16,7 @@ from app.hosted import data_cleanup
 from app.hosted.monitoring import checks
 from app.hosted.match_service import reconcile_user
 from app.hosted.models import (
+    HostedNotificationBatch,
     HostedJob,
     HostedNotificationItem,
     User,
@@ -388,6 +389,24 @@ def test_the_report_counts_queued_alerts_that_delivery_would_then_cancel(hosted,
     with pytest.raises(data_cleanup.Refused, match="queued"):
         close_reviewed(services, clock, jobs)
     assert (retired(services), closed(services)) == (set(), set())
+
+
+@pytest.mark.parametrize("state", ["permanent_failed", "uncertain"])
+def test_an_alert_delivery_gave_up_on_does_not_stop_a_cleanup(hosted, catalog, state) -> None:
+    """Its item stays pending for good, and delivery never looks at it again."""
+
+    services, clock = healthy(hosted)
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).preferred_locations = []
+    collect(services, catalog, clock, [posting("London", "London")])
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).preferred_locations = ["United States"]
+        batch = db.scalar(select(HostedNotificationBatch))
+        batch.status, batch.send_started_at = state, clock()
+
+    reviewed = reviewed_matches(services, clock)
+    assert (reviewed["count"], reviewed["pending_alerts"]) == (1, 0)
+    assert retire_foreign(services, clock, reviewed)["count"] == 1
 
 
 def test_an_alert_queued_while_a_cleanup_runs_stops_it(matched, monkeypatch) -> None:

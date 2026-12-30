@@ -49,7 +49,13 @@ from .matching import (
     needs_job_description,
     preferences_from_model,
 )
-from .models import HostedJob, HostedNotificationItem, UserJobMatch, UserPreference
+from .models import (
+    HostedJob,
+    HostedNotificationBatch,
+    HostedNotificationItem,
+    UserJobMatch,
+    UserPreference,
+)
 from .settings import offered_role_tracks
 
 FOREIGN_MATCHES = "foreign-matches"
@@ -287,7 +293,11 @@ def _begin(db: Session, apply: bool) -> None:
 
 
 def _pending_alerts(db: Session, owner, ids: list[uuid.UUID]) -> int:
-    """Queued alert items on these matches or, by ``owner``, these postings."""
+    """Alerts still to be sent for these matches or, by ``owner``, these postings.
+
+    A failed or uncertain batch keeps its items pending for good, and delivery
+    never returns to it.
+    """
 
     total = 0
     for start in range(0, len(ids), _CHUNK):
@@ -295,9 +305,14 @@ def _pending_alerts(db: Session, owner, ids: list[uuid.UUID]) -> int:
             select(func.count())
             .select_from(HostedNotificationItem)
             .join(UserJobMatch, UserJobMatch.id == HostedNotificationItem.user_job_match_id)
+            .join(
+                HostedNotificationBatch,
+                HostedNotificationBatch.id == HostedNotificationItem.batch_id,
+            )
             .where(
                 owner.in_(ids[start : start + _CHUNK]),
                 HostedNotificationItem.status == "pending",
+                HostedNotificationBatch.status.in_(("pending", "processing")),
             )
         )
     return total
