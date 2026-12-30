@@ -6,8 +6,9 @@
   only while the identity shadow is on, which writes the history it reads.
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.
-  Schema errors, and two different postings under one ID in one response,
-  still fail closed.
+  Validate a whole response before judging its pagination: schema errors, and
+  two different postings under one ID in one response, still fail closed. Lam
+  also fails an unsettled read that gave one requisition two posting IDs.
 
 ## Current integration
 

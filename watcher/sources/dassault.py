@@ -170,6 +170,10 @@ class DassaultSource(DirectDiagnosticsMixin):
                 expected_start=total,
                 result_limit=1,
             )
+            # A record at the boundary must be readable, whatever it means for
+            # the inventory: a moved boundary does not excuse a broken one.
+            for hit in terminal_hits:
+                _posting(hit)
             if terminal_total != total:
                 unproven = "dassault inventory total changed during snapshot"
                 break

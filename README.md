@@ -67,9 +67,11 @@ it fails closed, or registers as practical-partial and permanently publishes
 nothing: when a board keeps shifting (Bechtel, IBM, Lam Research,
 SuccessFactors), when no exact terminal total is given (Dassault), or when a
 later page fails (IBM, Lam Research, Eightfold). The postings listed are kept
-with `incomplete=true`, so nothing is retired on them. Schema errors still fail
-closed, as do two different postings under one ID in one response. Counts are
-never inferred from "the payload looked big."
+with `incomplete=true`, so nothing is retired on them. Bechtel, Dassault, and
+SuccessFactors publish nothing when a request fails, whatever they had already
+read. A whole response is validated before its pagination is judged: schema
+errors and two different postings under one ID still fail closed, however the
+board was shifting. Counts are never inferred from "the payload looked big."
 
 Company coverage is layered: the original 251-company recognizable-tech
 universe, plus later expansion universes (finance employers, and so on).

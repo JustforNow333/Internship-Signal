@@ -140,15 +140,18 @@ class LamResearchSource(DirectDiagnosticsMixin):
         previous: _Snapshot | None = None
         last_instability: _SnapshotUnstable | None = None
         listed: dict[str, dict] = {}
+        # Every posting ID any response gave each requisition.
+        claims: dict[str, set[str]] = {}
         for _pass_number in range(1, self.max_snapshot_passes + 1):
             self.snapshot_passes_requested += 1
             try:
-                snapshot = self._snapshot(company, listed)
+                snapshot = self._snapshot(company, listed, claims)
             except SourceFetchError:
                 if not listed:
                     raise
-                return self._finish_partial(
-                    list(listed.values()),
+                return self._finish_listed(
+                    listed,
+                    claims,
                     reason="pagination_request_failed",
                     failed_request_count=self.retry_attempts + 1,
                 )
@@ -166,8 +169,8 @@ class LamResearchSource(DirectDiagnosticsMixin):
             previous = snapshot
 
         if listed:
-            return self._finish_partial(
-                list(listed.values()), failed_request_count=self.retry_attempts
+            return self._finish_listed(
+                listed, claims, failed_request_count=self.retry_attempts
             )
         detail = f": {last_instability}" if last_instability is not None else ""
         raise SourceSchemaError(
@@ -175,7 +178,12 @@ class LamResearchSource(DirectDiagnosticsMixin):
             f"{detail}"
         )
 
-    def _snapshot(self, company: CompanyCfg, listed: dict[str, dict]) -> _Snapshot:
+    def _snapshot(
+        self,
+        company: CompanyCfg,
+        listed: dict[str, dict],
+        claims: dict[str, set[str]],
+    ) -> _Snapshot:
         rows: list[dict] = []
         identities: set[str] = set()
         requisition_ids: set[str] = set()
@@ -189,6 +197,19 @@ class LamResearchSource(DirectDiagnosticsMixin):
             self.pages_requested += 1
             payload = self._fetch_page(self.endpoint(start=raw_count))
             records, total = _page(payload)
+
+            # One response is one view of the board, so all of it is judged
+            # before its pagination: a moving board explains neither a record
+            # that cannot be read nor two records that contradict each other.
+            parsed = _response_rows(records, company)
+            if total == 0 and records:
+                raise SourceSchemaError(
+                    "lam_research zero-result response was inconsistent"
+                )
+            for row in parsed:
+                claims.setdefault(
+                    str(row["extra"]["source_requisition_id"]), set()
+                ).add(str(row["extra"]["lam_research_pcsx_id"]))
 
             if expected_total is None:
                 expected_total = total
@@ -247,17 +268,11 @@ class LamResearchSource(DirectDiagnosticsMixin):
                     "lam_research returned more postings than its total"
                 )
 
-            # Shifting pages can show an edited posting twice; one response cannot.
-            on_page: dict[str, dict] = {}
-            for record in records:
-                row = _row(record, company)
+            # Shifting pages can show a posting again, even edited: read it again.
+            for row in parsed:
                 identity = str(row["extra"]["lam_research_pcsx_id"])
                 requisition_id = str(row["extra"]["source_requisition_id"])
                 source_url = str(row["source_url"])
-                if on_page.setdefault(identity, row) != row:
-                    raise SourceSchemaError(
-                        "lam_research returned conflicting PCSX posting IDs"
-                    )
                 if identity in identities:
                     raise _SnapshotUnstable(
                         "lam_research returned a duplicate PCSX posting ID"
@@ -292,6 +307,26 @@ class LamResearchSource(DirectDiagnosticsMixin):
             return response
 
         return self._retrier.run(attempt)
+
+    def _finish_listed(
+        self,
+        listed: dict[str, dict],
+        claims: dict[str, set[str]],
+        *,
+        reason: str = "snapshot_unstable",
+        failed_request_count: int,
+    ) -> list[dict]:
+        """Publish what the responses listed, unless together they contradict."""
+
+        rows = list(listed.values())
+        # Nothing says which of two postings under one requisition is real.
+        if any(len(claims[row["extra"]["source_requisition_id"]]) > 1 for row in rows):
+            raise SourceSchemaError(
+                "lam_research listed one ATS job ID under two postings"
+            )
+        return self._finish_partial(
+            rows, reason=reason, failed_request_count=failed_request_count
+        )
 
     def _finish(self, rows: list[dict]) -> list[dict]:
         recovered = bool(self.retry_attempts)
@@ -353,6 +388,24 @@ def _page(payload: object) -> tuple[tuple[Mapping[str, object], ...], int]:
             "lam_research listing contained a malformed posting"
         )
     return tuple(records), total
+
+
+def _response_rows(
+    records: tuple[Mapping[str, object], ...], company: CompanyCfg
+) -> tuple[dict, ...]:
+    """Every posting of one response, readable and consistent with the others."""
+
+    rows = tuple(_row(record, company) for record in records)
+    postings: dict[str, dict] = {}
+    requisitions: dict[str, dict] = {}
+    for row in rows:
+        if postings.setdefault(row["extra"]["lam_research_pcsx_id"], row) != row:
+            raise SourceSchemaError(
+                "lam_research returned conflicting PCSX posting IDs"
+            )
+        if requisitions.setdefault(row["extra"]["source_requisition_id"], row) != row:
+            raise SourceSchemaError("lam_research returned conflicting ATS job IDs")
+    return rows
 
 
 def _row(record: Mapping[str, object], company: CompanyCfg) -> dict:
