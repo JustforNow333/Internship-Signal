@@ -20,6 +20,13 @@ ADDRESS = "https://acme.wd5.myworkdayjobs.com/AcmeCareers/job/{}/Software-Engine
         "UK-Remote",
         "Shanghai",
         "Toronto-ON",
+        # A city of several words reads as one only with its hyphens as spaces.
+        "Tel-Aviv",
+        "Sao-Paulo",
+        "Kuala-Lumpur",
+        "Ho-Chi-Minh-City",
+        "CA-ON-Toronto",
+        "Shanghai-Pudong",
     ],
 )
 def test_a_first_place_abroad_is_recognized(place):

@@ -21,11 +21,13 @@
   is a baseline (`hosted/source_recovery.py`): its undated postings are never
   announced, and users with recent openings off get no match for them. A posting
   it reads that is over seven days old (UTC calendar days) is marked
-  `recovery_history_at`: shown, never announced, then or later. It works only
+  `recovery_history_at`: shown, never announced, then or later, including as a
+  new row with its requisition and address. It works only
   while the identity shadow is on, which writes the history it reads.
 - A location that only counts places (`2 Locations`) stays eligible and shown.
   Email is withheld from people who asked for the US, not the match, when the
-  Workday address leads abroad (`us_location_unconfirmed`).
+  Workday address leads abroad (`us_location_unconfirmed`). The monitor's
+  missing-alert check expects no alert for either kind.
 - `data_cleanup` is manual and report-only unless given `--apply --expect`.
   Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed

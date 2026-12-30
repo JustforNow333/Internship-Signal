@@ -64,7 +64,7 @@ from .row_ownership import (
     stored_evidence,
 )
 from .services import utc_now
-from .source_recovery import baseline_sources, mark_history
+from .source_recovery import baseline_sources, carry_history, mark_history
 from .timing import HostedTiming, stage
 
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
@@ -335,6 +335,7 @@ class JobImportService:
                         else frozenset()
                     )
                     recovering: list[uuid.UUID] = []
+                    new_rows: list[uuid.UUID] = []
                     for index, mapped_job in enumerate(mapped.jobs):
                         target_id = targets[index]
                         stored_quietly = backfill or index in baseline_rows
@@ -366,6 +367,7 @@ class JobImportService:
                         if outcome == "inserted":
                             inserted += 1
                             affected_job_ids.append(job_id)
+                            new_rows.append(job_id)
                         elif outcome == "updated":
                             updated += 1
                             affected_job_ids.append(job_id)
@@ -375,6 +377,8 @@ class JobImportService:
                         # Before reconciliation, which reads the mark.
                         marked = mark_history(db, recovering, now=observed_at)
                         print(f"HOSTED-RECOVERY history_marked={marked}")
+                    if new_rows and (carried := carry_history(db, new_rows, now=observed_at)):
+                        print(f"HOSTED-RECOVERY history_carried={carried}")
                     closed_ids = self._close_reported(db, mapped.closures, observed_at)
                     updated += len(closed_ids)
                     affected_job_ids.extend(closed_ids)

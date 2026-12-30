@@ -18,10 +18,12 @@ from sqlalchemy import and_, case, cast, Date, func, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from watcher.config import load_watchlist
+from watcher.eligibility import primary_location_abroad
 from watcher.health.state import direct_health_key
 
 from ..coverage_report import FAMILY_SIZE, standing_states
 from ..source_coverage import full_result
+from ..source_recovery import history_clause
 from ..models import (
     HostedJob,
     HostedJobImportRun,
@@ -624,8 +626,8 @@ def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> l
             HostedJob.first_seen_at >= UserCompanyWatch.created_at,
         ),
     )
-    missing = db.scalar(
-        select(func.count())
+    rows = db.execute(
+        select(HostedJob.location, HostedJob.application_url)
         .select_from(UserJobMatch)
         # An import stamps its matches with its own observation time.
         .join(
@@ -661,9 +663,13 @@ def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> l
             UserPreference.updated_at <= UserJobMatch.matched_at,
             UserCompanyWatch.created_at < UserJobMatch.matched_at,
             posted,
+            ~history_clause(),
             HostedNotificationItem.id.is_(None),
         )
-    )
+    ).all()
+    # A listing led from abroad is meant to have no alert for a US preference.
+    # This role cannot read location preferences, so every such listing is left out.
+    missing = sum(not primary_location_abroad(location, url) for location, url in rows)
     if not missing:
         return []
     return [

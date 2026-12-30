@@ -7,8 +7,9 @@ States, but it is not emailed as a US opening.
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
+from app.hosted.monitoring import checks
 from app.hosted.catch_up import record_watchlist_catch_ups
 from app.hosted.match_service import reconcile_user
 from app.hosted.models import (
@@ -25,6 +26,7 @@ from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixt
     hosted,
     match_postgres_url,
 )
+from tests.test_hosted_notifications import RecordingTransport, worker
 from tests.test_hosted_source_recovery import collect, history, DIRECT_KEY
 
 ADDRESS = "https://stripe.wd1.myworkdayjobs.com/Stripe/job/{}/Backend-Intern_R1"
@@ -132,3 +134,56 @@ def test_the_recent_openings_digest_holds_it_back_too(hosted, catalog, place, lo
                                    removed_company_ids=[], now=clock())
 
     assert counts(services) == (1, emailed)
+
+
+# --- the monitor and delivery ------------------------------------------------
+
+
+def collected(hosted, catalog, place, *, locations=("United States",)):
+    services, clock = healthy(hosted, locations=locations)
+    clock.advance(minutes=1)
+    collect(services, catalog, clock, [posting(place)])
+    return services, clock
+
+
+def unannounced(services, clock) -> list:
+    with services.database.session_factory() as db:
+        return checks.suppression(db, clock(), checks.Limits(), {})
+
+
+def test_the_monitor_expects_no_alert_for_a_held_posting(hosted, catalog) -> None:
+    services, clock = collected(hosted, catalog, "Taiwan-Hsinchu")
+
+    assert counts(services) == (1, 0)
+    assert unannounced(services, clock) == []
+
+
+@pytest.mark.parametrize("locations", [("United States",), ()])
+def test_the_monitor_still_notices_an_alert_that_should_exist(hosted, catalog, locations) -> None:
+    services, clock = collected(hosted, catalog, "US-CA-Santa-Clara", locations=locations)
+    with services.database.session_factory.begin() as db:
+        db.execute(delete(HostedNotificationItem))
+
+    assert [finding.key for finding in unannounced(services, clock)] == ["suppression.missing_item"]
+
+
+@pytest.mark.parametrize(
+    ("place", "outcome"),
+    [("Taiwan-Hsinchu", ("cancelled", "location_unconfirmed", 0)),
+     ("US-CA-Santa-Clara", ("sent", None, 1))],
+)
+def test_an_alert_queued_before_the_user_asked_for_the_us_is_judged_at_delivery(
+    hosted, catalog, place, outcome
+) -> None:
+    services, clock = collected(hosted, catalog, place, locations=())
+    assert counts(services) == (1, 1)
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).preferred_locations = ["United States"]
+
+    clock.advance(minutes=10)
+    transport = RecordingTransport()
+    worker(services.database, clock, transport).run()
+
+    with services.database.session_factory() as db:
+        item = db.scalar(select(HostedNotificationItem))
+        assert (item.status, item.cancellation_reason, len(transport.messages)) == outcome

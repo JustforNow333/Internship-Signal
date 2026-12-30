@@ -772,13 +772,21 @@ quietly stored row whose date is learned later, over seven days before it was
 first stored, counts as history too. The requested recent-openings digest is not
 affected.
 
+A row's ID comes from company, title and city, so a retitled posting can arrive
+as a new row. It inherits the mark when it has a marked row's requisition number
+and address. A change to the address as well is not recognized (as for any
+posting, until stable identity is enforced). The monitor's missing-alert check
+leaves history out.
+
 This needs the identity shadow, which records the history read here. If nothing
 at all was recorded for seven days (the collector was stopped), no board is
 judged. A board never read whole is a baseline for its first week of deliveries
 only; older postings it reaches after that are treated as on any healthy board.
 
 To roll the feature back, revert the code and keep the revision file: an image
-that predates the revision cannot run `alembic upgrade head` against it.
+that predates the revision cannot run `alembic upgrade head` against it. The
+revision waits five seconds for its lock and then fails, leaving the old release
+running: pause collection while deploying it.
 
 ### Listings that only count their locations
 
@@ -787,11 +795,16 @@ them, and detail requests are often refused or not made. Such a posting matches
 and is shown, marked "not confirmed". When its address
 (`/job/<place>/<title>`) names a first place that is clearly outside the United
 States (`watcher.eligibility.primary_location_abroad`), it is not emailed to
-someone who asked for the United States, on import or in a recent-openings
-digest (`matching.us_location_unconfirmed`). Someone with no location
-preference, or one naming that place, is emailed as before. A later detail that
-adds a US location does not email it either; one that shows every place abroad
-retires the match as before. Nothing extra is requested.
+someone who asked for the United States, on import, in a recent-openings digest
+or when a queued alert is delivered (`matching.us_location_unconfirmed`,
+cancellation `location_unconfirmed`). Someone with no location preference, or
+one naming that place, is emailed as before. A later detail that adds a US
+location does not email it either; one that shows every place abroad retires the
+match as before. Nothing extra is requested.
+
+The monitor cannot read location preferences, so its missing-alert check leaves
+all such listings out. Places the location rule already reads as foreign
+(`China-Lake`, `Panama-City-Beach`) are held too.
 
 ### Recent openings (`include_recent_openings`)
 
@@ -1547,7 +1560,7 @@ addresses under the platform's log retention.
 | Command | Changes | Leaves alone |
 | --- | --- | --- |
 | `foreign-matches` | retires active matches the location rule refuses as outside the US | saved, applied, dismissed |
-| `stale-postings --evidence FILE` | closes postings the employer is shown to have dropped | saved, applied; seen again since |
+| `stale-postings --evidence FILE` | closes postings the employer is shown to have dropped and retires their untouched matches | saved, applied; seen again since; dismissed matches |
 | `restore --manifest FILE` | undoes one applied run where its stamp remains | anything changed since |
 
 Without `--apply` a command only reports, in a read-only transaction. `--apply`
@@ -1567,7 +1580,8 @@ To run it:
    `pending_alerts`. Delivery cancels a queued alert for anything retired or
    closed, and `restore` cannot bring it back.
 3. Apply with `--expect`. Save the printed JSON outside the container; it is the
-   rollback manifest.
+   rollback manifest. It is written before the commit, and
+   `data_cleanup committed` on standard error confirms the change.
 4. Resume collection.
 
 To undo, run `restore --manifest FILE`, then again with `--apply`. A later

@@ -722,9 +722,14 @@ def primary_location_abroad(location: object, application_url: object) -> str:
 
     Workday writes only a count ("2 Locations") for a posting open in several
     places, while its address still names the first one. That place is returned,
-    as words, when it is clearly outside the United States however its hyphens
-    are read, and "" otherwise. It does not show that the other places are
-    abroad too, so it is no reason to reject the posting.
+    as words, when it is clearly outside the United States, and "" otherwise. It
+    does not show that the other places are abroad too, so it is no reason to
+    reject the posting.
+
+    An address writes a space and a comma alike as one hyphen, so with only lone
+    hyphens a city of several words ("Tel-Aviv") is enough unless reading them
+    as commas names the United States. A run of hyphens replaced punctuation
+    such as "&", and then both readings must be outside the United States.
     """
 
     if not _COUNTED_LOCATIONS_RE.fullmatch(str(location or "")):
@@ -737,9 +742,9 @@ def primary_location_abroad(location: object, application_url: object) -> str:
         return ""
     words = place.replace("-", " ")
     punctuated = re.sub(r"(?<! )-(?! )", ", ", re.sub(r"-{2,}", " - ", place))
-    abroad = all(
-        assess_us_location({"location": reading}).status == OUTSIDE_US
-        for reading in (words, punctuated)
+    as_parts = assess_us_location({"location": punctuated}).status
+    abroad = assess_us_location({"location": words}).status == OUTSIDE_US and (
+        as_parts == OUTSIDE_US or ("--" not in place and as_parts != LOCATION_US)
     )
     return " ".join(words.split()) if abroad else ""
 

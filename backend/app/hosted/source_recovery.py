@@ -23,7 +23,7 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import Date, and_, cast, func, not_, or_, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from watcher.collection_snapshot import SourceAttempt
 
@@ -55,6 +55,56 @@ def is_history(job: HostedJob) -> bool:
         and job.posting_date is not None
         and job.posting_date < _utc_day(job.first_seen_at) - FRESH_FOR
     )
+
+
+def history_clause():
+    """``is_history`` as a condition on ``HostedJob``."""
+
+    first_day = cast(func.timezone("UTC", HostedJob.first_seen_at), Date)
+    return or_(
+        HostedJob.recovery_history_at.is_not(None),
+        and_(
+            HostedJob.first_seen_in_backfill,
+            HostedJob.posting_date.is_not(None),
+            HostedJob.posting_date < first_day - FRESH_FOR.days,
+        ),
+    )
+
+
+def carry_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -> int:
+    """Keep history quiet when it is stored again as a new row.
+
+    A row's ID comes from the company, title and city, so a retitled or moved
+    posting arrives as a new one. It is the same posting when it has the
+    employer's requisition number and the address of a row already marked.
+    """
+
+    marked_row = aliased(HostedJob)
+    same_posting = (
+        select(marked_row.id)
+        .where(
+            marked_row.company_id == HostedJob.company_id,
+            marked_row.application_url == HostedJob.application_url,
+            marked_row.source_metadata["requisition_id"].as_string()
+            == HostedJob.source_metadata["requisition_id"].as_string(),
+            marked_row.recovery_history_at.is_not(None),
+        )
+        .exists()
+    )
+    ids = list(dict.fromkeys(job_ids))
+    marked = 0
+    for start in range(0, len(ids), _CHUNK):
+        marked += db.execute(
+            update(HostedJob)
+            .where(
+                HostedJob.id.in_(ids[start : start + _CHUNK]),
+                HostedJob.recovery_history_at.is_(None),
+                same_posting,
+            )
+            .values(recovery_history_at=now, updated_at=now)
+            .execution_options(synchronize_session="fetch")
+        ).rowcount
+    return marked
 
 
 def mark_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -> int:

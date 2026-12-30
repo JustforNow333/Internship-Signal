@@ -10,10 +10,11 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from watcher.health.state import direct_health_key
 
+from app.hosted.monitoring import checks
 from app.hosted.models import (
     HostedJob,
     HostedNotificationItem,
@@ -557,3 +558,76 @@ def test_nothing_is_marked_while_the_shadow_is_off(hosted, catalog) -> None:
 
     assert stored(services)[:2] == (1, 1)
     assert history_marks(services) == 0
+
+
+# The collector derives a posting's ID from its company, title and city, so a
+# retitled or relocated posting arrives as a new row.
+
+
+def again(**change) -> dict:
+    return dated(day="2026-07-10", id="watcher-job-again", **change)
+
+
+@pytest.mark.parametrize("change", [{"title": "Platform Engineer Intern"}, {"location": "Boston, MA"}])
+def test_a_history_posting_stored_again_under_a_new_id_stays_quiet(hosted, catalog, change) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).preferred_locations = []
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [again(**change)], "b")
+
+    assert stored(services)[:2] == (2, 0)
+    assert history_marks(services) == 2
+
+
+def test_another_requisition_from_the_recovered_board_is_still_announced(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [dated(day="2026-07-10"), dated(2, day="2026-07-10")], "b")
+
+    assert stored(services)[:2] == (2, 1)
+
+
+def unannounced(services, clock) -> list:
+    """What the monitor says about new openings that have no alert."""
+
+    with services.database.session_factory() as db:
+        return checks.suppression(db, clock(), checks.Limits(), {})
+
+
+def test_the_monitor_expects_no_alert_for_history(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+    clock.advance(minutes=1)
+
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    assert stored(services)[:2] == (1, 0)
+    assert unannounced(services, clock) == []
+
+
+@pytest.mark.parametrize(("days_before_first_seen", "findings"), [(8, 0), (7, 1)])
+def test_the_monitor_uses_the_same_boundary_for_quietly_stored_rows(
+    hosted, catalog, days_before_first_seen, findings
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+    clock.advance(minutes=1)
+    collect(services, catalog, clock, [dated()])
+    with services.database.session_factory.begin() as db:
+        db.execute(delete(HostedNotificationItem))
+        job = db.scalar(select(HostedJob))
+        job.first_seen_in_backfill = True
+        job.posting_date = job.first_seen_at.date() - timedelta(days=days_before_first_seen)
+
+    assert len(unannounced(services, clock)) == findings
