@@ -1540,6 +1540,40 @@ its retention settings. Application logs never contain account data, but the
 hosting platform's HTTP access logs record request paths and client IP
 addresses under the platform's log retention.
 
+## One-off data cleanups
+
+`python -m app.hosted.data_cleanup` (not scheduled, never run by a deploy):
+
+| Command | Changes | Leaves alone |
+| --- | --- | --- |
+| `foreign-matches` | retires active matches the location rule refuses as outside the US | saved, applied, dismissed |
+| `stale-postings --evidence FILE` | closes postings the employer is shown to have dropped | saved, applied; seen again since |
+| `restore --manifest FILE` | undoes one applied run where its stamp remains | anything changed since |
+
+Without `--apply` a command only reports, in a read-only transaction. `--apply`
+also needs `--expect` with the reported count and changes nothing if it differs.
+
+Evidence is `{"gathered_at": ISO time, "job_ids": [...]}`, at most 24 hours old.
+List a posting only when its own public endpoint answers 404, or a **complete**
+read of the employer's current board lacks its number. A failed, challenged or
+partial read, an empty board and a job-list row prove nothing: that posting's
+availability is unknown and it stays.
+
+To run it:
+
+1. Take and verify a fresh backup. Pause collection
+   (`cronSchedule "0 0 1 6 *"`; never clear it).
+2. Gather evidence, report, and review the count, `skipped` and
+   `pending_alerts`. Delivery cancels a queued alert for anything retired or
+   closed, and `restore` cannot bring it back.
+3. Apply with `--expect`. Save the printed JSON outside the container; it is the
+   rollback manifest.
+4. Resume collection.
+
+To undo, run `restore --manifest FILE`, then again with `--apply`. A later
+import reopens a closed posting its source still lists, and a later
+reconciliation retires a restored match the rules still refuse.
+
 ## Offline snapshot import
 
 From the repository root, after applying migrations:
