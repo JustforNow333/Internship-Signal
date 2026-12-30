@@ -77,7 +77,8 @@ def carry_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -
     A row's ID comes from the company, title and city, so a retitled or moved
     posting arrives as a new one. It is the same posting when it has the
     requisition number of a history row and either that row's address, or comes
-    from the same adapter and is itself dated too far back to be new.
+    from the same adapter, keeps its title or its location and is itself dated
+    too far back to be new. A number alone is not enough: employers reuse them.
     """
 
     earlier = aliased(HostedJob)
@@ -95,6 +96,10 @@ def carry_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -
                     dated_back,
                     earlier.source_metadata["adapter"].as_string()
                     == HostedJob.source_metadata["adapter"].as_string(),
+                    or_(
+                        earlier.title == HostedJob.title,
+                        earlier.location == HostedJob.location,
+                    ),
                 ),
             ),
             history_clause(earlier),

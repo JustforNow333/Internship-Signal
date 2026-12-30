@@ -673,3 +673,34 @@ def test_history_known_only_from_its_dates_is_carried_too(hosted, catalog) -> No
                                               title="Platform Engineer Intern")], "c")
 
     assert stored(services)[1] == 0
+
+
+# Employers reuse requisition numbers: 184 in production are shared by postings
+# that differ in both title and location.
+
+
+def elsewhere(**change) -> dict:
+    return dated(day="2026-07-10", id="watcher-job-elsewhere", url=MOVED, **change)
+
+
+@pytest.mark.parametrize(
+    ("change", "items"),
+    [
+        ({"location": "Boston, MA"}, 0),  # moved: the title is kept
+        ({"title": "Data Science Intern", "location": "Boston, MA"}, 1),  # another opening
+    ],
+)
+def test_a_new_address_is_the_same_posting_only_with_its_title_or_place(
+    hosted, catalog, change, items
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).preferred_locations = []
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [elsewhere(**change)], "b")
+
+    assert stored(services)[:2] == (2, items)

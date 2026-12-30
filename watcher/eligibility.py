@@ -727,9 +727,10 @@ def primary_location_abroad(location: object, application_url: object) -> str:
     reject the posting.
 
     An address writes a space and a comma alike as one hyphen, so it is read both
-    ways. Where reading them as commas breaks a city of several words apart
-    ("Tel-Aviv"), that city must be all the address names after country codes:
-    "Little-Tokyo" and "Seattle-Toronto" are not enough.
+    ways. Where only the reading with spaces is outside the United States, as for
+    "Tel-Aviv", one listed city must be all the address names after country
+    codes: "Little-Tokyo", "Seattle-Toronto" and "Pune-Maharashtra" are not
+    enough.
     """
 
     if not _COUNTED_LOCATIONS_RE.fullmatch(str(location or "")):
