@@ -797,10 +797,11 @@ Workday lists some postings as `2 Locations`; only the posting's detail names
 them, and detail requests are often refused or not made. Such a posting matches
 and is shown, marked "not confirmed". When its address
 (`/job/<place>/<title>`) names a first place that is clearly outside the United
-States (`watcher.eligibility.primary_location_abroad`) and nothing the listing
-states names a US location (the location rule, over its places and
-description), it is not emailed to someone who asked for the United States, on
-import or in a recent-openings digest (`matching.us_location_unconfirmed`).
+States (`watcher.eligibility.primary_location_abroad`) and the listing states no
+US location, it is not emailed to someone who asked for the United States, on
+import or in a recent-openings digest (`matching.us_location_unconfirmed`). The
+location rule judges the places; the description counts only where they settle
+nothing, so company prose never outweighs places named abroad.
 Someone with no location preference, or one naming that place, is emailed as
 before. An alert already queued is sent: withdrawing it would be permanent, as
 a match has one alert item for life. Nothing extra is requested.

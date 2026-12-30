@@ -102,6 +102,15 @@ def test_without_a_us_place_nothing_is_sent(hosted, catalog, location) -> None:
     assert counts(services)[1] == 0
 
 
+def test_company_prose_does_not_outweigh_places_named_abroad(hosted, catalog) -> None:
+    services, clock = held(hosted, catalog)
+
+    later(services, catalog, clock, "b", "Taiwan, Hsinchu; Taiwan, Taipei",
+          description="We have offices in the United States and Taiwan.")
+
+    assert counts(services)[1] == 0
+
+
 @pytest.mark.parametrize("date_posted", ["2026-08-03", ""], ids=["dated", "undated"])
 @pytest.mark.parametrize(("days", "items"), [(7, 1), (8, 0)])
 def test_only_within_seven_days(hosted, catalog, date_posted, days, items) -> None:
