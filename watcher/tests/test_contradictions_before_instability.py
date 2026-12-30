@@ -475,9 +475,15 @@ def test_ibm_page_listing_more_than_its_total(responses) -> None:
 # -- A refusal on a later page stays a failure ------------------------------
 
 
-def refusal(code: str, status: int, *, retryable: bool) -> SourceFetchError:
+def refusal(
+    code: str, status: int, *, retryable: bool, page: str = "text"
+) -> SourceFetchError:
     return SourceFetchError(
-        "refused", error_code=code, status_code=status, retryable=retryable
+        "refused",
+        error_code=code,
+        status_code=status,
+        retryable=retryable,
+        response_metadata={"body_kind": page},
     )
 
 
@@ -487,6 +493,9 @@ REFUSALS = [
     refusal("permanent_http_error", 403, retryable=False),
     refusal("redirected_to_html", 200, retryable=True),
     refusal("ats_maintenance", 200, retryable=False),
+    # A challenge page is a refusal whatever status it is sent with.
+    refusal("rate_limited", 429, retryable=True, page="html_challenge"),
+    refusal("transient_http_error", 503, retryable=True, page="html_challenge"),
 ]
 PASSING = [
     refusal("rate_limited", 429, retryable=True),
