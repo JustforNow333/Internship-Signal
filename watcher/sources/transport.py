@@ -53,6 +53,9 @@ def is_passing_failure(error: SourceFetchError) -> bool:
     the board is rested instead of being asked again every run.
     """
 
+    # A challenge page sent as 429 or 503 is coded by its status, not its body.
+    if error.response_metadata.get("body_kind") == "html_challenge":
+        return False
     return error.error_code in _PASSING_FAILURES
 
 
