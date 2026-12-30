@@ -187,3 +187,14 @@ def test_an_alert_queued_before_the_user_asked_for_the_us_is_judged_at_delivery(
     with services.database.session_factory() as db:
         item = db.scalar(select(HostedNotificationItem))
         assert (item.status, item.cancellation_reason, len(transport.messages)) == outcome
+
+
+def test_the_monitor_stays_quiet_when_a_held_postings_places_are_named_later(hosted, catalog) -> None:
+    services, clock = collected(hosted, catalog, "Taiwan-Hsinchu")
+
+    clock.advance(hours=2)
+    named = posting("Taiwan-Hsinchu", "Taiwan, Hsinchu; US, CA, Santa Clara")
+    collect(services, catalog, clock, [named], "b")
+
+    assert counts(services) == (1, 0)
+    assert unannounced(services, clock) == []

@@ -726,10 +726,10 @@ def primary_location_abroad(location: object, application_url: object) -> str:
     does not show that the other places are abroad too, so it is no reason to
     reject the posting.
 
-    An address writes a space and a comma alike as one hyphen, so with only lone
-    hyphens a city of several words ("Tel-Aviv") is enough unless reading them
-    as commas names the United States. A run of hyphens replaced punctuation
-    such as "&", and then both readings must be outside the United States.
+    An address writes a space and a comma alike as one hyphen, so it is read both
+    ways. Where reading them as commas breaks a city of several words apart
+    ("Tel-Aviv"), that city must be all the address names after country codes:
+    "Little-Tokyo" and "Seattle-Toronto" are not enough.
     """
 
     if not _COUNTED_LOCATIONS_RE.fullmatch(str(location or "")):
@@ -741,12 +741,17 @@ def primary_location_abroad(location: object, application_url: object) -> str:
     if place.split("-")[-1] in _US_STATE_CODES:
         return ""
     words = place.replace("-", " ")
+    if assess_us_location({"location": words}).status != OUTSIDE_US:
+        return ""
     punctuated = re.sub(r"(?<! )-(?! )", ", ", re.sub(r"-{2,}", " - ", place))
-    as_parts = assess_us_location({"location": punctuated}).status
-    abroad = assess_us_location({"location": words}).status == OUTSIDE_US and (
-        as_parts == OUTSIDE_US or ("--" not in place and as_parts != LOCATION_US)
-    )
-    return " ".join(words.split()) if abroad else ""
+    if assess_us_location({"location": punctuated}).status != OUTSIDE_US:
+        names = words.split()
+        while names and names[0] in _ISO_ALPHA2_CODES:
+            names.pop(0)
+        city = _normalize_location_text(" ".join(names)).removesuffix(" city")
+        if city not in _FOREIGN_CITIES | _FOREIGN_CITIES_WHOLE_PART:
+            return ""
+    return " ".join(words.split())
 
 
 def determine_watcher_eligibility(

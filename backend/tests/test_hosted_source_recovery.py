@@ -631,3 +631,45 @@ def test_the_monitor_uses_the_same_boundary_for_quietly_stored_rows(
         job.posting_date = job.first_seen_at.date() - timedelta(days=days_before_first_seen)
 
     assert len(unannounced(services, clock)) == findings
+
+
+MOVED = "https://stripe.wd1.myworkdayjobs.com/Stripe/job/Boston-MA/Platform-Intern_R1"
+
+
+def moved(day: str) -> dict:
+    """The same requisition under a new ID, title and address."""
+
+    return dated(day=day, id="watcher-job-moved", title="Platform Engineer Intern", url=MOVED)
+
+
+@pytest.mark.parametrize(("day", "items"), [("2026-07-10", 0), ("2026-08-03", 1)])
+def test_a_history_requisition_at_a_new_address_is_judged_by_its_date(
+    hosted, catalog, day, items
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [moved(day)], "b")
+
+    assert stored(services)[:2] == (2, items)
+
+
+def test_history_known_only_from_its_dates_is_carried_too(hosted, catalog) -> None:
+    """Undated when stored quietly, dated old later, then retitled and re-dated."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="")])
+    clock.advance(hours=24 * 10)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+    collect(services, catalog, clock, [dated(day="2026-07-20")], "b")
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [dated(day="2026-08-13", id="watcher-job-again",
+                                              title="Platform Engineer Intern")], "c")
+
+    assert stored(services)[1] == 0

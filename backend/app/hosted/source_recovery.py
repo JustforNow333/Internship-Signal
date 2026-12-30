@@ -57,16 +57,16 @@ def is_history(job: HostedJob) -> bool:
     )
 
 
-def history_clause():
-    """``is_history`` as a condition on ``HostedJob``."""
+def history_clause(job=HostedJob):
+    """``is_history`` as a condition on ``job``."""
 
-    first_day = cast(func.timezone("UTC", HostedJob.first_seen_at), Date)
+    first_day = cast(func.timezone("UTC", job.first_seen_at), Date)
     return or_(
-        HostedJob.recovery_history_at.is_not(None),
+        job.recovery_history_at.is_not(None),
         and_(
-            HostedJob.first_seen_in_backfill,
-            HostedJob.posting_date.is_not(None),
-            HostedJob.posting_date < first_day - FRESH_FOR.days,
+            job.first_seen_in_backfill,
+            job.posting_date.is_not(None),
+            job.posting_date < first_day - FRESH_FOR.days,
         ),
     )
 
@@ -76,18 +76,28 @@ def carry_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -
 
     A row's ID comes from the company, title and city, so a retitled or moved
     posting arrives as a new one. It is the same posting when it has the
-    employer's requisition number and the address of a row already marked.
+    requisition number of a history row and either that row's address, or comes
+    from the same adapter and is itself dated too far back to be new.
     """
 
-    marked_row = aliased(HostedJob)
+    earlier = aliased(HostedJob)
+    dated_back = HostedJob.posting_date < _utc_day(now) - FRESH_FOR
     same_posting = (
-        select(marked_row.id)
+        select(earlier.id)
         .where(
-            marked_row.company_id == HostedJob.company_id,
-            marked_row.application_url == HostedJob.application_url,
-            marked_row.source_metadata["requisition_id"].as_string()
+            earlier.id != HostedJob.id,
+            earlier.company_id == HostedJob.company_id,
+            earlier.source_metadata["requisition_id"].as_string()
             == HostedJob.source_metadata["requisition_id"].as_string(),
-            marked_row.recovery_history_at.is_not(None),
+            or_(
+                earlier.application_url == HostedJob.application_url,
+                and_(
+                    dated_back,
+                    earlier.source_metadata["adapter"].as_string()
+                    == HostedJob.source_metadata["adapter"].as_string(),
+                ),
+            ),
+            history_clause(earlier),
         )
         .exists()
     )

@@ -5,7 +5,7 @@
   announced, and users with recent openings off get no match for them. A posting
   it reads that is over seven days old (UTC calendar days) is marked
   `recovery_history_at`: shown, never announced, then or later, including as a
-  new row with its requisition and address. It works only
+  new row for its requisition (`carry_history`). It works only
   while the identity shadow is on, which writes the history it reads.
 - A location that only counts places (`2 Locations`) stays eligible and shown.
   Email is withheld from people who asked for the US, not the match, when the

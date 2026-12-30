@@ -772,11 +772,13 @@ quietly stored row whose date is learned later, over seven days before it was
 first stored, counts as history too. The requested recent-openings digest is not
 affected.
 
-A row's ID comes from company, title and city, so a retitled posting can arrive
-as a new row. It inherits the mark when it has a marked row's requisition number
-and address. A change to the address as well is not recognized (as for any
-posting, until stable identity is enforced). The monitor's missing-alert check
-leaves history out.
+A row's ID comes from company, title and city, so a retitled or moved posting
+can arrive as a new row. It inherits the mark when it has a history row's
+requisition number and either that address, or the same adapter and a posting
+date over seven days back. An undated or freshly dated row at a new address is
+not recognized (stable identity is not enforced). A reused requisition number at
+the same address stays quiet, as an unchanged row would. The monitor's
+missing-alert check leaves history out.
 
 This needs the identity shadow, which records the history read here. If nothing
 at all was recorded for seven days (the collector was stopped), no board is
@@ -803,8 +805,10 @@ location does not email it either; one that shows every place abroad retires the
 match as before. Nothing extra is requested.
 
 The monitor cannot read location preferences, so its missing-alert check leaves
-all such listings out. Places the location rule already reads as foreign
-(`China-Lake`, `Panama-City-Beach`) are held too.
+all such listings out, and any listing naming several places whose address leads
+abroad. Places the location rule already reads as foreign (`China-Lake`,
+`Panama-City-Beach`) are held too. Addresses that mix a city of several words
+with a region or site name (`CA-ON-Toronto`, `Shanghai-Pudong`) are emailed.
 
 ### Recent openings (`include_recent_openings`)
 

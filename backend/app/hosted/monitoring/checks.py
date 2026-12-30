@@ -610,6 +610,12 @@ def notifications(db: Session, now: datetime, limits: Limits, _memory: dict) -> 
     return findings
 
 
+def _led_abroad(location: str, url: str) -> bool:
+    # A listing held while it only counted its places may have had them named since.
+    counted = "2 Locations" if ";" in (location or "") else location
+    return bool(primary_location_abroad(counted, url))
+
+
 def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> list[Finding]:
     """A new opening an eligible user matched must have its notification item.
 
@@ -669,7 +675,7 @@ def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> l
     ).all()
     # A listing led from abroad is meant to have no alert for a US preference.
     # This role cannot read location preferences, so every such listing is left out.
-    missing = sum(not primary_location_abroad(location, url) for location, url in rows)
+    missing = sum(not _led_abroad(location, url) for location, url in rows)
     if not missing:
         return []
     return [

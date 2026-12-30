@@ -298,3 +298,29 @@ def test_a_match_saved_while_a_cleanup_runs_stops_it(matched, monkeypatch) -> No
         )
 
     assert (closed(services), retired(services)) == (set(), set())
+
+
+def test_a_match_retired_while_a_cleanup_runs_keeps_that_retirement(matched, monkeypatch) -> None:
+    """Restoring must not revive what the user's own preference change retired."""
+
+    services, clock = matched
+    listed = ids_of(services, "home", "abroad-1")
+    clock.advance(minutes=1)
+    theirs = clock() - timedelta(seconds=30)
+    original = data_cleanup._pending_alerts
+
+    def retired_meanwhile(db, owner, ids):
+        with services.database.session_factory.begin() as other:
+            other.scalar(
+                select(UserJobMatch).join(HostedJob).where(HostedJob.watcher_job_id == "home")
+            ).no_longer_matches_at = theirs
+        return original(db, owner, ids)
+
+    monkeypatch.setattr(data_cleanup, "_pending_alerts", retired_meanwhile)
+    done = data_cleanup.stale_postings(
+        services.database, evidence(clock, listed), apply=True, expect=2, now=clock()
+    )
+
+    data_cleanup.restore(services.database, done, apply=True)
+
+    assert (closed(services), retired(services)) == (set(), {"home"})

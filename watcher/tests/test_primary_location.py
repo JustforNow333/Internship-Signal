@@ -25,8 +25,9 @@ ADDRESS = "https://acme.wd5.myworkdayjobs.com/AcmeCareers/job/{}/Software-Engine
         "Sao-Paulo",
         "Kuala-Lumpur",
         "Ho-Chi-Minh-City",
-        "CA-ON-Toronto",
-        "Shanghai-Pudong",
+        "IL---Tel-Aviv",
+        "MY---Kuala-Lumpur",
+        "IN-Bangalore",
     ],
 )
 def test_a_first_place_abroad_is_recognized(place):
@@ -64,6 +65,12 @@ def test_the_place_is_returned_as_words():
         "Mexico-MO",
         # India or Indiana: not certain enough to hold an email.
         "Bangalore-IN",
+        # A foreign city's name inside a longer one, or beside another place.
+        "Little-Tokyo",
+        "Rotterdam-Junction",
+        "Seattle-Toronto",
+        "Austin-Toronto",
+        "SF-Bangalore",
     ],
 )
 def test_a_first_place_that_could_be_in_the_us_is_not(place):

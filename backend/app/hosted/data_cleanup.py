@@ -325,6 +325,8 @@ def _run(
                     update(UserJobMatch)
                     .where(
                         UserJobMatch.id.in_(match_ids[start : start + _CHUNK]),
+                        # One retired since it was listed keeps that retirement.
+                        UserJobMatch.no_longer_matches_at.is_(None),
                         UserJobMatch.saved_at.is_(None),
                         UserJobMatch.applied_at.is_(None),
                         UserJobMatch.dismissed_at.is_(None),
