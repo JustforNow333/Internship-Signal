@@ -26,7 +26,7 @@ from watcher.sources.retry import (
 )
 from watcher.sources.rows import make_row
 from watcher.sources.sanitize import html_to_text
-from watcher.sources.transport import get_json_response
+from watcher.sources.transport import get_json_response, is_passing_failure
 
 API_HOST = "www-api.ibm.com"
 CAREERS_HOST = "careers.ibm.com"
@@ -157,8 +157,8 @@ class IbmSource(DirectDiagnosticsMixin):
             self.snapshot_passes_requested += 1
             try:
                 snapshot = self._fetch_snapshot(company, listed, skipped)
-            except SourceFetchError:
-                if not listed:
+            except SourceFetchError as exc:
+                if not listed or not is_passing_failure(exc):
                     raise
                 return self._finish_listed(
                     listed,
@@ -263,6 +263,11 @@ class IbmSource(DirectDiagnosticsMixin):
                 diagnostics=record_parse_diagnostics,
             )
             _check_response(parsed)
+            # An index that moved between requests returns fewer, never these.
+            if documents and start + len(documents) > total:
+                raise SourceSchemaError(
+                    "ibm returned more documents than totalresults"
+                )
             if expected_total is None:
                 expected_total = total
             elif total != expected_total:
@@ -296,10 +301,6 @@ class IbmSource(DirectDiagnosticsMixin):
             page_membership.append(fingerprint)
             self.documents_seen += len(documents)
             raw_seen += len(documents)
-            if raw_seen > total:
-                raise _IbmSnapshotUnstable(
-                    "ibm returned more documents than totalresults"
-                )
             if raw_seen < total and len(documents) != self.page_size:
                 raise _IbmSnapshotUnstable("ibm pagination ended prematurely")
 

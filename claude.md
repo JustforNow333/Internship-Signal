@@ -23,9 +23,10 @@
   only while the identity shadow is on, which writes the history it reads.
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.
-  Validate a whole response before judging its pagination: schema errors, and
-  two different postings under one ID in one response, still fail closed. Lam
-  also fails an unsettled read that gave one requisition two posting IDs.
+  Validate a whole response before judging its pagination: schema errors, two
+  different postings under one ID, and more rows than its total fail closed. A
+  later refusal or challenge is a failure, never a partial read. Lam also fails
+  an unsettled read that gave one requisition two posting IDs.
 - Matching is pure and database-free in `hosted/matching.py`: watched and
   unpaused company, open job, selected hosted role, then location/remote and
   season compatibility. Never use watcher fit scores, LLM or fuzzy ranking,

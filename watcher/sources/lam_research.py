@@ -27,7 +27,7 @@ from watcher.sources.contracts import (
 from watcher.sources.diagnostics import DirectDiagnosticsMixin
 from watcher.sources.retry import DEFAULT_MAX_ATTEMPTS, RequestRetrier, RetryPolicy
 from watcher.sources.rows import iso_date, make_row
-from watcher.sources.transport import get_json_response
+from watcher.sources.transport import get_json_response, is_passing_failure
 
 
 HOST = "careers.lamresearch.com"
@@ -146,8 +146,8 @@ class LamResearchSource(DirectDiagnosticsMixin):
             self.snapshot_passes_requested += 1
             try:
                 snapshot = self._snapshot(company, listed, claims)
-            except SourceFetchError:
-                if not listed:
+            except SourceFetchError as exc:
+                if not listed or not is_passing_failure(exc):
                     raise
                 return self._finish_listed(
                     listed,
@@ -206,6 +206,11 @@ class LamResearchSource(DirectDiagnosticsMixin):
                 raise SourceSchemaError(
                     "lam_research zero-result response was inconsistent"
                 )
+            # A board that moved between requests returns fewer, never these.
+            if records and raw_count + len(records) > total:
+                raise SourceSchemaError(
+                    "lam_research returned more postings than its total"
+                )
             for row in parsed:
                 claims.setdefault(
                     str(row["extra"]["source_requisition_id"]), set()
@@ -232,10 +237,6 @@ class LamResearchSource(DirectDiagnosticsMixin):
                 return _Snapshot((), frozenset(), frozenset(), 0)
 
             if raw_count == total:
-                if records:
-                    raise SourceSchemaError(
-                        "lam_research terminal page was not empty"
-                    )
                 if not (
                     len(rows)
                     == len(identities)
@@ -263,10 +264,6 @@ class LamResearchSource(DirectDiagnosticsMixin):
                     "lam_research listing page count disagreed with the total"
                 )
             raw_count += len(records)
-            if raw_count > total:
-                raise SourceSchemaError(
-                    "lam_research returned more postings than its total"
-                )
 
             # Shifting pages can show a posting again, even edited: read it again.
             for row in parsed:

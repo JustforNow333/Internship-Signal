@@ -9,15 +9,18 @@ several responses, publish two postings under one identity.
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from watcher.sources.bechtel import PAGE_SIZE as BECHTEL_PAGE
-from watcher.sources.contracts import SourceSchemaError
+from watcher.sources.contracts import SourceFetchError, SourceSchemaError
 from watcher.sources.ibm import IbmSource
 from watcher.sources.successfactors import SuccessFactorsSource
 
 import test_bechtel as bechtel
 import test_dassault as dassault
+import test_eightfold as eightfold
 import test_ibm as ibm
 import test_lam_research as lam
 import test_successfactors as successfactors
@@ -391,3 +394,160 @@ def test_dassault_unreadable_posting_in_the_boundary_probe() -> None:
     source, _ = dassault.source([payload, probe])
 
     assert_rejected(source, dassault.company(), "invalid posting")
+
+
+# -- A response that lists more than its own total -------------------------
+
+
+@pytest.mark.parametrize("total", [1, 0])
+def test_lam_first_page_listing_more_than_its_total(total) -> None:
+    source = answering(lam_page(LAM[:2], total), *LAM_CLEAN)
+
+    assert_rejected(source, lam.company(), "more postings than its total|zero-result")
+
+
+@pytest.mark.parametrize("later_total", [11, 12])
+def test_lam_later_page_listing_more_than_its_total(later_total) -> None:
+    # Ten are read; a total of 11 or 12 cannot also hold three more.
+    pass_ = [lam_page(LAM[:10], 11), lam_page(LAM[10:13], later_total)]
+    source = answering(*pass_ * 3)
+
+    assert_rejected(source, lam.company(), "more postings than its total")
+
+
+def test_lam_board_that_shrank_below_the_next_page_is_read_again() -> None:
+    shrunk = [lam_page(LAM[:10], 12), lam_page([], 9)]
+    source = answering(*shrunk, *LAM_CLEAN)
+
+    assert len(source.fetch(lam.company())) == 11
+    assert source.last_health_diagnostics.incomplete is False
+
+
+def test_bechtel_first_page_listing_more_than_its_total() -> None:
+    source, _ = bechtel.source_for(
+        [bechtel.page(BOARD[:3], 2)] + bechtel.snapshot(BOARD[:2]) * 2
+    )
+
+    bechtel.assert_failed(source, match="more postings than its total")
+
+
+def test_bechtel_later_page_listing_more_than_its_total() -> None:
+    over = [
+        bechtel_first_page(BECHTEL_PAGE + 1),
+        bechtel.page(BOARD[BECHTEL_PAGE:], BECHTEL_PAGE + 1),
+    ]
+    source, _ = bechtel.source_for(over * 3)
+
+    bechtel.assert_failed(source, match="more postings than its total")
+
+
+def test_bechtel_page_larger_than_was_asked_for() -> None:
+    oversized = bechtel.page(BOARD[: BECHTEL_PAGE + 1], len(BOARD))
+    source, _ = bechtel.source_for([oversized] + bechtel.snapshot(BOARD) * 2)
+
+    bechtel.assert_failed(source, match="page exceeded")
+
+
+def test_bechtel_board_that_shrank_below_the_next_page_is_read_again() -> None:
+    shrunk = [bechtel_first_page(len(BOARD)), bechtel.page([], BECHTEL_PAGE - 1)]
+    source, _ = bechtel.source_for(shrunk + bechtel.snapshot(BOARD) * 2)
+
+    assert len(source.fetch(bechtel.company())) == len(BOARD)
+    assert source.last_health_diagnostics.incomplete is False
+
+
+@pytest.mark.parametrize(
+    "responses",
+    [
+        [ibm.page(ibm.document("101"), ibm.document("102"), total=1)],
+        ibm_pages(
+            [ibm.document("103"), ibm.document("104")], total=3, later_total=3
+        ),
+    ],
+    ids=["first-page", "later-page"],
+)
+def test_ibm_page_listing_more_than_its_total(responses) -> None:
+    source = ibm_source(responses * 3)
+
+    assert_rejected(source, ibm.company(), "more documents than totalresults")
+
+
+# -- A refusal on a later page stays a failure ------------------------------
+
+
+def refusal(code: str, status: int, *, retryable: bool) -> SourceFetchError:
+    return SourceFetchError(
+        "refused", error_code=code, status_code=status, retryable=retryable
+    )
+
+
+REFUSALS = [
+    refusal("html_challenge", 403, retryable=True),
+    refusal("html_challenge", 200, retryable=True),
+    refusal("permanent_http_error", 403, retryable=False),
+    refusal("redirected_to_html", 200, retryable=True),
+    refusal("ats_maintenance", 200, retryable=False),
+]
+PASSING = [
+    refusal("rate_limited", 429, retryable=True),
+    refusal("transient_http_error", 503, retryable=True),
+    refusal("timeout", None, retryable=True),
+    refusal("network_failure", None, retryable=True),
+]
+REFUSAL_IDS = [f"{error.error_code}-{error.status_code}" for error in REFUSALS]
+PASSING_IDS = [error.error_code for error in PASSING]
+
+
+def lam_failing_on_page_two(error: SourceFetchError):
+    def mutate(url, response, _call):
+        if "start=2" in url:
+            raise error
+        return response
+
+    return lam.source(mutate=mutate)[0], lam.company()
+
+
+def ibm_failing_on_page_two(error: SourceFetchError):
+    first = ibm.page(ibm.document("101"), ibm.document("102"), total=4)
+
+    def request(url, _name):
+        if "fr=0&" in url:
+            return first
+        raise error
+
+    source = IbmSource(request_json=request, page_size=2, sleeper=lambda _: None)
+    return source, ibm.company()
+
+
+def netflix_failing_on_page_two(error: SourceFetchError):
+    first = [eightfold._posting(index) for index in range(1, 11)]
+    source, _ = eightfold._source(
+        [eightfold._page(first, 30), error], max_attempts=1
+    )
+    return source, eightfold._company()
+
+
+ADAPTERS = [lam_failing_on_page_two, ibm_failing_on_page_two, netflix_failing_on_page_two]
+
+
+@pytest.mark.parametrize("failing", ADAPTERS)
+@pytest.mark.parametrize("error", REFUSALS, ids=REFUSAL_IDS)
+def test_a_refusal_partway_is_never_a_partial_success(failing, error) -> None:
+    source, company = failing(copy.copy(error))
+
+    with pytest.raises(SourceFetchError):
+        source.fetch(company)
+
+    assert source.last_health_diagnostics.succeeded is not True
+
+
+@pytest.mark.parametrize("failing", ADAPTERS)
+@pytest.mark.parametrize("error", PASSING, ids=PASSING_IDS)
+def test_passing_trouble_partway_keeps_what_was_read(failing, error) -> None:
+    source, company = failing(copy.copy(error))
+
+    rows = source.fetch(company)
+
+    assert rows
+    assert source.last_health_diagnostics.incomplete is True
+    assert "pagination_request_failed" in source.last_health_diagnostics.reason_codes

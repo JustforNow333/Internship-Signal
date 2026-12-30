@@ -25,7 +25,7 @@ from watcher.sources.parsing import page_fingerprint
 from watcher.sources.retry import DEFAULT_MAX_ATTEMPTS, RequestRetrier, RetryPolicy
 from watcher.sources.rows import iso_date, make_row
 from watcher.sources.sanitize import html_to_text
-from watcher.sources.transport import get_json_response
+from watcher.sources.transport import get_json_response, is_passing_failure
 
 LEGACY_VARIANT = "legacy"
 PAGE_SIZE = 10
@@ -99,8 +99,8 @@ class EightfoldSource(DirectRecordAdapter):
                 self._sleeper(self.page_delay_seconds)
             try:
                 payload = self._fetch_page(host, domain, self.raw_count)
-            except SourceFetchError:
-                if not rows:
+            except SourceFetchError as exc:
+                if not rows or not is_passing_failure(exc):
                     raise
                 return self._finish_partial(
                     rows,

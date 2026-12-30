@@ -214,6 +214,11 @@ class BechtelSource(DirectDiagnosticsMixin):
                     raise SourceSchemaError("bechtel conflicting posting identity")
             if total == 0 and jobs:
                 raise SourceSchemaError("bechtel zero-result response carried postings")
+            if len(jobs) > PAGE_SIZE:
+                raise SourceSchemaError("bechtel page exceeded the requested size")
+            # A board that moved between requests returns fewer, never these.
+            if jobs and offset + len(jobs) > total:
+                raise SourceSchemaError("bechtel returned more postings than its total")
             if report.total is None:
                 report.total = total
                 needed = (total + PAGE_SIZE - 1) // PAGE_SIZE + 1
@@ -222,9 +227,7 @@ class BechtelSource(DirectDiagnosticsMixin):
             elif total != report.total:
                 raise _PassRejected("total_changed")
             if len(jobs) != min(PAGE_SIZE, total - offset):
-                raise _PassRejected(
-                    "terminal_not_empty" if offset == total else "page_arithmetic"
-                )
+                raise _PassRejected("page_arithmetic")
             if offset == total:
                 if len(rows) != total or len(ids) != total or report.raw_rows != total:
                     raise _PassRejected("unique_count_mismatch")

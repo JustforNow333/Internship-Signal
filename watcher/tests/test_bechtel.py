@@ -216,11 +216,17 @@ def test_repeated_page_is_rejected():
     assert all(r.rejection_reason == "repeated_page" for r in source.pass_reports)
 
 
-@pytest.mark.parametrize("terminal", [page([], 0), page(jobs(1), 2), page([], 3)])
+@pytest.mark.parametrize("terminal", [page([], 0), page([], 3)])
 def test_invalid_terminal_total_or_membership_rejects_the_whole_pass(terminal):
     source, _ = source_for([page(jobs(2)), terminal] * 3)
     assert_incomplete(source, 2)
     assert len(source.pass_reports) == 3
+
+
+def test_a_record_past_the_advertised_total_fails_immediately():
+    source, calls = source_for([page(jobs(2)), page(jobs(1), 2)])
+    assert_failed(source, match="more postings than its total")
+    assert len(calls) == 2
 
 
 def test_explicit_zero_requires_two_complete_valid_empty_responses():
