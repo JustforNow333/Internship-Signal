@@ -5,13 +5,15 @@ outside the United States, the same single change reconciliation makes. A match
 the user saved, applied to or dismissed is left alone.
 
 ``stale-postings`` closes postings for which there is positive evidence that the
-employer no longer lists them. The evidence is gathered outside this command and
+employer no longer lists them, and retires their untouched matches as an import
+that closes a posting would. The evidence is gathered outside this command and
 handed over as ``{"gathered_at": ISO time, "job_ids": [...]}``. A posting seen
 again since, or with a saved or applied match, stays open.
 
 Both only report unless ``--apply`` is given with ``--expect``, the count the
-report showed. Keep the JSON printed by an applied run: ``restore`` puts back
-exactly what still carries its stamp. Nothing is deleted or emailed. Delivery
+report showed. Keep the JSON printed by an applied run, which is written before
+the change is committed: ``restore`` puts back exactly what still carries its
+stamp. Nothing is deleted or emailed. Delivery
 cancels a queued alert for anything retired or closed, and ``restore`` cannot
 bring that back; ``pending_alerts`` in the report says how many there are.
 
@@ -29,7 +31,7 @@ import json
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, text, update
@@ -59,9 +61,14 @@ class Refused(RuntimeError):
 
 
 def foreign_matches(
-    database: HostedDatabase, *, apply: bool, expect: int | None, now: datetime
+    database: HostedDatabase,
+    *,
+    apply: bool,
+    expect: int | None,
+    now: datetime,
+    emit: Callable[[dict], None] | None = None,
 ) -> dict:
-    def select_and_change(db: Session) -> tuple[list[uuid.UUID], Counter]:
+    def select_rows_to_change(db: Session) -> tuple[list[uuid.UUID], Counter]:
         preferences = {
             row.user_id: preferences_from_model(row, offered=offered_role_tracks())
             for row in db.scalars(select(UserPreference))
@@ -110,7 +117,15 @@ def foreign_matches(
         ).rowcount
 
     return _run(
-        database, FOREIGN_MATCHES, UserJobMatch.id, select_and_change, change, apply, expect, now
+        database,
+        FOREIGN_MATCHES,
+        UserJobMatch.id,
+        select_rows_to_change,
+        change,
+        apply,
+        expect,
+        now,
+        emit,
     )
 
 
@@ -121,13 +136,14 @@ def stale_postings(
     apply: bool,
     expect: int | None,
     now: datetime,
+    emit: Callable[[dict], None] | None = None,
 ) -> dict:
     gathered = _time(evidence.get("gathered_at"), "evidence gathered_at")
     if not timedelta(0) <= now - gathered <= EVIDENCE_GOOD_FOR:
         raise Refused(f"evidence gathered at {gathered.isoformat()} is not from the last 24 hours")
     wanted = _ids(evidence.get("job_ids"))
 
-    def select_and_change(db: Session) -> tuple[list[uuid.UUID], Counter]:
+    def select_rows_to_change(db: Session) -> tuple[list[uuid.UUID], Counter]:
         found: list[uuid.UUID] = []
         skipped: Counter[str] = Counter()
         known: set[uuid.UUID] = set()
@@ -163,15 +179,58 @@ def stale_postings(
         return found, skipped
 
     def change(db: Session, ids: list[uuid.UUID]) -> int:
+        kept_by_user = (
+            select(UserJobMatch.id)
+            .where(
+                UserJobMatch.job_id == HostedJob.id,
+                UserJobMatch.saved_at.is_not(None) | UserJobMatch.applied_at.is_not(None),
+            )
+            .exists()
+        )
         return db.execute(
             update(HostedJob)
-            .where(HostedJob.id.in_(ids), HostedJob.is_open.is_(True), HostedJob.closed_at.is_(None))
+            .where(
+                HostedJob.id.in_(ids),
+                HostedJob.is_open.is_(True),
+                HostedJob.closed_at.is_(None),
+                ~kept_by_user,
+            )
             .values(is_open=False, closed_at=now, updated_at=now)
         ).rowcount
 
     return _run(
-        database, STALE_POSTINGS, UserJobMatch.job_id, select_and_change, change, apply, expect, now
+        database,
+        STALE_POSTINGS,
+        UserJobMatch.job_id,
+        select_rows_to_change,
+        change,
+        apply,
+        expect,
+        now,
+        emit,
+        matches_of=_untouched_matches,
     )
+
+
+def _untouched_matches(db: Session, job_ids: list[uuid.UUID]) -> list[uuid.UUID]:
+    """Active matches on these postings that the user has not acted on."""
+
+    found: list[uuid.UUID] = []
+    for start in range(0, len(job_ids), _CHUNK):
+        found.extend(
+            db.scalars(
+                select(UserJobMatch.id)
+                .where(
+                    UserJobMatch.job_id.in_(job_ids[start : start + _CHUNK]),
+                    UserJobMatch.no_longer_matches_at.is_(None),
+                    UserJobMatch.saved_at.is_(None),
+                    UserJobMatch.applied_at.is_(None),
+                    UserJobMatch.dismissed_at.is_(None),
+                )
+                .order_by(UserJobMatch.id)
+            )
+        )
+    return found
 
 
 def restore(database: HostedDatabase, manifest: Mapping[str, object], *, apply: bool) -> dict:
@@ -182,23 +241,30 @@ def restore(database: HostedDatabase, manifest: Mapping[str, object], *, apply: 
         raise Refused("not the manifest of an applied cleanup")
     stamp = _time(manifest.get("stamp"), "manifest stamp")
     wanted = _ids(manifest.get("ids"))
+    unretire: dict[str, object] = {"no_longer_matches_at": None}
+    retired = (UserJobMatch, (UserJobMatch.no_longer_matches_at == stamp,), unretire)
     if kind == FOREIGN_MATCHES:
-        model, still = UserJobMatch, (UserJobMatch.no_longer_matches_at == stamp,)
-        values: dict[str, object] = {"no_longer_matches_at": None}
+        steps = [("count", wanted, *retired)]
     else:
-        model, still = HostedJob, (HostedJob.closed_at == stamp, HostedJob.is_open.is_(False))
-        values = {"is_open": True, "closed_at": None}
-    count = 0
+        closed = (HostedJob.closed_at == stamp, HostedJob.is_open.is_(False))
+        steps = [
+            ("count", wanted, HostedJob, closed, {"is_open": True, "closed_at": None}),
+            ("matches", _ids(manifest.get("match_ids")), *retired),
+        ]
+    result: dict[str, object] = {"kind": f"restore-{kind}", "applied": apply}
     with database.session_factory() as db:
         _begin(db, apply)
-        for start in range(0, len(wanted), _CHUNK):
-            where = (model.id.in_(wanted[start : start + _CHUNK]), *still)
-            if apply:
-                count += db.execute(update(model).where(*where).values(**values)).rowcount
-            else:
-                count += len(db.scalars(select(model.id).where(*where)).all())
+        for name, ids, model, still, values in steps:
+            count = 0
+            for start in range(0, len(ids), _CHUNK):
+                where = (model.id.in_(ids[start : start + _CHUNK]), *still)
+                if apply:
+                    count += db.execute(update(model).where(*where).values(**values)).rowcount
+                else:
+                    count += len(db.scalars(select(model.id).where(*where)).all())
+            result[name] = count
         db.commit() if apply else db.rollback()
-    return {"kind": f"restore-{kind}", "applied": apply, "count": count}
+    return result
 
 
 def _begin(db: Session, apply: bool) -> None:
@@ -218,18 +284,35 @@ def _pending_alerts(db: Session, owner, ids: list[uuid.UUID]) -> int:
             select(func.count())
             .select_from(HostedNotificationItem)
             .join(UserJobMatch, UserJobMatch.id == HostedNotificationItem.user_job_match_id)
-            .where(owner.in_(ids[start : start + _CHUNK]), HostedNotificationItem.status == "pending")
+            .where(
+                owner.in_(ids[start : start + _CHUNK]),
+                HostedNotificationItem.status == "pending",
+            )
         )
     return total
 
 
-def _run(database, kind, owner, select_rows, change, apply, expect, now) -> dict:
+def _run(
+    database, kind, owner, select_rows, change, apply, expect, now, emit, *, matches_of=None
+) -> dict:
     if apply and expect is None:
         raise Refused("--apply needs --expect, the count the report showed")
     with database.session_factory() as db:
         _begin(db, apply)
         ids, skipped = select_rows(db)
-        pending = _pending_alerts(db, owner, ids)
+        match_ids = matches_of(db, ids) if matches_of else None
+        report = {
+            "kind": kind,
+            "applied": apply,
+            "stamp": now.isoformat(),
+            "count": len(ids),
+            "pending_alerts": _pending_alerts(db, owner, ids),
+            "skipped": dict(skipped),
+            "ids": [str(value) for value in ids],
+        }
+        if match_ids is not None:
+            report["matches"] = len(match_ids)
+            report["match_ids"] = [str(value) for value in match_ids]
         if apply:
             if len(ids) != expect:
                 db.rollback()
@@ -237,21 +320,28 @@ def _run(database, kind, owner, select_rows, change, apply, expect, now) -> dict
             changed = 0
             for start in range(0, len(ids), _CHUNK):
                 changed += change(db, ids[start : start + _CHUNK])
+            for start in range(0, len(match_ids or ()), _CHUNK):
+                db.execute(
+                    update(UserJobMatch)
+                    .where(
+                        UserJobMatch.id.in_(match_ids[start : start + _CHUNK]),
+                        UserJobMatch.saved_at.is_(None),
+                        UserJobMatch.applied_at.is_(None),
+                        UserJobMatch.dismissed_at.is_(None),
+                    )
+                    .values(no_longer_matches_at=now, updated_at=now)
+                )
             if changed != len(ids):
                 db.rollback()
                 raise Refused("rows changed while the cleanup ran; nothing was changed")
+        # Handed over before the commit: a change never exists without its list.
+        if emit is not None:
+            emit(report)
+        if apply:
             db.commit()
         else:
             db.rollback()
-    return {
-        "kind": kind,
-        "applied": apply,
-        "stamp": now.isoformat(),
-        "count": len(ids),
-        "pending_alerts": pending,
-        "skipped": dict(skipped),
-        "ids": [str(value) for value in ids],
-    }
+    return report
 
 
 def _time(value: object, name: str) -> datetime:
@@ -301,21 +391,28 @@ def main(argv: Sequence[str] | None = None) -> int:
             command.add_argument("--manifest", required=True)
     args = parser.parse_args(argv)
     now = datetime.now(UTC)
+
+    def emit(report: dict) -> None:
+        print(json.dumps(report), flush=True)
+
     try:
         if args.command == "restore":
             manifest = _load(args.manifest)
-            result = restore(_database(), manifest, apply=args.apply)
+            emit(restore(_database(), manifest, apply=args.apply))
         elif args.command == STALE_POSTINGS:
             evidence = _load(args.evidence)
-            result = stale_postings(
-                _database(), evidence, apply=args.apply, expect=args.expect, now=now
+            stale_postings(
+                _database(), evidence, apply=args.apply, expect=args.expect, now=now, emit=emit
             )
         else:
-            result = foreign_matches(_database(), apply=args.apply, expect=args.expect, now=now)
+            foreign_matches(
+                _database(), apply=args.apply, expect=args.expect, now=now, emit=emit
+            )
     except Refused as exc:
         print(f"data_cleanup refused: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(result))
+    if args.apply:
+        print("data_cleanup committed", file=sys.stderr)
     return 0
 
 

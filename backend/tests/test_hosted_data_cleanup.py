@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from app.hosted import data_cleanup
+from app.hosted.monitoring import checks
 from app.hosted.match_service import reconcile_user
 from app.hosted.models import (
     HostedJob,
@@ -167,28 +168,32 @@ def test_restoring_leaves_a_match_retired_again_since(matched) -> None:
 
 def test_stale_postings_close_only_where_nothing_would_be_lost(matched) -> None:
     services, clock = matched
-    listed = ids_of(services, "home", "abroad-1", "abroad-saved", "abroad-applied")
+    listed = ids_of(services, "home", "abroad-1", "abroad-saved", "abroad-applied", "abroad-dismissed")
 
     preview = data_cleanup.stale_postings(
         services.database, evidence(clock, listed), apply=False, expect=None, now=clock()
     )
-    assert (preview["count"], closed(services)) == (2, set())
+    assert (preview["count"], closed(services), retired(services)) == (3, set(), set())
     assert preview["skipped"] == {"saved_or_applied": 2}
 
     done = data_cleanup.stale_postings(
-        services.database, evidence(clock, listed), apply=True, expect=2, now=clock()
+        services.database, evidence(clock, listed), apply=True, expect=3, now=clock()
     )
 
-    assert (done["count"], closed(services)) == (2, {"home", "abroad-1"})
+    assert (done["count"], closed(services)) == (3, {"home", "abroad-1", "abroad-dismissed"})
+    # Like an import that closes a posting, but a dismissed match is left as is.
+    assert (len(done["match_ids"]), retired(services)) == (2, {"home", "abroad-1"})
+    with services.database.session_factory() as db:
+        assert checks.matches(db, clock() + timedelta(days=2), checks.Limits(), {}) == []
     with services.database.session_factory() as db:
         for job in db.scalars(select(HostedJob).where(HostedJob.is_open.is_(False))):
             assert job.closed_at is not None and job.closure_reason is None
     again = data_cleanup.stale_postings(
         services.database, evidence(clock, listed), apply=True, expect=0, now=clock()
     )
-    assert again["skipped"]["already_closed"] == 2
-    assert data_cleanup.restore(services.database, done, apply=True)["count"] == 2
-    assert closed(services) == set()
+    assert again["skipped"]["already_closed"] == 3
+    assert data_cleanup.restore(services.database, done, apply=True)["count"] == 3
+    assert (closed(services), retired(services)) == (set(), set())
 
 
 def test_a_posting_seen_again_since_the_evidence_stays_open(matched) -> None:
@@ -251,3 +256,45 @@ def test_the_report_counts_queued_alerts_that_delivery_would_then_cancel(hosted,
 
     assert (matches["count"], matches["pending_alerts"]) == (1, 1)
     assert jobs["pending_alerts"] == 1
+
+
+# --- interruption and races ---------------------------------------------------
+
+
+def test_the_manifest_is_handed_over_before_anything_is_committed(matched) -> None:
+    """A dropped connection must never leave changes without their rollback list."""
+
+    services, clock = matched
+    seen = []
+
+    def emit(report):
+        seen.append((report["count"], len(report["ids"]), retired(services)))
+        raise OSError("pipe closed")
+
+    with pytest.raises(OSError):
+        data_cleanup.foreign_matches(services.database, apply=True, expect=2, now=clock(), emit=emit)
+
+    assert seen == [(2, 2, set())] and retired(services) == set()
+
+
+def test_a_match_saved_while_a_cleanup_runs_stops_it(matched, monkeypatch) -> None:
+    services, clock = matched
+    listed = ids_of(services, "home", "abroad-1")
+    clock.advance(minutes=1)
+    original = data_cleanup._pending_alerts
+
+    def saved_meanwhile(db, owner, ids):
+        with services.database.session_factory.begin() as other:
+            other.scalar(
+                select(UserJobMatch).join(HostedJob).where(HostedJob.watcher_job_id == "home")
+            ).saved_at = clock()
+        return original(db, owner, ids)
+
+    monkeypatch.setattr(data_cleanup, "_pending_alerts", saved_meanwhile)
+
+    with pytest.raises(data_cleanup.Refused):
+        data_cleanup.stale_postings(
+            services.database, evidence(clock, listed), apply=True, expect=2, now=clock()
+        )
+
+    assert (closed(services), retired(services)) == (set(), set())
