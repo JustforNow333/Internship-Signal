@@ -8,6 +8,9 @@ as ``--career-stage-backfill`` marks them, so an undated one is never announced,
 and a user who turned recent openings off gets no match for it. A posting date
 after a watch began is the employer's own word and still counts.
 
+A baseline posting more than ``FRESH_FOR`` old when read is history: it is
+shown in matches and never announced, by that collection or a later one.
+
 Only the recorded history is read, and nothing is judged without it. That
 history is written by the identity shadow, so with the shadow off the import
 does not look at it and behaves as it did before.
@@ -15,20 +18,67 @@ does not look at it and behaves as it did before.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from datetime import datetime, timedelta
+import uuid
+from collections.abc import Iterable, Sequence
+from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import and_, func, not_, or_, select
+from sqlalchemy import Date, and_, cast, func, not_, or_, select, update
 from sqlalchemy.orm import Session
 
 from watcher.collection_snapshot import SourceAttempt
 
-from .models import HostedSourceObservation
+from .models import HostedJob, HostedSourceObservation
 from .source_coverage import full_result, suspect_result
 
 
 RECOVERY_AFTER = timedelta(days=7)
+# Counted in whole calendar days back from the UTC date of the read, against the
+# posting date, or the day an undated posting was first stored. A posting
+# exactly this many days old is still fresh.
+FRESH_FOR = timedelta(days=7)
 _DIRECT = "direct"
+_CHUNK = 500
+
+
+def _utc_day(value: datetime) -> date:
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)).astimezone(UTC).date()
+
+
+def is_history(job: HostedJob) -> bool:
+    """Whether a posting reached us too late to be announced as new."""
+
+    if job.recovery_history_at is not None:
+        return True
+    # Stored quietly, and since dated to well before it was stored.
+    return bool(
+        job.first_seen_in_backfill
+        and job.posting_date is not None
+        and job.posting_date < _utc_day(job.first_seen_at) - FRESH_FOR
+    )
+
+
+def mark_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -> int:
+    """Mark the postings just read from a recovering board that are history."""
+
+    age = func.coalesce(
+        HostedJob.posting_date,
+        cast(func.timezone("UTC", HostedJob.first_seen_at), Date),
+    )
+    cutoff = _utc_day(now) - FRESH_FOR
+    ids = list(dict.fromkeys(job_ids))
+    marked = 0
+    for start in range(0, len(ids), _CHUNK):
+        marked += db.execute(
+            update(HostedJob)
+            .where(
+                HostedJob.id.in_(ids[start : start + _CHUNK]),
+                HostedJob.recovery_history_at.is_(None),
+                age < cutoff,
+            )
+            .values(recovery_history_at=now, updated_at=now)
+            .execution_options(synchronize_session="fetch")
+        ).rowcount
+    return marked
 
 
 def baseline_sources(

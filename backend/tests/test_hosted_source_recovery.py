@@ -7,13 +7,19 @@ matches, but storing them for the first time is not news.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
+import pytest
 from sqlalchemy import select
 
 from watcher.health.state import direct_health_key
 
-from app.hosted.models import HostedJob, HostedNotificationItem, UserJobMatch
+from app.hosted.models import (
+    HostedJob,
+    HostedNotificationItem,
+    UserJobMatch,
+    UserPreference,
+)
 from tests.test_hosted_identity_shadow import (  # noqa: F401 - helpers
     DIRECT_KEY,
     attempt,
@@ -310,3 +316,244 @@ def test_a_job_list_row_for_a_recovering_employer_is_announced(hosted, catalog) 
     collect(services, catalog, clock, [row])
 
     assert stored(services) == (1, 1, [False])
+
+
+# A recovering board's older postings are history: shown, never announced as new.
+# The clock reads 2026-08-03 12:00 UTC and the watch began on 2026-07-04.
+
+
+def dated(index: int = 1, day: str = "2026-08-03", **overrides) -> dict:
+    return direct_job(index, requisition=f"R{index}", date_posted=day, **overrides)
+
+
+def only_boston(services) -> None:
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).preferred_locations = ["Boston, MA"]
+        db.scalar(select(UserPreference)).include_remote = False
+
+
+def recent_openings_off(services) -> None:
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).include_recent_openings = False
+
+
+def history_marks(services) -> int:
+    with services.database.session_factory() as db:
+        return len(
+            db.scalars(
+                select(HostedJob).where(HostedJob.recovery_history_at.is_not(None))
+            ).all()
+        )
+
+
+@pytest.mark.parametrize(
+    ("day", "emailed"),
+    [
+        ("2026-08-04", 1),  # dated ahead of UTC by the employer
+        ("2026-08-03", 1),
+        ("2026-07-27", 1),  # exactly seven days: still fresh
+        ("2026-07-26", 0),
+        ("2026-07-04", 0),  # the day the watch began
+    ],
+)
+def test_a_recovering_board_emails_only_the_last_seven_days(
+    hosted, catalog, day, emailed
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+
+    collect(services, catalog, clock, [dated(day=day)])
+
+    # Every one stays on the dashboard; only the email differs.
+    assert stored(services)[:2] == (1, emailed)
+    assert history_marks(services) == 1 - emailed
+
+
+@pytest.mark.parametrize(
+    ("now", "day", "emailed"),
+    [
+        # Already August 4th in UTC, still the 3rd in the Americas.
+        (datetime(2026, 8, 4, 0, 30, tzinfo=UTC), "2026-07-28", 1),
+        (datetime(2026, 8, 4, 0, 30, tzinfo=UTC), "2026-07-27", 0),
+        # Written in another zone, the same instant counts by its UTC date.
+        (datetime(2026, 8, 4, 2, 0, tzinfo=timezone(timedelta(hours=14))), "2026-07-27", 1),
+        (datetime(2026, 8, 4, 2, 0, tzinfo=timezone(timedelta(hours=14))), "2026-07-26", 0),
+    ],
+)
+def test_the_seven_days_are_counted_in_utc(hosted, catalog, now, day, emailed) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    clock.value = now
+    history(services, clock, *LONG_DEAD)
+
+    collect(services, catalog, clock, [dated(day=day)])
+
+    assert stored(services)[:2] == (1, emailed)
+
+
+def test_a_healthy_source_still_announces_an_older_dated_posting(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    assert stored(services)[:2] == (1, 1)
+    assert history_marks(services) == 0
+
+
+def test_a_late_posting_is_shown_to_someone_who_declined_recent_openings(
+    hosted, catalog
+) -> None:
+    """It was posted after their watch began, so it is theirs to see."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    recent_openings_off(services)
+    history(services, clock, *LONG_DEAD)
+
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    assert stored(services)[:2] == (1, 0)
+
+
+def test_recovery_shows_nothing_new_from_before_a_watch_with_recent_openings_off(
+    hosted, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    recent_openings_off(services)
+    history(services, clock, *LONG_DEAD)
+
+    collect(services, catalog, clock, [dated(day="2026-06-01")])
+
+    assert stored(services)[:2] == (0, 0)
+
+
+def test_a_later_collection_cannot_announce_what_recovery_held_back(hosted, catalog) -> None:
+    """It matched nobody then; a later change that makes it match stays quiet."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    only_boston(services)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+    assert stored(services)[:2] == (0, 0)
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [dated(day="2026-07-10", location="Boston, MA")], "b")
+
+    assert stored(services)[:2] == (1, 0)
+
+
+def test_a_source_that_re_dates_its_backlog_later_stays_quiet(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    only_boston(services)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="2026-07-10")])
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [dated(day="2026-08-03", location="Boston, MA")], "b")
+
+    assert stored(services)[:2] == (1, 0)
+
+
+@pytest.mark.parametrize("day", ["2026-07-12", ""])
+def test_a_posting_stored_before_the_outage_is_history_on_recovery(
+    hosted, catalog, day
+) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    only_boston(services)
+    now = clock.value
+    clock.value = now - timedelta(days=20)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+    collect(services, catalog, clock, [dated(day=day)])
+    clock.value = now
+    history(services, clock, (DIRECT_KEY, 2, FAILED))
+    assert stored(services)[:2] == (0, 0)
+
+    collect(services, catalog, clock, [dated(day=day, location="Boston, MA")], "b")
+
+    assert stored(services)[:2] == (1, 0)
+
+
+def test_a_date_learned_after_recovery_is_judged_against_the_first_read(hosted, catalog) -> None:
+    """Undated when stored from the recovering board, then dated weeks earlier."""
+
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    only_boston(services)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="")])
+    clock.advance(hours=24 * 10)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+
+    collect(services, catalog, clock, [dated(day="2026-07-20", location="Boston, MA")], "b")
+
+    assert stored(services)[:2] == (1, 0)
+
+
+def test_a_recent_date_learned_after_recovery_still_announces(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    only_boston(services)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(day="")])
+    clock.advance(hours=24 * 10)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+
+    collect(services, catalog, clock, [dated(day="2026-08-10", location="Boston, MA")], "b")
+
+    assert stored(services)[:2] == (1, 1)
+
+
+def test_the_next_part_of_a_partly_recovered_board_is_history_too(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+    collect(services, catalog, clock, [dated(1, "2026-08-02")], whole=False)
+
+    clock.advance(hours=2)
+    collect(
+        services, catalog, clock,
+        [dated(1, "2026-08-02"), dated(2, "2026-07-10")], "b", whole=False,
+    )
+
+    assert stored(services)[:2] == (2, 1)
+
+
+def test_recovery_leaves_saved_applied_and_dismissed_marks_alone(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    now = clock.value
+    clock.value = now - timedelta(days=20)
+    history(services, clock, (DIRECT_KEY, 2, {}))
+    collect(services, catalog, clock, [dated(day="2026-07-12")])
+    with services.database.session_factory.begin() as db:
+        match = db.scalar(select(UserJobMatch))
+        match.saved_at = match.applied_at = match.dismissed_at = clock.value
+        before = (match.matched_at, match.saved_at, match.applied_at, match.dismissed_at)
+    clock.value = now
+    history(services, clock, (DIRECT_KEY, 2, FAILED))
+
+    collect(services, catalog, clock, [dated(day="2026-07-12", title="Backend Engineer Intern")], "b")
+
+    with services.database.session_factory() as db:
+        match = db.scalar(select(UserJobMatch))
+        after = (match.matched_at, match.saved_at, match.applied_at, match.dismissed_at)
+    assert after == before and match.no_longer_matches_at is None
+    assert stored(services)[:2] == (1, 1)
+
+
+def test_nothing_is_marked_while_the_shadow_is_off(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watcher_since_last_month(services, clock)
+    history(services, clock, *LONG_DEAD)
+
+    run_import(services.database, catalog, clock, [dated(day="2026-07-10")], "a", shadow=False)
+
+    assert stored(services)[:2] == (1, 1)
+    assert history_marks(services) == 0

@@ -716,7 +716,9 @@ accurate, but creates no notification work at all, records
 `source_type = 'hosted_collection_backfill'`, and marks every job it inserts
 with `first_seen_in_backfill` so an undated posting never later looks newly
 posted. It is never inferred from dates, and it is reusable for any later
-controlled catalog expansion or reclassification. Because the backfill is
+controlled catalog expansion or reclassification. A dated posting a backfill
+stored more than seven days after its posting date is never announced later
+either. Because the backfill is
 silent for every job, an internship first detected during that one run reaches
 Matches without an email.
 
@@ -749,6 +751,34 @@ The run's `HOSTED-JOB-IMPORT-SKIPS` line reports `career_level_mid_level` and
 `career_level_unknown` counts. An operator snapshot replay accepts the same
 flag: `python -m app.hosted.import_snapshot --snapshot <file>
 --career-stage-backfill`.
+
+### Recovering boards
+
+A direct board with no believable whole reading in the last seven days, unless it
+has been delivering for longer than that without a seven-day gap, is a
+**baseline** (`app/hosted/source_recovery.py`); so is one a newly configured
+adapter reads. Its undated postings are stored like a backfill and never
+announced.
+
+A baseline posting whose age is over seven days when read is **history**. Age is
+the posting date, or for an undated posting the day it was first stored, counted
+in calendar days back from the UTC date of the collection; exactly seven days is
+still fresh. The import sets `hosted_jobs.recovery_history_at` (revision
+`20261230_0015`) on each, whether the row is new or already stored. History still
+matches and still appears on the dashboard, including for users with recent
+openings off when it was posted after their watch began; it is never a new
+opening, so no later collection, changed title or re-dated posting emails it. A
+quietly stored row whose date is learned later, over seven days before it was
+first stored, counts as history too. The requested recent-openings digest is not
+affected.
+
+This needs the identity shadow, which records the history read here. If nothing
+at all was recorded for seven days (the collector was stopped), no board is
+judged. A board never read whole is a baseline for its first week of deliveries
+only; older postings it reaches after that are treated as on any healthy board.
+
+To roll the feature back, revert the code and keep the revision file: an image
+that predates the revision cannot run `alembic upgrade head` against it.
 
 ### Recent openings (`include_recent_openings`)
 

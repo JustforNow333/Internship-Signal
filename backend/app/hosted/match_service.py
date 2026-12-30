@@ -36,6 +36,7 @@ from .models import (
 )
 from .settings import catch_up_listed_days, kept_role_tracks, offered_role_tracks
 from .source_coverage import suspect_result
+from .source_recovery import is_history
 
 # Bounds the identifier lists sent in a single statement during large imports.
 CHUNK_SIZE = 500
@@ -139,17 +140,19 @@ def admission_kind(
         return None
 
     watch_started = _aware(watch.created_at)
+    # A recovering board's backlog is new only to us: shown, never announced.
+    since_watch = ADMISSION_CATCH_UP if is_history(job) else ADMISSION_NEW_OPENING
     if job.posting_date is not None:
         if job.posting_date >= watch_started.date():
             # Posted on or after the watch began: an ordinary new opening.
-            return ADMISSION_NEW_OPENING
+            return since_watch
     else:
         first_seen, backfill = job.first_seen_at, job.first_seen_in_backfill
         if job.role_id in role_ids and job.legacy_first_seen_at is not None:
             first_seen = job.legacy_first_seen_at
             backfill = job.legacy_first_seen_in_backfill
         if not backfill and _aware(first_seen) >= watch_started:
-            return ADMISSION_NEW_OPENING
+            return since_watch
 
     if not include_recent_openings:
         return None
