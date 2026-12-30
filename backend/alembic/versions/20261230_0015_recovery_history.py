@@ -24,6 +24,8 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Fail rather than wait: a queued exclusive lock stalls every later read.
+    op.execute("SET LOCAL lock_timeout = '5s'")
     op.add_column(
         "hosted_jobs",
         sa.Column("recovery_history_at", sa.DateTime(timezone=True), nullable=True),
@@ -31,4 +33,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.execute("SET LOCAL lock_timeout = '5s'")
     op.drop_column("hosted_jobs", "recovery_history_at")
