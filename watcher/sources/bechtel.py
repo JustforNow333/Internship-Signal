@@ -9,7 +9,9 @@ Offset ordering is unstable even at constant totals. Only two consecutive
 independently clean passes with equal totals and requisition sets, within three
 passes, prove a complete list. Without them, every requisition any pass listed
 is published as an incomplete result. Schema, transport, access, and
-safety-budget failures stop the fetch. No per-request
+safety-budget failures stop the fetch and publish nothing, whatever was read
+before them. Each response is validated whole before its pagination is judged,
+so a shifting page never excuses a contradiction inside it. No per-request
 retries, cookies, bootstrap, detail enrichment, or watcher state are used.
 
 At 938 jobs each pass is 500 + 438 + terminal zero (three requests); stabilization
@@ -201,6 +203,17 @@ class BechtelSource(DirectDiagnosticsMixin):
                 response = response.payload
             jobs, total = _page(response)
             report.raw_rows += len(jobs)
+            # One response is one view of the board, so all of it is judged
+            # before its pagination: a moving board explains neither a record
+            # that cannot be read nor two records that contradict each other.
+            parsed = [_posting(job, company) for job in jobs]
+            page_ids = [row["extra"]["source_requisition_id"] for row in parsed]
+            on_page: dict[str, dict] = {}
+            for requisition, row in zip(page_ids, parsed):
+                if on_page.setdefault(requisition, row) != row:
+                    raise SourceSchemaError("bechtel conflicting posting identity")
+            if total == 0 and jobs:
+                raise SourceSchemaError("bechtel zero-result response carried postings")
             if report.total is None:
                 report.total = total
                 needed = (total + PAGE_SIZE - 1) // PAGE_SIZE + 1
@@ -217,13 +230,7 @@ class BechtelSource(DirectDiagnosticsMixin):
                     raise _PassRejected("unique_count_mismatch")
                 return rows
 
-            parsed = [_posting(job, company) for job in jobs]
-            page_ids = [row["extra"]["source_requisition_id"] for row in parsed]
-            # Shifting pages can show an edited posting twice; one response cannot.
-            on_page: dict[str, dict] = {}
-            for requisition, row in zip(page_ids, parsed):
-                if on_page.setdefault(requisition, row) != row:
-                    raise SourceSchemaError("bechtel conflicting posting identity")
+            for requisition, row in on_page.items():
                 listed.setdefault(requisition, row)
             fingerprint = page_fingerprint(page_ids)
             report.unique_requisitions = len(ids | set(page_ids))

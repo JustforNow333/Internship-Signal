@@ -122,10 +122,10 @@ def test_snapshot_membership_that_never_settles_is_never_complete():
         response = copy.deepcopy(response)
         start = int(parse_qs(urlsplit(url).query)["start"][0])
         if start == 0 and call_number > 2:
-            response["data"]["positions"][0]["id"] += call_number
-            response["data"]["positions"][0]["positionUrl"] = (
-                f"/careers/job/{response['data']['positions'][0]['id']}"
-            )
+            position = response["data"]["positions"][0]
+            position["id"] += call_number
+            position["positionUrl"] = f"/careers/job/{position['id']}"
+            position["atsJobId"] = position["displayJobId"] = str(900000 + call_number)
         return response
 
     src, _ = source(mutate=mutate, max_snapshot_passes=3)
