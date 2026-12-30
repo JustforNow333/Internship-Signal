@@ -67,7 +67,7 @@ it fails closed, or registers as practical-partial and permanently publishes
 nothing: when a board keeps shifting (Bechtel, IBM, Lam Research,
 SuccessFactors), when no exact terminal total is given (Dassault), or when a
 later page is rate limited or hits server or network trouble (IBM, Lam Research,
-Eightfold; a refusal or challenge still fails the read). The postings listed are kept
+Eightfold; a refusal or challenge still fails the read), or when an identical\nEightfold posting turns up again on a later page. The postings listed are kept
 with `incomplete=true`, so nothing is retired on them. Bechtel, Dassault, and
 SuccessFactors publish nothing when a request fails, whatever they had already
 read. A whole response is validated before its pagination is judged: schema

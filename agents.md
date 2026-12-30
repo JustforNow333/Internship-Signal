@@ -12,6 +12,7 @@
   different postings under one ID, and more rows than its total fail closed. A
   later refusal or challenge is a failure, never a partial read. Lam also fails
   an unsettled read that gave one requisition two posting IDs.
+  Eightfold keeps an identical posting repeated across pages once, incomplete.
 
 ## Current integration
 

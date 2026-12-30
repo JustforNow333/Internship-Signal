@@ -29,6 +29,7 @@
   different postings under one ID, and more rows than its total fail closed. A
   later refusal or challenge is a failure, never a partial read. Lam also fails
   an unsettled read that gave one requisition two posting IDs.
+  Eightfold keeps an identical posting repeated across pages once, incomplete.
 - Matching is pure and database-free in `hosted/matching.py`: watched and
   unpaused company, open job, selected hosted role, then location/remote and
   season compatibility. Never use watcher fit scores, LLM or fuzzy ranking,

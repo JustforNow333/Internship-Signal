@@ -93,6 +93,7 @@ class EightfoldSource(DirectRecordAdapter):
         rows_by_id: dict[str, dict] = {}
         ids_by_url: dict[str, str] = {}
         seen_pages: set[str] = set()
+        moved_copies = 0
 
         for page_number in range(1, self.max_pages + 2):
             if page_number > 1 and self.page_delay_seconds:
@@ -129,6 +130,12 @@ class EightfoldSource(DirectRecordAdapter):
             if self.raw_count == total:
                 if records:
                     raise SourceSchemaError("eightfold terminal page was not empty")
+                # A posting that moved pushed another past a page already read.
+                if moved_copies:
+                    self.unique_count = len(rows)
+                    return self._finish_partial(
+                        rows, failed_request_count=self.retry_attempts
+                    )
                 return self._finish(rows)
             if not records:
                 raise SourceSchemaError(
@@ -155,12 +162,21 @@ class EightfoldSource(DirectRecordAdapter):
             )
             if self._diagnostic_malformed_rows or self._diagnostic_schema_rows:
                 raise SourceSchemaError("eightfold returned malformed posting records")
+            ids_on_page: set[str] = set()
             for row in parsed:
                 native_id = str(row["extra"]["eightfold_native_id"])
                 old = rows_by_id.get(native_id)
                 if old is not None:
-                    label = "duplicate" if old == row else "conflicting"
-                    raise SourceSchemaError(f"eightfold returned {label} posting IDs")
+                    # Only an identical copy from an earlier page is movement.
+                    if old != row or native_id in ids_on_page:
+                        label = "duplicate" if old == row else "conflicting"
+                        raise SourceSchemaError(
+                            f"eightfold returned {label} posting IDs"
+                        )
+                    ids_on_page.add(native_id)
+                    moved_copies += 1
+                    continue
+                ids_on_page.add(native_id)
                 other_id = ids_by_url.get(row["source_url"])
                 if other_id is not None and other_id != native_id:
                     raise SourceSchemaError("eightfold returned one URL for conflicting IDs")
