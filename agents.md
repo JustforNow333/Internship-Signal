@@ -12,7 +12,8 @@
   Workday address leads abroad and the listing states no US location
   (`us_location_unconfirmed`); it may follow once, within seven days, when one
   is confirmed (`location_holds`). Delivery never withdraws a queued alert for
-  this. The monitor's missing-alert check expects no alert for either kind.
+  this. The monitor skips
+  exactly the held matches (`location_held_at`).
 - `data_cleanup` is manual and report-only unless given `--apply --reviewed`.
   Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed

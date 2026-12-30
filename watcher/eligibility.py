@@ -755,6 +755,69 @@ def primary_location_abroad(location: object, application_url: object) -> str:
     return " ".join(words.split())
 
 
+# A description sentence speaks of the role's own place, not the company's.
+_ROLE_SENTENCE_RE = re.compile(
+    r"\b(?:role|position|job|internship|intern|opportunity|you will|you ll)\b"
+    r"|^(?:based|located) in\b|^(?:job |work |primary )?locations?\b"
+)
+_DENIED_US_RE = re.compile(
+    r"\b(?:not|no|outside|except|excluding)\b(?: [a-z0-9]+){0,5}? (?:usa|u s a|united states)\b"
+)
+_STATE_AND_ZIP_RE = re.compile(r"\b([A-Z]{2}) \d{5}(?!\d)")
+
+
+def us_location_stated(location: object, description: object) -> bool:
+    """Whether a listing itself shows a United States location, for one that
+    something else (its address) places abroad.
+
+    Its places decide where they can: the country, or a US city or state. Where
+    they settle nothing, as a bare count does, a description sentence about the
+    role that names the country also does, unless it denies it.
+    """
+
+    places = assess_us_location({"location": location}).status
+    if places != LOCATION_AMBIGUOUS:
+        return places == LOCATION_US
+    if _names_us_city_or_state(location):
+        return True
+    sentences = [
+        sentence
+        for sentence in _DESCRIPTION_SPLIT_RE.split(str(description or ""))
+        if (words := _normalize_location_text(sentence))
+        and _ROLE_SENTENCE_RE.search(words)
+        and not _DENIED_US_RE.search(words)
+    ]
+    return assess_us_location({"description": "\n".join(sentences)}).status == LOCATION_US
+
+
+def _names_us_city_or_state(location: object) -> bool:
+    """Positive evidence of a US place, short of naming the country.
+
+    A state code that is also a country code ("CA", "MD") proves nothing, nor
+    do "Georgia", or the codes "NH" and "WA" that foreign regions share (Noord
+    Holland, Western Australia). Another state code does not count beside a
+    listed foreign city.
+    """
+
+    for place in str(location or "").split(";"):
+        # "DE 10115" may be a German postcode.
+        if any(code in _US_STATE_CODES - {"DE"} for code in _STATE_AND_ZIP_RE.findall(place)):
+            return True
+        parts = _CITY_PART_SPLIT_RE.split(place)
+        segments = [s.strip() for part in parts for s in _CITY_SEGMENT_SPLIT_RE.split(part)]
+        # "San Francisco,CRI" names its country by code, and it is not this one.
+        foreign = (_ISO_ALPHA2_CODES | _ISO_ALPHA3_CODES) - _US_STATE_CODES
+        if (foreign - _US_STRUCTURED_COUNTRY_CODES).intersection(segments):
+            continue
+        names = {_normalize_location_text(segment) for segment in segments}
+        if names & (_US_CITIES | _US_STATE_NAMES - {"georgia"}):
+            return True
+        codes = _US_STATE_CODES - _ISO_ALPHA2_CODES - {"NH", "WA"}
+        if codes.intersection(segments) and not any(_is_foreign_city(part) for part in parts):
+            return True
+    return False
+
+
 def determine_watcher_eligibility(
     job: dict,
     target_roles: set[str] | frozenset[str] = DEFAULT_TARGET_ROLES,

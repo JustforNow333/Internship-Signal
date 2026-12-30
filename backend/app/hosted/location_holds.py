@@ -13,11 +13,14 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, select, update
 from sqlalchemy.orm import Session
 
+from watcher.eligibility import us_location_stated
+
+from ..dedupe import comparison_url, url_requisitions
 from .match_service import ADMISSION_NEW_OPENING, CHUNK_SIZE, admission_kind
-from .matching import preferences_from_model, us_location_confirmed
+from .matching import preferences_from_model
 from .models import (
     HostedCatchUpRequest,
     HostedJob,
@@ -92,7 +95,7 @@ def release_location_holds(
             .order_by(UserJobMatch.user_id, UserJobMatch.id)
         ).all()
         for match, job, watch, preference in rows:
-            if not us_location_confirmed(job.location, job.description):
+            if not us_location_stated(job.location, job.description):
                 continue
             # Decided now, whatever the answer: evidence that comes and goes
             # must not reopen it.
@@ -133,40 +136,40 @@ def _still_fresh(job: HostedJob, now: datetime) -> bool:
 
 
 def _announced(db: Session, user_id: uuid.UUID, job: HostedJob) -> bool:
-    """Whether the user was already alerted to this opening from another row."""
+    """Whether the user was already alerted to this opening from another row.
 
-    same = []
-    if job.application_url:
-        same.append(HostedJob.application_url == job.application_url)
+    The same page, however the link is decorated, or the same requisition
+    number beside the same title or place.
+    """
+
+    others = db.execute(
+        select(
+            HostedJob.application_url,
+            HostedJob.title,
+            HostedJob.location,
+            HostedJob.source_metadata["requisition_id"].as_string(),
+        )
+        .select_from(HostedNotificationItem)
+        .join(UserJobMatch, UserJobMatch.id == HostedNotificationItem.user_job_match_id)
+        .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
+        .where(
+            UserJobMatch.user_id == user_id,
+            HostedJob.company_id == job.company_id,
+            HostedJob.id != job.id,
+            HostedNotificationItem.status != "cancelled",
+        )
+    ).all()
+    page = comparison_url(job.application_url)
+    named = url_requisitions(page)
     requisition = (job.source_metadata or {}).get("requisition_id")
-    if requisition:
-        same.append(
-            and_(
-                HostedJob.source_metadata["requisition_id"].as_string() == requisition,
-                or_(
-                    func.lower(HostedJob.title) == job.title.lower(),
-                    HostedJob.location == job.location,
-                ),
-            )
-        )
-    if not same:
-        return False
-    return (
-        db.scalar(
-            select(HostedNotificationItem.id)
-            .join(UserJobMatch, UserJobMatch.id == HostedNotificationItem.user_job_match_id)
-            .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
-            .where(
-                UserJobMatch.user_id == user_id,
-                HostedJob.company_id == job.company_id,
-                HostedJob.id != job.id,
-                HostedNotificationItem.status != "cancelled",
-                or_(*same),
-            )
-            .limit(1)
-        )
-        is not None
-    )
+    for url, title, location, number in others:
+        other = comparison_url(url)
+        if page and other == page:
+            return True
+        same_number = (requisition and number == requisition) or named & url_requisitions(other)
+        if same_number and (title.lower() == job.title.lower() or location == job.location):
+            return True
+    return False
 
 
 def _into_digest(

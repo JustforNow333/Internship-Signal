@@ -20,11 +20,11 @@ from internship_signal.domain.eligibility import (
 )
 from internship_signal.domain.roles import current_tracks, taxonomy
 from watcher.eligibility import (
-    LOCATION_AMBIGUOUS,
     LOCATION_US,
     OUTSIDE_US,
     assess_us_location,
     primary_location_abroad,
+    us_location_stated,
 )
 
 from .career_level import DEFAULT_CAREER_LEVELS, INTERNSHIP
@@ -506,20 +506,6 @@ def job_from_model(job: object, *, include_description: bool = True) -> MatchJob
     )
 
 
-def us_location_confirmed(location: str, description: str) -> bool:
-    """Whether the listing itself explicitly names a United States location.
-
-    Its description speaks only where its places do not settle the question:
-    places named abroad are not outweighed by what the prose says of a company.
-    """
-
-    places = assess_us_location({"location": location}).status
-    if places != LOCATION_AMBIGUOUS:
-        return places == LOCATION_US
-    decision = assess_us_location({"location": location, "description": description})
-    return decision.status == LOCATION_US
-
-
 def us_location_unconfirmed(job: object, preferences: MatchPreferences) -> bool:
     """Whether only an unconfirmed US place could make this posting worth an email.
 
@@ -538,7 +524,7 @@ def us_location_unconfirmed(job: object, preferences: MatchPreferences) -> bool:
         if _normalized(wanted) not in _US_COUNTRY_KEYS
     ):
         return False
-    return not us_location_confirmed(job.location, job.description)
+    return not us_location_stated(job.location, job.description)
 
 
 def needs_job_description(preferences: MatchPreferences) -> bool:

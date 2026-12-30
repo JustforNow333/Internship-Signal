@@ -74,7 +74,14 @@ def test_only_a_listing_led_abroad_is_held_back(hosted, catalog, place, emailed)
     ("description", "emailed"),
     [
         ("This role is based in the United States.", 1),
+        ("This role is based in the United States and does not offer visa sponsorship.", 1),
+        ("We cannot sponsor visas; this position is located in the United States.", 1),
+        ("Location: United States", 1),
         ("Build production APIs.", 0),
+        ("This role is not based in the United States.", 0),
+        ("Applicants located outside the United States will not be considered.", 0),
+        ("We have offices in the United States and Taiwan.", 0),
+        ("Our headquarters are located in the United States.", 0),
     ],
 )
 def test_a_listing_that_states_the_us_is_not_held(hosted, catalog, description, emailed) -> None:
@@ -215,6 +222,41 @@ def test_the_monitor_expects_an_alert_for_a_listing_that_states_the_us(hosted, c
     clock.advance(minutes=1)
     listed = posting("Taiwan-Hsinchu", description="This role is based in the United States.")
     collect(services, catalog, clock, [listed])
+    with services.database.session_factory.begin() as db:
+        db.execute(delete(HostedNotificationItem))
+
+    assert [finding.key for finding in unannounced(services, clock)] == ["suppression.missing_item"]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        {"location": "US, CA, Santa Clara"},
+        {"location": "Taiwan, Hsinchu; US, CA, Santa Clara"},
+        {"description": "This role is based in the United States."},
+    ],
+    ids=["one place", "several places", "description"],
+)
+def test_the_monitor_stays_quiet_when_a_held_alert_is_later_declined(hosted, catalog, listed) -> None:
+    """Saved in the meantime, so the confirmed place rightly sends nothing."""
+
+    services, clock = collected(hosted, catalog, "Taiwan-Hsinchu")
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserJobMatch)).saved_at = clock()
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [posting("Taiwan-Hsinchu", **listed)], "b")
+
+    assert counts(services) == (1, 0)
+    assert unannounced(services, clock) == []
+
+
+def test_the_monitor_notices_a_missing_alert_for_a_list_led_from_abroad(hosted, catalog) -> None:
+    services, clock = healthy(hosted)
+    clock.advance(minutes=1)
+    listed = posting("Taiwan-Hsinchu", "Taiwan, Hsinchu; US, CA, Santa Clara")
+    collect(services, catalog, clock, [listed])
+    assert counts(services) == (1, 1)
     with services.database.session_factory.begin() as db:
         db.execute(delete(HostedNotificationItem))
 

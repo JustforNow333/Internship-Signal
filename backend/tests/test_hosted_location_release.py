@@ -29,7 +29,8 @@ from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixt
 )
 from tests.test_hosted_notifications import RecordingTransport, worker
 from tests.test_hosted_source_recovery import LONG_DEAD, collect, history
-from tests.test_hosted_unconfirmed_location import counts, healthy, posting
+from tests.test_hosted_identity_shadow import backstop_row
+from tests.test_hosted_unconfirmed_location import ADDRESS, counts, healthy, posting
 
 NAMED = "Taiwan, Hsinchu; US, CA, Santa Clara"
 SAYS_US = "This role is based in the United States."
@@ -100,6 +101,60 @@ def test_without_a_us_place_nothing_is_sent(hosted, catalog, location) -> None:
     later(services, catalog, clock, "b", location, description="Our team builds drivers.")
 
     assert counts(services)[1] == 0
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "Austin, TX; Santa Clara, CA",
+        "McLean, VA; Toronto, ON",
+        "Austin, Texas; Pune",
+        "California - Palo Alto; California - San Francisco",
+        "Toronto, OH 43964; Pune",
+    ],
+)
+def test_us_places_named_without_the_country_release_it(hosted, catalog, location) -> None:
+    services, clock = held(hosted, catalog)
+
+    later(services, catalog, clock, "b", location)
+
+    assert counts(services) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["Evendale; Lynn", "Tbilisi, Georgia; Kutaisi, Georgia", "Madrid, MD; Sibiu",
+     "San Francisco,CRI; Lynn", "San Jose, CR; Lynn", "Perth, WA; Lynn",
+     "Schiphol, NH; Lynn", "Ulm, DE 89073; Lynn"],
+)
+def test_places_that_do_not_show_the_us_release_nothing(hosted, catalog, location) -> None:
+    services, clock = held(hosted, catalog)
+
+    later(services, catalog, clock, "b", location)
+
+    assert counts(services)[1] == 0
+
+
+@pytest.mark.parametrize(
+    ("place", "title"),
+    [(HELD, "Backend Intern (Summer)"), ("US-CA-Santa-Clara", "Backend Software Engineer Intern 1")],
+    ids=["same page, other words", "same requisition, other page"],
+)
+def test_a_job_list_copy_already_announced_is_not_repeated(hosted, catalog, place, title) -> None:
+    services, clock = held(hosted, catalog)
+    copy = backstop_row(
+        url=ADDRESS.format(place) + "?utm_source=Simplify",
+        title=title,
+        location="US, CA, Santa Clara",
+        id="watcher-job-copy",
+    )
+    clock.advance(hours=1)
+    collect(services, catalog, clock, [copy], "b")
+    assert counts(services) == (2, 1)
+
+    later(services, catalog, clock, "c")
+
+    assert counts(services) == (2, 1)
 
 
 def test_company_prose_does_not_outweigh_places_named_abroad(hosted, catalog) -> None:

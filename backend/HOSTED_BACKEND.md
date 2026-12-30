@@ -799,9 +799,16 @@ and is shown, marked "not confirmed". When its address
 (`/job/<place>/<title>`) names a first place that is clearly outside the United
 States (`watcher.eligibility.primary_location_abroad`) and the listing states no
 US location, it is not emailed to someone who asked for the United States, on
-import or in a recent-openings digest (`matching.us_location_unconfirmed`). The
-location rule judges the places; the description counts only where they settle
-nothing, so company prose never outweighs places named abroad.
+import or in a recent-openings digest (`matching.us_location_unconfirmed`).
+
+What states a US location (`watcher.eligibility.us_location_stated`): the
+location rule's country evidence; a US city or state name; a state code that is
+not also a country code, `NH` or `WA`, beside no listed foreign city; a state
+code with a ZIP (not `DE`); and, only where the places settle nothing, a
+description sentence about the role that names the country and does not deny
+it. A place with a foreign country code (`San Francisco,CRI`) never counts.
+Company prose does not count. Eligibility itself is unchanged: none of this
+rejects a listing.
 Someone with no location preference, or one naming that place, is emailed as
 before. An alert already queued is sent: withdrawing it would be permanent, as
 a match has one alert item for life. Nothing extra is requested.
@@ -813,15 +820,16 @@ posting and finds explicit US evidence sets `location_confirmed_at` and decides
 once. The alert is queued when the match is still active and not saved, applied
 or dismissed; the account may be emailed now; the posting is at most seven days
 from its posting date or first discovery, whichever is earlier; and no other row
-for the opening (same address, or same requisition number with the same title or
-place) already alerted them. It keeps the user's frequency. One left out of a
+for the opening (the same page however its link is decorated, or the same
+requisition number with the same title or place) already alerted them. It keeps
+the user's frequency. One left out of a
 digest follows in a digest, if recent openings are still on. Matches stored
 without the reason are never alerted late. A description that states the US can
 vanish when a later detail request is refused; the alert stays.
 
-The monitor cannot read location preferences, so its missing-alert check leaves
-out listings led abroad that only count their places or name several. Places the
-location rule already reads as foreign (`China-Lake`, `Panama-City-Beach`) are
+The monitor's missing-alert check skips exactly the matches with
+`location_held_at`; the revision grants its role that column when the role
+exists. Places the location rule already reads as foreign (`China-Lake`, `Panama-City-Beach`) are
 held too. Many addresses that add a region or site to a foreign city
 (`Pune-Maharashtra`, `CA-ON-Toronto`, `Shanghai-Office`) are emailed, as before.
 
@@ -1585,7 +1593,8 @@ addresses under the platform's log retention.
 Without `--apply` a command only reports, in a read-only transaction. `--apply`
 also needs `--reviewed` with that saved report, and changes exactly the records
 it lists or nothing: equal counts of different records are refused. It also
-refuses while an alert for any of them is queued or being sent.
+refuses while an alert for any of them is queued or being sent. An alert in a
+failed or uncertain batch is neither: delivery never returns to it.
 
 Evidence is `{"gathered_at": ISO time, "job_ids": [...]}`, at most 24 hours old.
 List a posting only when its own public endpoint answers 404, or a **complete**
@@ -1595,8 +1604,9 @@ availability is unknown and it stays.
 
 To run it:
 
-1. Take and verify a fresh backup. Pause collection and delivery
-   (`cronSchedule "0 0 1 6 *"`; never clear it).
+1. Take and verify a fresh backup. Pause collection
+   (`cronSchedule "0 0 1 6 *"`; never clear it). Leave delivery running, so that
+   queued alerts drain; a daily digest can take a day.
 2. Gather evidence, report, and save the report outside the container. Review
    the count, `matches`, `skipped` and `pending_alerts`.
 3. Apply with `--reviewed`. A stale-posting report carries its evidence time, so
@@ -1605,7 +1615,7 @@ To run it:
    `data_cleanup committed` on standard error confirms the change.
 4. Verify: `restore --manifest FILE` without `--apply` must report the
    manifest's `count` (and `matches`), and a new dry run must report nothing.
-5. Resume both.
+5. Resume collection.
 
 A manifest lost with a dropped connection is the reviewed report with
 `"applied": true` and `"stamp"` set to the `closed_at` (or, for matches,
