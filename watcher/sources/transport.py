@@ -30,6 +30,32 @@ DEFAULT_TIMEOUT_SECONDS = 20
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
+# Trouble that passes by itself. A refusal, a challenge, a redirect to a page or
+# maintenance is not in it, whatever the transport would retry.
+_PASSING_FAILURES = frozenset(
+    {
+        "rate_limited",
+        "transient_http_error",
+        "timeout",
+        "connection_reset",
+        "dns_failure",
+        "network_failure",
+        "compressed_decode_failure",
+        "empty_response",
+    }
+)
+
+
+def is_passing_failure(error: SourceFetchError) -> bool:
+    """Whether a later request's failure leaves the pages already read usable.
+
+    Anything else stays a failure of the whole read, so it is counted as one and
+    the board is rested instead of being asked again every run.
+    """
+
+    return error.error_code in _PASSING_FAILURES
+
+
 class _DecodedBodyTooLarge(ValueError):
     pass
 

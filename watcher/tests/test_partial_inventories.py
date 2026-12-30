@@ -93,7 +93,9 @@ def test_lam_research_whose_total_changes_under_every_pass() -> None:
 def test_lam_research_rate_limited_partway() -> None:
     def mutate(url, response, _call):
         if "start=2" in url:
-            raise SourceFetchError("limited", status_code=429, retryable=False)
+            raise SourceFetchError(
+                "limited", error_code="rate_limited", status_code=429, retryable=True
+            )
         return response
 
     source, _ = lam.source(mutate=mutate)
@@ -200,7 +202,7 @@ def test_ibm_whose_set_keeps_moving() -> None:
 def test_netflix_rate_limited_after_the_first_pages() -> None:
     first = [eightfold._posting(index) for index in range(1, 11)]
     source, _ = eightfold._source(
-        [eightfold._page(first, 30), SourceFetchError("limited", retryable=False)],
+        [eightfold._page(first, 30), SourceFetchError("limited", error_code="rate_limited")],
         max_attempts=1,
     )
 
@@ -212,7 +214,7 @@ def test_netflix_rate_limited_after_the_first_pages() -> None:
 def test_a_partial_read_is_collected_and_never_called_complete() -> None:
     first = [eightfold._posting(index) for index in range(1, 11)]
     source, _ = eightfold._source(
-        [eightfold._page(first, 30), SourceFetchError("limited", retryable=False)],
+        [eightfold._page(first, 30), SourceFetchError("limited", error_code="rate_limited")],
         max_attempts=1,
     )
     stats = CollectionStats()

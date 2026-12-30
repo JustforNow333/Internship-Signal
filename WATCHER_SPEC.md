@@ -322,9 +322,11 @@ the shared transport's truthful project user agent. Failed envelopes, applied
 filters, fuzzy search, malformed identities, duplicates/omissions, drift,
 premature termination, retries exhausted after throttling, and safety-cap
 exhaustion are never complete; never rotate identity or bypass tenant authorization.
-Each response is validated whole before its pagination is judged. When no two
-passes agree, or a later request fails, the listed postings are published as
-incomplete, unless one ATS job ID was given two posting IDs, which fails.
+Each response is validated whole before its pagination is judged, and one
+listing more postings than its count allows fails. When no two passes agree, or
+a later request fails in a passing way (rate limit, server or network trouble),
+the listed postings are published as incomplete, unless one ATS job ID was given
+two posting IDs, which fails. A refusal or challenge on any page fails.
 
 **MediaTek** uses its own first-party careers portal and stays a separate
 adapter because the portal's tRPC input schema, locale enum, and property
