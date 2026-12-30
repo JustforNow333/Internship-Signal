@@ -7,6 +7,8 @@ import {
   deadlineInfo,
   listingFreshnessInfo,
   postedDateInfo,
+  locationLabel,
+  locationNotConfirmed,
 } from "./utils.js";
 
 export default function MatchDrawer({ match, onClose }) {
@@ -62,9 +64,14 @@ export default function MatchDrawer({ match, onClose }) {
           {stage && <span className="career-stage-tag">{stage}</span>}
           <h2 id="match-detail-title">{match.title}</h2>
           <p className="drawer-company">
-            <strong>{match.company}</strong> · {match.location}
+            <strong>{match.company}</strong> · {locationLabel(match.location)}
             {match.remote ? " · Remote eligible" : ""}
           </p>
+          {locationNotConfirmed(match.location) && (
+            <p className="drawer-location-note">
+              The employer’s listing does not say where. Check the posting before you apply.
+            </p>
+          )}
           <time dateTime={match.detected_at}>
             {relativeDetection(match.detected_at)}
           </time>

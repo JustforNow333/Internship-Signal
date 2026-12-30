@@ -780,6 +780,19 @@ only; older postings it reaches after that are treated as on any healthy board.
 To roll the feature back, revert the code and keep the revision file: an image
 that predates the revision cannot run `alembic upgrade head` against it.
 
+### Listings that only count their locations
+
+Workday lists some postings as `2 Locations`; only the posting's detail names
+them, and detail requests are often refused or not made. Such a posting matches
+and is shown, marked "not confirmed". When its address
+(`/job/<place>/<title>`) names a first place that is clearly outside the United
+States (`watcher.eligibility.primary_location_abroad`), it is not emailed to
+someone who asked for the United States, on import or in a recent-openings
+digest (`matching.us_location_unconfirmed`). Someone with no location
+preference, or one naming that place, is emailed as before. A later detail that
+adds a US location does not email it either; one that shows every place abroad
+retires the match as before. Nothing extra is requested.
+
 ### Recent openings (`include_recent_openings`)
 
 Alembic revision `20260919_0005` adds `hosted_user_preferences`

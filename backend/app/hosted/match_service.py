@@ -25,6 +25,7 @@ from .matching import (
     evaluate_match,
     job_from_model,
     needs_job_description,
+    us_location_unconfirmed,
     preferences_from_model,
 )
 from .models import (
@@ -117,6 +118,7 @@ def admission_kind(
     now: datetime,
     role_ids: Collection[str] = (),
     listing_dropped: bool = False,
+    preferences: MatchPreferences | None = None,
 ) -> str | None:
     """Why an otherwise-matching job may become a *new* match row, if at all.
 
@@ -140,8 +142,14 @@ def admission_kind(
         return None
 
     watch_started = _aware(watch.created_at)
-    # A recovering board's backlog is new only to us: shown, never announced.
-    since_watch = ADMISSION_CATCH_UP if is_history(job) else ADMISSION_NEW_OPENING
+    # A recovering board's backlog is new only to us, and a listing that only
+    # counts its places but is led from abroad is not yet a US opening: both are
+    # shown, never announced.
+    quiet = is_history(job) or (
+        preferences is not None
+        and us_location_unconfirmed(job.location, job.application_url, preferences)
+    )
+    since_watch = ADMISSION_CATCH_UP if quiet else ADMISSION_NEW_OPENING
     if job.posting_date is not None:
         if job.posting_date >= watch_started.date():
             # Posted on or after the watch began: an ordinary new opening.
@@ -370,6 +378,7 @@ def reconcile_user(
                         now=now,
                         role_ids=pure_preferences.role_ids,
                         listing_dropped=job_id in dropped,
+                        preferences=pure_preferences,
                     ),
                     now=now,
                 )
@@ -587,6 +596,7 @@ def _reconcile_job_chunk(
                     now=now,
                     role_ids=user_preferences.role_ids,
                     listing_dropped=job_id in dropped,
+                    preferences=user_preferences,
                 ),
                 now=now,
             )

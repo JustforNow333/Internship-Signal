@@ -23,6 +23,9 @@
   it reads that is over seven days old (UTC calendar days) is marked
   `recovery_history_at`: shown, never announced, then or later. It works only
   while the identity shadow is on, which writes the history it reads.
+- A location that only counts places (`2 Locations`) stays eligible and shown.
+  Email is withheld from people who asked for the US, not the match, when the
+  Workday address leads abroad (`us_location_unconfirmed`).
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.
   Validate a whole response before judging its pagination: schema errors, two

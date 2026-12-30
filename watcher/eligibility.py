@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
+from urllib.parse import unquote
 from typing import Mapping
 
 from internship_signal.domain.eligibility import CATEGORICAL_EXCLUSION_REASONS
@@ -707,6 +708,40 @@ def assess_us_location(job: Mapping[str, object]) -> LocationDecision:
         None,
         "Location is missing or does not clearly establish a country; retained for review.",
     )
+
+
+_COUNTED_LOCATIONS_RE = re.compile(r"\s*\d+\s+locations?\s*", re.IGNORECASE)
+# Workday posting addresses name the posting's first location: /job/<place>/<title>.
+_WORKDAY_PLACE_RE = re.compile(
+    r"https://[^/]*\.myworkday(?:jobs|site)\.com/(?:[^?#]*/)?job/([^/?#]+)/[^/?#]+"
+)
+
+
+def primary_location_abroad(location: object, application_url: object) -> str:
+    """The place a listing's address names, where the listing does not.
+
+    Workday writes only a count ("2 Locations") for a posting open in several
+    places, while its address still names the first one. That place is returned,
+    as words, when it is clearly outside the United States however its hyphens
+    are read, and "" otherwise. It does not show that the other places are
+    abroad too, so it is no reason to reject the posting.
+    """
+
+    if not _COUNTED_LOCATIONS_RE.fullmatch(str(location or "")):
+        return ""
+    found = _WORKDAY_PLACE_RE.match(str(application_url or ""))
+    if found is None:
+        return ""
+    place = unquote(found[1])
+    if place.split("-")[-1] in _US_STATE_CODES:
+        return ""
+    words = place.replace("-", " ")
+    punctuated = re.sub(r"(?<! )-(?! )", ", ", re.sub(r"-{2,}", " - ", place))
+    abroad = all(
+        assess_us_location({"location": reading}).status == OUTSIDE_US
+        for reading in (words, punctuated)
+    )
+    return " ".join(words.split()) if abroad else ""
 
 
 def determine_watcher_eligibility(

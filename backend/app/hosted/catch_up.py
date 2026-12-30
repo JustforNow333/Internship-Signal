@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 from internship_signal.domain.roles import EXPANDED_ROLE_ID
 
 from .match_service import CHUNK_SIZE, is_recent_opening
+from .matching import MatchPreferences, preferences_from_model, us_location_unconfirmed
 from .models import (
     CATCH_UP_OPEN_STATUSES,
     HostedCatchUpRequest,
@@ -310,7 +311,7 @@ def _resolve(
     if not live:
         return 0
 
-    candidates = _eligible_matches(db, live, now=now)
+    candidates = _eligible_matches(db, live, preferences_from_model(preferences), now=now)
     contributed = enqueue_catch_up_items(
         db,
         user_id=user_id,
@@ -356,7 +357,11 @@ def _resolve(
 
 
 def _eligible_matches(
-    db: Session, requests: list[HostedCatchUpRequest], *, now: datetime
+    db: Session,
+    requests: list[HostedCatchUpRequest],
+    preferences: MatchPreferences,
+    *,
+    now: datetime,
 ) -> list[tuple[uuid.UUID, uuid.UUID]]:
     """Unnotified, active matches each request admitted, in a stable order."""
 
@@ -368,6 +373,8 @@ def _eligible_matches(
             HostedJob.company_id,
             HostedJob.posting_date,
             HostedJob.first_seen_at,
+            HostedJob.location,
+            HostedJob.application_url,
         )
         .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
         .where(
@@ -385,9 +392,10 @@ def _eligible_matches(
     ).all()
     return [
         (match_id, request_by_company[company_id].id)
-        for match_id, matched_at, company_id, posting_date, first_seen_at in rows
+        for match_id, matched_at, company_id, posting_date, first_seen_at, location, url in rows
         if matched_at >= request_by_company[company_id].requested_at
         and is_recent_opening(posting_date, first_seen_at, now=now)
+        and not us_location_unconfirmed(location, url, preferences)
     ]
 
 
