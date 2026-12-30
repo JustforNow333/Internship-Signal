@@ -483,6 +483,14 @@ class UserJobMatch(TimestampMixin, Base):
     dismissed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # Independent of saved/dismissed and never set or cleared by matching.
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A new-opening or digest alert withheld only for an unconfirmed US place,
+    # and when a US place was first confirmed: the one time it is reconsidered.
+    location_held_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    location_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
 
 # The import runs that are scheduled collections, rather than snapshot imports.

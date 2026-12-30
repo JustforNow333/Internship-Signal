@@ -1100,7 +1100,10 @@ def test_existing_accounts_get_no_historical_email_without_a_new_watch(
 def _row_snapshot(database: HostedDatabase) -> dict[str, list[str]]:
     # applied_at (20261119_0011) is absent below that revision; callers check
     # it is NULL at head with _assert_no_applied_matches.
-    removed = "ARRAY['kind', 'source_catch_up_id', 'applied_at']"
+    removed = (
+        "ARRAY['kind', 'source_catch_up_id', 'applied_at', "
+        "'location_held_at', 'location_confirmed_at']"
+    )
     with database.engine.connect() as connection:
         return {
             table: list(
@@ -1195,7 +1198,7 @@ def test_migration_keeps_existing_notifications_and_queues_nothing(
         with database.engine.connect() as connection:
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "20261230_0015"
+            ) == "20261230_0016"
     finally:
         database.engine.dispose()
         command.upgrade(alembic, "head")

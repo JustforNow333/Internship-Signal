@@ -1041,7 +1041,7 @@ def test_throttle_model_and_migration_agree() -> None:
     scripts = ScriptDirectory.from_config(Config(str(backend / "alembic.ini")))
     revision = scripts.get_revision("20261128_0013")
     assert revision.down_revision == "20261121_0012"
-    assert scripts.get_heads() == ["20261230_0015"]
+    assert scripts.get_heads() == ["20261230_0016"]
     source = Path(revision.path).read_text()
     assert "hosted_auth_login_throttle" in source and "def downgrade" in source
     assert "ix_hosted_auth_login_throttle_expires_at" in source
