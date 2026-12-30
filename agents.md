@@ -13,7 +13,7 @@
   (`us_location_unconfirmed`); it may follow once, within seven days, when one
   is confirmed (`location_holds`). Delivery never withdraws a queued alert for
   this. The monitor's missing-alert check expects no alert for either kind.
-- `data_cleanup` is manual and report-only unless given `--apply --expect`.
+- `data_cleanup` is manual and report-only unless given `--apply --reviewed`.
   Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.

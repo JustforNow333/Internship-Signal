@@ -96,13 +96,49 @@ def evidence(clock, ids, *, age=timedelta(0)) -> dict:
     return {"gathered_at": (clock() - age).isoformat(), "job_ids": ids}
 
 
+def reviewed_matches(services, clock) -> dict:
+    """The dry run's report, as it would be saved to a file and read back."""
+
+    report = data_cleanup.foreign_matches(services.database, apply=False, now=clock())
+    return json.loads(json.dumps(report))
+
+
+def reviewed_postings(services, clock, listed) -> dict:
+    report = data_cleanup.stale_postings(
+        services.database, evidence(clock, listed), apply=False, now=clock()
+    )
+    return json.loads(json.dumps(report))
+
+
+def retire_foreign(services, clock, reviewed=None, **kwargs) -> dict:
+    return data_cleanup.foreign_matches(
+        services.database,
+        apply=True,
+        reviewed=reviewed or reviewed_matches(services, clock),
+        now=clock(),
+        **kwargs,
+    )
+
+
+def close_reviewed(services, clock, reviewed) -> dict:
+    """Apply a reviewed report: the report is also the evidence."""
+
+    return data_cleanup.stale_postings(
+        services.database,
+        data_cleanup.reviewed_evidence(reviewed),
+        apply=True,
+        reviewed=reviewed,
+        now=clock(),
+    )
+
+
 # --- foreign matches ----------------------------------------------------------
 
 
 def test_a_report_lists_the_foreign_matches_and_writes_nothing(matched) -> None:
     services, clock = matched
 
-    report = data_cleanup.foreign_matches(services.database, apply=False, expect=None, now=clock())
+    report = data_cleanup.foreign_matches(services.database, apply=False, now=clock())
 
     assert (report["count"], report["applied"]) == (2, False)
     assert report["skipped"] == {"saved_applied_or_dismissed": 3}
@@ -114,32 +150,67 @@ def test_applying_retires_only_untouched_foreign_matches(matched) -> None:
     with services.database.session_factory() as db:
         items = len(db.scalars(select(HostedNotificationItem)).all())
 
-    report = data_cleanup.foreign_matches(services.database, apply=True, expect=2, now=clock())
+    report = retire_foreign(services, clock)
 
     assert (report["count"], report["applied"]) == (2, True)
     assert retired(services) == {"abroad-1", "abroad-2"}
     with services.database.session_factory() as db:
         assert len(db.scalars(select(UserJobMatch)).all()) == len(PLACES)
         assert len(db.scalars(select(HostedNotificationItem)).all()) == items
-    again = data_cleanup.foreign_matches(services.database, apply=True, expect=0, now=clock())
+    again = retire_foreign(services, clock)
     assert again["count"] == 0 and retired(services) == {"abroad-1", "abroad-2"}
 
 
-def test_a_count_other_than_the_reviewed_one_changes_nothing(matched) -> None:
+def swap_one_record(services, clock) -> None:
+    """One reviewed match leaves the set and another enters: the count holds."""
+
+    with services.database.session_factory.begin() as db:
+        for match, name in db.execute(
+            select(UserJobMatch, HostedJob.watcher_job_id).join(HostedJob)
+        ):
+            if name == "abroad-1":
+                match.saved_at = clock()
+            if name == "abroad-saved":
+                match.saved_at = None
+
+
+def test_the_same_count_of_other_records_changes_nothing(matched) -> None:
     services, clock = matched
+    reviewed = reviewed_matches(services, clock)
+    swap_one_record(services, clock)
+    assert reviewed_matches(services, clock)["count"] == reviewed["count"]
+
+    with pytest.raises(data_cleanup.Refused, match="1 not in the review, 1 no longer"):
+        retire_foreign(services, clock, reviewed)
+
+    assert retired(services) == set()
+
+
+@pytest.mark.parametrize(
+    "spoil",
+    [
+        lambda report: None,
+        lambda report: {**report, "applied": True},
+        lambda report: {**report, "kind": "stale-postings"},
+        lambda report: {**report, "ids": report["ids"][:1]},
+    ],
+    ids=["none", "an applied manifest", "another cleanup", "cut short"],
+)
+def test_only_the_reviewed_dry_run_can_be_applied(matched, spoil) -> None:
+    services, clock = matched
+    reviewed = spoil(reviewed_matches(services, clock))
 
     with pytest.raises(data_cleanup.Refused):
-        data_cleanup.foreign_matches(services.database, apply=True, expect=3, now=clock())
-    with pytest.raises(data_cleanup.Refused):
-        data_cleanup.foreign_matches(services.database, apply=True, expect=None, now=clock())
+        data_cleanup.foreign_matches(
+            services.database, apply=True, reviewed=reviewed, now=clock()
+        )
 
     assert retired(services) == set()
 
 
 def test_restoring_puts_back_exactly_what_was_retired(matched) -> None:
     services, clock = matched
-    manifest = data_cleanup.foreign_matches(services.database, apply=True, expect=2, now=clock())
-    manifest = json.loads(json.dumps(manifest))
+    manifest = json.loads(json.dumps(retire_foreign(services, clock)))
 
     preview = data_cleanup.restore(services.database, manifest, apply=False)
     assert (preview["count"], retired(services)) == (2, {"abroad-1", "abroad-2"})
@@ -151,7 +222,7 @@ def test_restoring_puts_back_exactly_what_was_retired(matched) -> None:
 
 def test_restoring_leaves_a_match_retired_again_since(matched) -> None:
     services, clock = matched
-    manifest = data_cleanup.foreign_matches(services.database, apply=True, expect=2, now=clock())
+    manifest = retire_foreign(services, clock)
     with services.database.session_factory.begin() as db:
         match = db.scalar(
             select(UserJobMatch).join(HostedJob).where(HostedJob.watcher_job_id == "abroad-1")
@@ -170,15 +241,11 @@ def test_stale_postings_close_only_where_nothing_would_be_lost(matched) -> None:
     services, clock = matched
     listed = ids_of(services, "home", "abroad-1", "abroad-saved", "abroad-applied", "abroad-dismissed")
 
-    preview = data_cleanup.stale_postings(
-        services.database, evidence(clock, listed), apply=False, expect=None, now=clock()
-    )
+    preview = reviewed_postings(services, clock, listed)
     assert (preview["count"], closed(services), retired(services)) == (3, set(), set())
     assert preview["skipped"] == {"saved_or_applied": 2}
 
-    done = data_cleanup.stale_postings(
-        services.database, evidence(clock, listed), apply=True, expect=3, now=clock()
-    )
+    done = close_reviewed(services, clock, preview)
 
     assert (done["count"], closed(services)) == (3, {"home", "abroad-1", "abroad-dismissed"})
     # Like an import that closes a posting, but a dismissed match is left as is.
@@ -188,10 +255,9 @@ def test_stale_postings_close_only_where_nothing_would_be_lost(matched) -> None:
     with services.database.session_factory() as db:
         for job in db.scalars(select(HostedJob).where(HostedJob.is_open.is_(False))):
             assert job.closed_at is not None and job.closure_reason is None
-    again = data_cleanup.stale_postings(
-        services.database, evidence(clock, listed), apply=True, expect=0, now=clock()
-    )
-    assert again["skipped"]["already_closed"] == 3
+    second = reviewed_postings(services, clock, listed)
+    assert (second["count"], second["skipped"]["already_closed"]) == (0, 3)
+    assert close_reviewed(services, clock, second)["count"] == 0
     assert data_cleanup.restore(services.database, done, apply=True)["count"] == 3
     assert (closed(services), retired(services)) == (set(), set())
 
@@ -200,14 +266,43 @@ def test_a_posting_seen_again_since_the_evidence_stays_open(matched) -> None:
     services, clock = matched
     listed = ids_of(services, "home", "abroad-1")
     gathered = evidence(clock, listed)
+    reviewed = reviewed_postings(services, clock, listed)
     clock.advance(hours=1)
     with services.database.session_factory.begin() as db:
         db.scalar(select(HostedJob).where(HostedJob.watcher_job_id == "home")).last_seen_at = clock()
 
-    done = data_cleanup.stale_postings(services.database, gathered, apply=True, expect=1, now=clock())
+    with pytest.raises(data_cleanup.Refused, match="0 not in the review, 2 no longer"):
+        close_reviewed(services, clock, reviewed)
 
-    assert closed(services) == {"abroad-1"}
-    assert done["skipped"] == {"seen_since": 1}
+    assert closed(services) == set()
+    again = data_cleanup.stale_postings(services.database, gathered, apply=False, now=clock())
+    assert (again["count"], again["skipped"]) == (1, {"seen_since": 1})
+
+
+def test_a_match_made_since_the_review_stops_the_cleanup(matched) -> None:
+    """The posting is the same, but retiring its new match was never reviewed."""
+
+    services, clock = matched
+    listed = ids_of(services, "home")
+    reviewed = reviewed_postings(services, clock, listed)
+    with services.database.session_factory.begin() as db:
+        other = create_user(db, clock, "late@example.com", preferred_locations=())
+    with services.database.session_factory.begin() as db:
+        reconcile_user(db, other, now=clock())
+
+    with pytest.raises(data_cleanup.Refused, match="1 not in the review"):
+        close_reviewed(services, clock, reviewed)
+
+    assert (closed(services), retired(services)) == (set(), set())
+
+
+def test_evidence_that_aged_after_the_review_is_refused(matched) -> None:
+    services, clock = matched
+    reviewed = reviewed_postings(services, clock, ids_of(services, "home"))
+    clock.advance(hours=25)
+
+    with pytest.raises(data_cleanup.Refused, match="24 hours"):
+        close_reviewed(services, clock, reviewed)
 
 
 @pytest.mark.parametrize("age", [timedelta(hours=25), -timedelta(hours=1)])
@@ -217,7 +312,7 @@ def test_old_or_future_evidence_is_refused(matched, age) -> None:
     with pytest.raises(data_cleanup.Refused):
         data_cleanup.stale_postings(
             services.database, evidence(clock, ids_of(services, "home"), age=age),
-            apply=False, expect=None, now=clock(),
+            apply=False, now=clock(),
         )
 
 
@@ -229,6 +324,40 @@ def test_the_command_reports_without_writing_by_default(matched, capsys, monkeyp
 
     report = json.loads(capsys.readouterr().out)
     assert report["applied"] is False and retired(services) == set()
+
+
+@pytest.mark.parametrize("kind", ["foreign-matches", "stale-postings"])
+def test_review_apply_verify_and_reverse_from_files(matched, capsys, monkeypatch, tmp_path, kind) -> None:
+    services, clock = matched
+    monkeypatch.setattr(data_cleanup, "_database", lambda: services.database)
+    monkeypatch.setattr(data_cleanup, "_now", clock)
+
+    def run(*arguments) -> dict:
+        assert data_cleanup.main(list(arguments)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def saved(name, content) -> str:
+        path = tmp_path / name
+        path.write_text(json.dumps(content))
+        return str(path)
+
+    extra = []
+    if kind == "stale-postings":
+        listed = evidence(clock, ids_of(services, "home", "abroad-1"))
+        extra = ["--evidence", saved("evidence.json", listed)]
+    report = saved("report.json", run(kind, *extra))
+    assert data_cleanup.main([kind, "--apply", *extra]) == 2
+    capsys.readouterr()
+
+    manifest = run(kind, "--apply", "--reviewed", report)
+    path = saved("manifest.json", manifest)
+    # Verified: everything changed still carries the stamp, and nothing is left.
+    check = run("restore", "--manifest", path)
+    assert (check["count"], check.get("matches", 0)) == (manifest["count"], manifest.get("matches", 0))
+    assert run(kind, *extra)["count"] == 0
+
+    assert run("restore", "--manifest", path, "--apply")["count"] == manifest["count"]
+    assert (closed(services), retired(services)) == (set(), set())
 
 
 # --- queued alerts ------------------------------------------------------------
@@ -249,13 +378,28 @@ def test_the_report_counts_queued_alerts_that_delivery_would_then_cancel(hosted,
     listed = [str(i) for i in job_ids(services)]
     clock.advance(hours=1)
 
-    matches = data_cleanup.foreign_matches(services.database, apply=False, expect=None, now=clock())
-    jobs = data_cleanup.stale_postings(
-        services.database, evidence(clock, listed), apply=False, expect=None, now=clock()
-    )
+    matches = reviewed_matches(services, clock)
+    jobs = reviewed_postings(services, clock, listed)
 
     assert (matches["count"], matches["pending_alerts"]) == (1, 1)
     assert jobs["pending_alerts"] == 1
+    with pytest.raises(data_cleanup.Refused, match="queued"):
+        retire_foreign(services, clock, matches)
+    with pytest.raises(data_cleanup.Refused, match="queued"):
+        close_reviewed(services, clock, jobs)
+    assert (retired(services), closed(services)) == (set(), set())
+
+
+def test_an_alert_queued_while_a_cleanup_runs_stops_it(matched, monkeypatch) -> None:
+    services, clock = matched
+    reviewed = reviewed_matches(services, clock)
+    answers = iter([0, 1])
+    monkeypatch.setattr(data_cleanup, "_pending_alerts", lambda *_args: next(answers))
+
+    with pytest.raises(data_cleanup.Refused, match="queued"):
+        retire_foreign(services, clock, reviewed)
+
+    assert retired(services) == set()
 
 
 # --- interruption and races ---------------------------------------------------
@@ -265,6 +409,7 @@ def test_the_manifest_is_handed_over_before_anything_is_committed(matched) -> No
     """A dropped connection must never leave changes without their rollback list."""
 
     services, clock = matched
+    reviewed = reviewed_matches(services, clock)
     seen = []
 
     def emit(report):
@@ -272,7 +417,7 @@ def test_the_manifest_is_handed_over_before_anything_is_committed(matched) -> No
         raise OSError("pipe closed")
 
     with pytest.raises(OSError):
-        data_cleanup.foreign_matches(services.database, apply=True, expect=2, now=clock(), emit=emit)
+        retire_foreign(services, clock, reviewed, emit=emit)
 
     assert seen == [(2, 2, set())] and retired(services) == set()
 
@@ -281,6 +426,7 @@ def test_a_match_saved_while_a_cleanup_runs_stops_it(matched, monkeypatch) -> No
     services, clock = matched
     listed = ids_of(services, "home", "abroad-1")
     clock.advance(minutes=1)
+    reviewed = reviewed_postings(services, clock, listed)
     original = data_cleanup._pending_alerts
 
     def saved_meanwhile(db, owner, ids):
@@ -292,10 +438,8 @@ def test_a_match_saved_while_a_cleanup_runs_stops_it(matched, monkeypatch) -> No
 
     monkeypatch.setattr(data_cleanup, "_pending_alerts", saved_meanwhile)
 
-    with pytest.raises(data_cleanup.Refused):
-        data_cleanup.stale_postings(
-            services.database, evidence(clock, listed), apply=True, expect=2, now=clock()
-        )
+    with pytest.raises(data_cleanup.Refused, match="changed while"):
+        close_reviewed(services, clock, reviewed)
 
     assert (closed(services), retired(services)) == (set(), set())
 
@@ -307,6 +451,7 @@ def test_a_match_retired_while_a_cleanup_runs_keeps_that_retirement(matched, mon
     listed = ids_of(services, "home", "abroad-1")
     clock.advance(minutes=1)
     theirs = clock() - timedelta(seconds=30)
+    reviewed = reviewed_postings(services, clock, listed)
     original = data_cleanup._pending_alerts
 
     def retired_meanwhile(db, owner, ids):
@@ -317,9 +462,7 @@ def test_a_match_retired_while_a_cleanup_runs_keeps_that_retirement(matched, mon
         return original(db, owner, ids)
 
     monkeypatch.setattr(data_cleanup, "_pending_alerts", retired_meanwhile)
-    done = data_cleanup.stale_postings(
-        services.database, evidence(clock, listed), apply=True, expect=2, now=clock()
-    )
+    done = close_reviewed(services, clock, reviewed)
 
     data_cleanup.restore(services.database, done, apply=True)
 

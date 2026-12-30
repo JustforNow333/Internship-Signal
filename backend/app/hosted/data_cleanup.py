@@ -10,15 +10,17 @@ that closes a posting would. The evidence is gathered outside this command and
 handed over as ``{"gathered_at": ISO time, "job_ids": [...]}``. A posting seen
 again since, or with a saved or applied match, stays open.
 
-Both only report unless ``--apply`` is given with ``--expect``, the count the
-report showed. Keep the JSON printed by an applied run, which is written before
-the change is committed: ``restore`` puts back exactly what still carries its
-stamp. Nothing is deleted or emailed. Delivery
-cancels a queued alert for anything retired or closed, and ``restore`` cannot
-bring that back; ``pending_alerts`` in the report says how many there are.
+Both only report unless ``--apply`` is given with ``--reviewed``, the saved
+report of the dry run: exactly the records it lists are changed, or none. An
+applied report of stale postings is also their evidence, and ages the same way.
+Nothing is changed while an alert for any of them is queued, since delivery
+would cancel it and ``restore`` cannot bring it back. Keep the JSON printed by
+an applied run, which is written before the change is committed: ``restore``
+puts back exactly what still carries its stamp. Nothing is deleted or emailed.
 
-    python -m app.hosted.data_cleanup foreign-matches [--apply --expect N]
-    python -m app.hosted.data_cleanup stale-postings --evidence FILE [--apply --expect N]
+    python -m app.hosted.data_cleanup foreign-matches [--apply --reviewed FILE]
+    python -m app.hosted.data_cleanup stale-postings --evidence FILE
+    python -m app.hosted.data_cleanup stale-postings --apply --reviewed FILE
     python -m app.hosted.data_cleanup restore --manifest FILE [--apply]
 
 ``-`` reads the file from standard input.
@@ -64,8 +66,8 @@ def foreign_matches(
     database: HostedDatabase,
     *,
     apply: bool,
-    expect: int | None,
     now: datetime,
+    reviewed: Mapping[str, object] | None = None,
     emit: Callable[[dict], None] | None = None,
 ) -> dict:
     def select_rows_to_change(db: Session) -> tuple[list[uuid.UUID], Counter]:
@@ -123,10 +125,18 @@ def foreign_matches(
         select_rows_to_change,
         change,
         apply,
-        expect,
+        reviewed,
         now,
         emit,
     )
+
+
+def reviewed_evidence(reviewed: Mapping[str, object] | None) -> dict:
+    """The evidence a reviewed report of stale postings rests on."""
+
+    if not isinstance(reviewed, Mapping):
+        raise Refused("--apply needs --reviewed, the saved report of the dry run")
+    return {"gathered_at": reviewed.get("gathered_at"), "job_ids": reviewed.get("ids")}
 
 
 def stale_postings(
@@ -134,8 +144,8 @@ def stale_postings(
     evidence: Mapping[str, object],
     *,
     apply: bool,
-    expect: int | None,
     now: datetime,
+    reviewed: Mapping[str, object] | None = None,
     emit: Callable[[dict], None] | None = None,
 ) -> dict:
     gathered = _time(evidence.get("gathered_at"), "evidence gathered_at")
@@ -205,10 +215,11 @@ def stale_postings(
         select_rows_to_change,
         change,
         apply,
-        expect,
+        reviewed,
         now,
         emit,
         matches_of=_untouched_matches,
+        extra={"gathered_at": gathered.isoformat()},
     )
 
 
@@ -292,11 +303,27 @@ def _pending_alerts(db: Session, owner, ids: list[uuid.UUID]) -> int:
     return total
 
 
+def _review(reviewed: object, kind: str) -> tuple[set[uuid.UUID], set[uuid.UUID]]:
+    """The records a saved dry-run report of this cleanup lists."""
+
+    if not isinstance(reviewed, Mapping):
+        raise Refused("--apply needs --reviewed, the saved report of the dry run")
+    if reviewed.get("kind") != kind or reviewed.get("applied") is not False:
+        raise Refused(f"the reviewed file is not a dry-run report of {kind}")
+    ids = _ids(reviewed.get("ids"))
+    if len(ids) != reviewed.get("count"):
+        raise Refused("the reviewed report is incomplete")
+    return set(ids), set(_ids(reviewed.get("match_ids", [])))
+
+
+_QUEUED = "alert(s) are queued for these records; let delivery finish, then review again"
+
+
 def _run(
-    database, kind, owner, select_rows, change, apply, expect, now, emit, *, matches_of=None
+    database, kind, owner, select_rows, change, apply, reviewed, now, emit,
+    *, matches_of=None, extra=None,
 ) -> dict:
-    if apply and expect is None:
-        raise Refused("--apply needs --expect, the count the report showed")
+    wanted = _review(reviewed, kind) if apply else None
     with database.session_factory() as db:
         _begin(db, apply)
         ids, skipped = select_rows(db)
@@ -309,14 +336,24 @@ def _run(
             "pending_alerts": _pending_alerts(db, owner, ids),
             "skipped": dict(skipped),
             "ids": [str(value) for value in ids],
+            **(extra or {}),
         }
         if match_ids is not None:
             report["matches"] = len(match_ids)
             report["match_ids"] = [str(value) for value in match_ids]
         if apply:
-            if len(ids) != expect:
+            found = (set(ids), set(match_ids or ()))
+            added = sum(len(now_ - then) for now_, then in zip(found, wanted))
+            gone = sum(len(then - now_) for now_, then in zip(found, wanted))
+            if added or gone:
                 db.rollback()
-                raise Refused(f"expected {expect} but found {len(ids)}; nothing was changed")
+                raise Refused(
+                    f"not what was reviewed: {added} not in the review, {gone} no longer "
+                    "selected; nothing was changed"
+                )
+            if report["pending_alerts"]:
+                db.rollback()
+                raise Refused(f"{report['pending_alerts']} {_QUEUED}")
             changed = 0
             for start in range(0, len(ids), _CHUNK):
                 changed += change(db, ids[start : start + _CHUNK])
@@ -336,6 +373,10 @@ def _run(
             if changed != len(ids):
                 db.rollback()
                 raise Refused("rows changed while the cleanup ran; nothing was changed")
+            # A catch-up can queue one without the import lock this run holds.
+            if queued := _pending_alerts(db, owner, ids):
+                db.rollback()
+                raise Refused(f"{queued} {_QUEUED}")
         # Handed over before the commit: a change never exists without its list.
         if emit is not None:
             emit(report)
@@ -372,6 +413,10 @@ def _database() -> HostedDatabase:
     return HostedDatabase(url)
 
 
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
 def _load(path: str) -> Mapping[str, object]:
     if path == "-":
         return json.load(sys.stdin)
@@ -386,13 +431,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         command = commands.add_parser(name)
         command.add_argument("--apply", action="store_true")
         if name != "restore":
-            command.add_argument("--expect", type=int)
+            command.add_argument("--reviewed")
         if name == STALE_POSTINGS:
-            command.add_argument("--evidence", required=True)
+            command.add_argument("--evidence")
         if name == "restore":
             command.add_argument("--manifest", required=True)
     args = parser.parse_args(argv)
-    now = datetime.now(UTC)
+    now = _now()
 
     def emit(report: dict) -> None:
         print(json.dumps(report), flush=True)
@@ -401,15 +446,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "restore":
             manifest = _load(args.manifest)
             emit(restore(_database(), manifest, apply=args.apply))
-        elif args.command == STALE_POSTINGS:
-            evidence = _load(args.evidence)
-            stale_postings(
-                _database(), evidence, apply=args.apply, expect=args.expect, now=now, emit=emit
-            )
         else:
-            foreign_matches(
-                _database(), apply=args.apply, expect=args.expect, now=now, emit=emit
-            )
+            reviewed = _load(args.reviewed) if args.reviewed else None
+            if args.command == FOREIGN_MATCHES:
+                foreign_matches(
+                    _database(), apply=args.apply, reviewed=reviewed, now=now, emit=emit
+                )
+            else:
+                if args.apply and args.evidence:
+                    raise Refused("--apply takes its evidence from --reviewed")
+                if not args.apply and not args.evidence:
+                    raise Refused("a report needs --evidence")
+                stale_postings(
+                    _database(),
+                    reviewed_evidence(reviewed) if args.apply else _load(args.evidence),
+                    apply=args.apply,
+                    reviewed=reviewed,
+                    now=now,
+                    emit=emit,
+                )
     except Refused as exc:
         print(f"data_cleanup refused: {exc}", file=sys.stderr)
         return 2

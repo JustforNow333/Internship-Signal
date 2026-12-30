@@ -1582,7 +1582,9 @@ addresses under the platform's log retention.
 | `restore --manifest FILE` | undoes one applied run where its stamp remains | anything changed since |
 
 Without `--apply` a command only reports, in a read-only transaction. `--apply`
-also needs `--expect` with the reported count and changes nothing if it differs.
+also needs `--reviewed` with that saved report, and changes exactly the records
+it lists or nothing: equal counts of different records are refused. It also
+refuses while an alert for any of them is queued or being sent.
 
 Evidence is `{"gathered_at": ISO time, "job_ids": [...]}`, at most 24 hours old.
 List a posting only when its own public endpoint answers 404, or a **complete**
@@ -1592,15 +1594,21 @@ availability is unknown and it stays.
 
 To run it:
 
-1. Take and verify a fresh backup. Pause collection
+1. Take and verify a fresh backup. Pause collection and delivery
    (`cronSchedule "0 0 1 6 *"`; never clear it).
-2. Gather evidence, report, and review the count, `skipped` and
-   `pending_alerts`. Delivery cancels a queued alert for anything retired or
-   closed, and `restore` cannot bring it back.
-3. Apply with `--expect`. Save the printed JSON outside the container; it is the
-   rollback manifest. It is written before the commit, and
+2. Gather evidence, report, and save the report outside the container. Review
+   the count, `matches`, `skipped` and `pending_alerts`.
+3. Apply with `--reviewed`. A stale-posting report carries its evidence time, so
+   `--evidence` is not given again. Save the printed JSON outside the container;
+   it is the rollback manifest. It is written before the commit, and
    `data_cleanup committed` on standard error confirms the change.
-4. Resume collection.
+4. Verify: `restore --manifest FILE` without `--apply` must report the
+   manifest's `count` (and `matches`), and a new dry run must report nothing.
+5. Resume both.
+
+A manifest lost with a dropped connection is the reviewed report with
+`"applied": true` and `"stamp"` set to the `closed_at` (or, for matches,
+`no_longer_matches_at`) those records now share.
 
 To undo, run `restore --manifest FILE`, then again with `--apply`. A later
 import reopens a closed posting its source still lists, and a later
