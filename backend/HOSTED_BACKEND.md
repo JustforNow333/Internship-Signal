@@ -797,20 +797,32 @@ Workday lists some postings as `2 Locations`; only the posting's detail names
 them, and detail requests are often refused or not made. Such a posting matches
 and is shown, marked "not confirmed". When its address
 (`/job/<place>/<title>`) names a first place that is clearly outside the United
-States (`watcher.eligibility.primary_location_abroad`), it is not emailed to
-someone who asked for the United States, on import, in a recent-openings digest
-or when a queued alert is delivered (`matching.us_location_unconfirmed`,
-cancellation `location_unconfirmed`). Someone with no location preference, or
-one naming that place, is emailed as before. A later detail that adds a US
-location does not email it either; one that shows every place abroad retires the
-match as before. Nothing extra is requested.
+States (`watcher.eligibility.primary_location_abroad`) and nothing the listing
+states names a US location (the location rule, over its places and
+description), it is not emailed to someone who asked for the United States, on
+import or in a recent-openings digest (`matching.us_location_unconfirmed`).
+Someone with no location preference, or one naming that place, is emailed as
+before. An alert already queued is sent: withdrawing it would be permanent, as
+a match has one alert item for life. Nothing extra is requested.
+
+**The one later chance** (`location_holds`, revision `20261230_0016`). A match
+whose alert was withheld only for this, from someone who would otherwise have
+been emailed, records `location_held_at`. The first import that changes its
+posting and finds explicit US evidence sets `location_confirmed_at` and decides
+once. The alert is queued when the match is still active and not saved, applied
+or dismissed; the account may be emailed now; the posting is at most seven days
+from its posting date or first discovery, whichever is earlier; and no other row
+for the opening (same address, or same requisition number with the same title or
+place) already alerted them. It keeps the user's frequency. One left out of a
+digest follows in a digest, if recent openings are still on. Matches stored
+without the reason are never alerted late. A description that states the US can
+vanish when a later detail request is refused; the alert stays.
 
 The monitor cannot read location preferences, so its missing-alert check leaves
-all such listings out, and any listing naming several places whose address leads
-abroad. Places the location rule already reads as foreign (`China-Lake`,
-`Panama-City-Beach`) are held too. Many addresses that add a region or site to a
-foreign city (`Pune-Maharashtra`, `CA-ON-Toronto`, `Shanghai-Office`) are
-emailed, as before.
+out listings led abroad that only count their places or name several. Places the
+location rule already reads as foreign (`China-Lake`, `Panama-City-Beach`) are
+held too. Many addresses that add a region or site to a foreign city
+(`Pune-Maharashtra`, `CA-ON-Toronto`, `Shanghai-Office`) are emailed, as before.
 
 ### Recent openings (`include_recent_openings`)
 

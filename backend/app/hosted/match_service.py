@@ -54,6 +54,8 @@ STILL_LISTED_WITHIN = timedelta(hours=48)
 # may notify; a catch-up admission was merely discovered late.
 ADMISSION_NEW_OPENING = "new_opening"
 ADMISSION_CATCH_UP = "catch_up"
+# A new opening not announced only because no US place is confirmed yet.
+ADMISSION_LOCATION_HELD = "location_held"
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ class ReconciliationOutcome:
     refreshed: int = 0
     created_match_ids: tuple[uuid.UUID, ...] = ()
     new_opening_match_ids: tuple[uuid.UUID, ...] = ()
+    location_held_match_ids: tuple[uuid.UUID, ...] = ()
 
     def merged(self, other: ReconciliationOutcome) -> ReconciliationOutcome:
         return ReconciliationOutcome(
@@ -82,6 +85,9 @@ class ReconciliationOutcome:
             created_match_ids=self.created_match_ids + other.created_match_ids,
             new_opening_match_ids=(
                 self.new_opening_match_ids + other.new_opening_match_ids
+            ),
+            location_held_match_ids=(
+                self.location_held_match_ids + other.location_held_match_ids
             ),
         )
 
@@ -142,14 +148,15 @@ def admission_kind(
         return None
 
     watch_started = _aware(watch.created_at)
-    # A recovering board's backlog is new only to us, and a listing that only
-    # counts its places but is led from abroad is not yet a US opening: both are
-    # shown, never announced.
-    quiet = is_history(job) or (
-        preferences is not None
-        and us_location_unconfirmed(job.location, job.application_url, preferences)
-    )
-    since_watch = ADMISSION_CATCH_UP if quiet else ADMISSION_NEW_OPENING
+    if is_history(job):
+        # A recovering board's backlog is new only to us: shown, never announced.
+        since_watch = ADMISSION_CATCH_UP
+    elif preferences is not None and us_location_unconfirmed(job, preferences):
+        # Only counted places, led from abroad: not yet a US opening. Shown, and
+        # announced only if a US place is confirmed (``location_holds``).
+        since_watch = ADMISSION_LOCATION_HELD
+    else:
+        since_watch = ADMISSION_NEW_OPENING
     if job.posting_date is not None:
         if job.posting_date >= watch_started.date():
             # Posted on or after the watch began: an ordinary new opening.
@@ -683,6 +690,9 @@ def _apply(
                 created_match_ids=(inserted,),
                 new_opening_match_ids=(
                     (inserted,) if admission == ADMISSION_NEW_OPENING else ()
+                ),
+                location_held_match_ids=(
+                    (inserted,) if admission == ADMISSION_LOCATION_HELD else ()
                 ),
             )
         if existing.no_longer_matches_at is not None:

@@ -70,6 +70,21 @@ def test_only_a_listing_led_abroad_is_held_back(hosted, catalog, place, emailed)
     assert counts(services) == (1, emailed)
 
 
+@pytest.mark.parametrize(
+    ("description", "emailed"),
+    [
+        ("This role is based in the United States.", 1),
+        ("Build production APIs.", 0),
+    ],
+)
+def test_a_listing_that_states_the_us_is_not_held(hosted, catalog, description, emailed) -> None:
+    services, clock = healthy(hosted)
+
+    collect(services, catalog, clock, [posting("Taiwan-Hsinchu", description=description)])
+
+    assert counts(services) == (1, emailed)
+
+
 @pytest.mark.parametrize("locations", [(), ("United States", "Taiwan")])
 def test_it_is_emailed_to_someone_who_did_not_ask_only_for_the_us(hosted, catalog, locations) -> None:
     """With no preference, or one naming that very place, nothing is US-specific."""
@@ -98,17 +113,17 @@ def test_it_is_shown_to_someone_who_declined_recent_openings(hosted, catalog) ->
     assert counts(services) == (1, 0)
 
 
-def test_places_learned_later_update_the_match_without_a_second_alert(hosted, catalog) -> None:
+def test_places_learned_later_update_the_match_without_a_second_row(hosted, catalog) -> None:
     services, clock = healthy(hosted)
     collect(services, catalog, clock, [posting("Taiwan-Hsinchu")])
 
     clock.advance(hours=2)
     collect(services, catalog, clock, [posting("Taiwan-Hsinchu", "Taiwan, Hsinchu; US, CA, Santa Clara")], "b")
-    assert counts(services) == (1, 0)
+    assert counts(services) == (1, 1)
 
     clock.advance(hours=2)
     collect(services, catalog, clock, [posting("Taiwan-Hsinchu", "Taiwan, Hsinchu; Taiwan, Taipei")], "c")
-    assert counts(services) == (0, 0)
+    assert counts(services) == (0, 1)
 
 
 @pytest.mark.parametrize(
@@ -120,8 +135,17 @@ def test_places_learned_later_update_the_match_without_a_second_alert(hosted, ca
     ],
 )
 def test_the_recent_openings_digest_holds_it_back_too(hosted, catalog, place, locations, emailed) -> None:
+    check_digest(hosted, catalog, posting(place), locations, emailed)
+
+
+def test_the_digest_includes_a_listing_that_states_the_us(hosted, catalog) -> None:
+    listed = posting("Taiwan-Hsinchu", description="This role is based in the United States.")
+    check_digest(hosted, catalog, listed, ("United States",), 1)
+
+
+def check_digest(hosted, catalog, listed, locations, emailed) -> None:
     services, clock = healthy(hosted, watches=(), locations=locations)
-    collect(services, catalog, clock, [posting(place)])
+    collect(services, catalog, clock, [listed])
 
     clock.advance(hours=1)
     with services.database.session_factory.begin() as db:
@@ -167,14 +191,11 @@ def test_the_monitor_still_notices_an_alert_that_should_exist(hosted, catalog, l
     assert [finding.key for finding in unannounced(services, clock)] == ["suppression.missing_item"]
 
 
-@pytest.mark.parametrize(
-    ("place", "outcome"),
-    [("Taiwan-Hsinchu", ("cancelled", "location_unconfirmed", 0)),
-     ("US-CA-Santa-Clara", ("sent", None, 1))],
-)
-def test_an_alert_queued_before_the_user_asked_for_the_us_is_judged_at_delivery(
-    hosted, catalog, place, outcome
-) -> None:
+@pytest.mark.parametrize("place", ["Taiwan-Hsinchu", "US-CA-Santa-Clara"])
+def test_an_alert_already_queued_is_not_withdrawn_for_its_location(hosted, catalog, place) -> None:
+    """A withdrawn alert can never be queued again, so the hold is only applied
+    before queueing."""
+
     services, clock = collected(hosted, catalog, place, locations=())
     assert counts(services) == (1, 1)
     with services.database.session_factory.begin() as db:
@@ -186,7 +207,18 @@ def test_an_alert_queued_before_the_user_asked_for_the_us_is_judged_at_delivery(
 
     with services.database.session_factory() as db:
         item = db.scalar(select(HostedNotificationItem))
-        assert (item.status, item.cancellation_reason, len(transport.messages)) == outcome
+        assert (item.status, item.cancellation_reason, len(transport.messages)) == ("sent", None, 1)
+
+
+def test_the_monitor_expects_an_alert_for_a_listing_that_states_the_us(hosted, catalog) -> None:
+    services, clock = healthy(hosted)
+    clock.advance(minutes=1)
+    listed = posting("Taiwan-Hsinchu", description="This role is based in the United States.")
+    collect(services, catalog, clock, [listed])
+    with services.database.session_factory.begin() as db:
+        db.execute(delete(HostedNotificationItem))
+
+    assert [finding.key for finding in unannounced(services, clock)] == ["suppression.missing_item"]
 
 
 def test_the_monitor_stays_quiet_when_a_held_postings_places_are_named_later(hosted, catalog) -> None:
@@ -196,5 +228,5 @@ def test_the_monitor_stays_quiet_when_a_held_postings_places_are_named_later(hos
     named = posting("Taiwan-Hsinchu", "Taiwan, Hsinchu; US, CA, Santa Clara")
     collect(services, catalog, clock, [named], "b")
 
-    assert counts(services) == (1, 0)
+    assert counts(services) == (1, 1)
     assert unannounced(services, clock) == []

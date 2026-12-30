@@ -26,8 +26,10 @@
   while the identity shadow is on, which writes the history it reads.
 - A location that only counts places (`2 Locations`) stays eligible and shown.
   Email is withheld from people who asked for the US, not the match, when the
-  Workday address leads abroad (`us_location_unconfirmed`). The monitor's
-  missing-alert check expects no alert for either kind.
+  Workday address leads abroad and the listing states no US location
+  (`us_location_unconfirmed`); it may follow once, within seven days, when one
+  is confirmed (`location_holds`). Delivery never withdraws a queued alert for
+  this. The monitor's missing-alert check expects no alert for either kind.
 - `data_cleanup` is manual and report-only unless given `--apply --expect`.
   Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed

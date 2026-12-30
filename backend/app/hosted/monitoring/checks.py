@@ -22,6 +22,7 @@ from watcher.eligibility import primary_location_abroad
 from watcher.health.state import direct_health_key
 
 from ..coverage_report import FAMILY_SIZE, standing_states
+from ..matching import us_location_confirmed
 from ..source_coverage import full_result
 from ..source_recovery import history_clause
 from ..models import (
@@ -610,10 +611,14 @@ def notifications(db: Session, now: datetime, limits: Limits, _memory: dict) -> 
     return findings
 
 
-def _led_abroad(location: str, url: str) -> bool:
+def _led_abroad(location: str, url: str, description: str) -> bool:
     # A listing held while it only counted its places may have had them named since.
-    counted = "2 Locations" if ";" in (location or "") else location
-    return bool(primary_location_abroad(counted, url))
+    if ";" in (location or ""):
+        location = "2 Locations"
+    elif us_location_confirmed(location, description):
+        # Never held: what a listing states outranks its address.
+        return False
+    return bool(primary_location_abroad(location, url))
 
 
 def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> list[Finding]:
@@ -633,7 +638,7 @@ def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> l
         ),
     )
     rows = db.execute(
-        select(HostedJob.location, HostedJob.application_url)
+        select(HostedJob.location, HostedJob.application_url, HostedJob.description)
         .select_from(UserJobMatch)
         # An import stamps its matches with its own observation time.
         .join(
@@ -675,7 +680,7 @@ def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> l
     ).all()
     # A listing led from abroad is meant to have no alert for a US preference.
     # This role cannot read location preferences, so every such listing is left out.
-    missing = sum(not _led_abroad(location, url) for location, url in rows)
+    missing = sum(not _led_abroad(*row) for row in rows)
     if not missing:
         return []
     return [

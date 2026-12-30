@@ -22,7 +22,6 @@ from .matching import (
     job_from_model,
     preferences_from_model,
     rests_on_withdrawn_track,
-    us_location_unconfirmed,
 )
 from .delivery_policy import (
     ANSWER_LOST_CODES,
@@ -107,8 +106,6 @@ ITEM_CANCELLATION_CODES = frozenset(
         "match_dismissed",
         "match_inactive",
         "job_closed",
-        # A listing led from abroad, queued before the user asked for the US.
-        "location_unconfirmed",
         "match_missing",
         "job_missing",
         # A catch-up or delayed posting no longer confirmed current when sent.
@@ -1200,10 +1197,6 @@ def _item_cancellation(
         return "match_inactive"
     if not job.is_open:
         return "job_closed"
-    if us_location_unconfirmed(
-        job.location, job.application_url, preferences_from_model(preferences)
-    ):
-        return "location_unconfirmed"
     if _suspended(match, job, preferences, kept):
         return "match_inactive"
     return None

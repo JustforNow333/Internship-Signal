@@ -46,6 +46,7 @@ from .job_mapper import (
     fits_source_metadata,
     map_final_jobs,
 )
+from .location_holds import record_location_holds, release_location_holds
 from .match_service import reconcile_jobs
 from .models import HostedJob, HostedJobImportAttempt, HostedJobImportRun
 from .notification_enqueue import enqueue_import_notifications
@@ -413,11 +414,23 @@ class JobImportService:
                             now=observed_at,
                             guard=guard,
                         )
+                        record_location_holds(
+                            db, reconciliation.location_held_match_ids, now=observed_at
+                        )
                         # A watchlist activated before its companies were
                         # collected completes its one catch-up here instead.
                         resolve_import_catch_ups(
                             db, affected_job_ids, now=observed_at, guard=guard
                         )
+                        released = release_location_holds(
+                            db,
+                            affected_job_ids,
+                            import_run_id=run.id,
+                            now=observed_at,
+                            guard=guard,
+                        )
+                        if released:
+                            print(f"HOSTED-LOCATION alerts_released={released}")
 
                 run.status = "succeeded"
                 run.completed_at = observed_at

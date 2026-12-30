@@ -29,14 +29,20 @@ import uuid
 from collections.abc import Iterable, Sequence
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, exists, not_, or_, select, type_coerce
+from sqlalchemy import and_, exists, literal, not_, or_, select, type_coerce
 from sqlalchemy.dialects.postgresql import JSONB, array
 from sqlalchemy.orm import Session
 
 from internship_signal.domain.roles import EXPANDED_ROLE_ID
 
 from .match_service import CHUNK_SIZE, is_recent_opening
-from .matching import MatchPreferences, preferences_from_model, us_location_unconfirmed
+from .location_holds import record_location_holds
+from .matching import (
+    MatchPreferences,
+    needs_job_description,
+    preferences_from_model,
+    us_location_unconfirmed,
+)
 from .models import (
     CATCH_UP_OPEN_STATUSES,
     HostedCatchUpRequest,
@@ -363,7 +369,11 @@ def _eligible_matches(
     *,
     now: datetime,
 ) -> list[tuple[uuid.UUID, uuid.UUID]]:
-    """Unnotified, active matches each request admitted, in a stable order."""
+    """Unnotified, active matches each request admitted, in a stable order.
+
+    One left out only for its location is recorded as held, so that it can
+    follow once a US place is confirmed.
+    """
 
     request_by_company = {request.company_id: request for request in requests}
     rows = db.execute(
@@ -375,6 +385,12 @@ def _eligible_matches(
             HostedJob.first_seen_at,
             HostedJob.location,
             HostedJob.application_url,
+            # Read only where the location rule asks what the listing states.
+            (
+                HostedJob.description
+                if needs_job_description(preferences)
+                else literal("")
+            ).label("description"),
         )
         .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
         .where(
@@ -390,13 +406,20 @@ def _eligible_matches(
         )
         .order_by(UserJobMatch.id)
     ).all()
-    return [
-        (match_id, request_by_company[company_id].id)
-        for match_id, matched_at, company_id, posting_date, first_seen_at, location, url in rows
-        if matched_at >= request_by_company[company_id].requested_at
-        and is_recent_opening(posting_date, first_seen_at, now=now)
-        and not us_location_unconfirmed(location, url, preferences)
-    ]
+    eligible: list[tuple[uuid.UUID, uuid.UUID]] = []
+    held: list[uuid.UUID] = []
+    for row in rows:
+        request = request_by_company[row.company_id]
+        if row.matched_at < request.requested_at or not is_recent_opening(
+            row.posting_date, row.first_seen_at, now=now
+        ):
+            continue
+        if us_location_unconfirmed(row, preferences):
+            held.append(row.id)
+        else:
+            eligible.append((row.id, request.id))
+    record_location_holds(db, held, now=now)
+    return eligible
 
 
 def _complete_all(
