@@ -99,6 +99,25 @@ describe("choosing companies on a phone", () => {
     expect(document.activeElement).toBe(search());
   });
 
+  // A step keeps the last one's scroll position, which on a phone can be far
+  // below the search box.
+  it.each([
+    ["on a phone each step opens at its top", true, 1],
+    ["on a wider screen scrolling is left alone", false, 0],
+  ])("%s, and adding never scrolls", async (_name, narrow, calls) => {
+    screenIs(narrow);
+    await companiesStep();
+    const scroll = vi.spyOn(window, "scrollTo");
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Stripe" }));
+    expect(scroll).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Continue to alerts/i }));
+
+    expect(scroll).toHaveBeenCalledTimes(calls);
+    if (calls) expect(scroll).toHaveBeenCalledWith(0, 0);
+    scroll.mockRestore();
+  });
+
   it("adds one company after another from the search box", async () => {
     screenIs(true);
     await companiesStep();

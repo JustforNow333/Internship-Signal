@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import CompanyCatalog from "./CompanyCatalog.jsx";
 import { WATCHLIST_LIMIT } from "./CompanyFilters.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
@@ -619,6 +619,12 @@ export default function Onboarding({
     ...stored?.preferences,
     ...draft?.preferences,
   });
+  // A step would otherwise keep the last one's scroll position, which on a
+  // phone can be far below what the step starts with.
+  const phone = usePhoneScreen();
+  useLayoutEffect(() => {
+    if (phone) window.scrollTo?.(0, 0);
+  }, [step]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
