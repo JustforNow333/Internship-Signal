@@ -647,6 +647,7 @@ _DESCRIPTION_LOCATION_CONTEXT_RE = re.compile(
 _DESCRIPTION_SPLIT_RE = re.compile(r"[\n.!?;]+")
 _US_DESCRIPTION_ALIASES = _US_COUNTRY_ALIASES - {"us"}
 _DESCRIPTION_SOURCE = "description location context"
+_LISTED_US_PLACE = "A United States place is listed"
 
 
 @dataclass(frozen=True)
@@ -717,7 +718,7 @@ def assess_us_location(job: Mapping[str, object]) -> LocationDecision:
             return LocationDecision(
                 LOCATION_US,
                 None,
-                f'A United States place is listed ("{place[:140]}"); '
+                f'{_LISTED_US_PLACE} ("{place[:140]}"); '
                 "other non-U.S. evidence does not override it.",
             )
         detail = _format_evidence_match(foreign_matches[0])
@@ -898,6 +899,17 @@ def _places_the_role_abroad(description: object) -> bool:
         ):
             return True
     return False
+
+
+def relies_on_listed_us_place(location: str, description: str) -> bool:
+    """Whether a posting is visible only because a listed US place now counts."""
+
+    decision = assess_us_location({"location": location, "description": description})
+    if decision.status == OUTSIDE_US:
+        return False
+    return decision.explanation.startswith(_LISTED_US_PLACE) or bool(
+        _NAMESAKE_TOWN_RE.search(location)
+    )
 
 
 def determine_watcher_eligibility(
