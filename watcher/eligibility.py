@@ -420,14 +420,15 @@ _US_NAMESAKE_STATES = {
 }
 # Places a line lists apart from each other. A comma is not one of these: it also
 # joins a city to its region.
-_PLACE_SPLIT_RE = re.compile(
-    r"[;|/\u2022]|(?<![,\s])\s+(?:OR|or)\s+|&|\+(?!\s*\d)|\s+(?i:and)\s+"
-)
-# US cities that no "City, Country" line could be placing abroad.
+_PLACE_SPLIT_RE = re.compile(r"[;|/\u2022]|(?<![,\s])\s+(?:OR|or)\s+")
+# These join places too, but also sit inside one address ("Tyne and Wear"), so
+# they separate only where there is no comma.
+_PLACE_JOIN_RE = re.compile(r"&|\+(?!\s*\d)|\s+(?i:and)\s+")
+# US cities that stand for themselves in a list of foreign cities.
 _UNMISTAKABLE_US_CITIES = frozenset({"new york", "new york city", "nyc", "san francisco"})
 # A US town that shares a country's name, seen on stored postings. The state must
-# follow: "Malta" alone is the country.
-_NAMESAKE_TOWN_RE = re.compile(r"(?i)\bmalta,\s*(?:ny|new york)\b")
+# follow: "Malta" alone is the country. Matched on normalized text.
+_NAMESAKE_TOWN_RE = re.compile(r"\bmalta (?:ny|new york)\b")
 _US_STATE_CODES = frozenset(
     """
 AK AL AR AZ CA CO CT DC DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI MN MO MS
@@ -790,6 +791,7 @@ _ROLE_IS_BASED_RE = re.compile(
     r"(?:based|located) (?:in|at|out of)\b"
     r"|\byou must (?:be )?(?:permitted|authori[sz]ed|eligible) to work in\b"
 )
+_US_IN_SENTENCE_RE = re.compile(r"\b(?:US|USA|U\.S\.(?:A\.)?|(?i:united states))(?![A-Za-z])")
 _DENIED_US_RE = re.compile(
     r"\b(?:not|no|outside|except|excluding)\b(?: [a-z0-9]+){0,5}? (?:usa|u s a|united states)\b"
 )
@@ -852,27 +854,41 @@ def _listed_us_place(location: object) -> str:
     """The first place in a location line that is credibly in the United States.
 
     Each place is judged on its own, so a foreign one beside it proves nothing
-    about it. Within a comma run that also names somewhere abroad, only a listed
-    US city before its state, or a city no country could claim, counts.
+    about it. A listed US city before its state always counts. So does anything
+    else that names a US city or state, unless the place also names somewhere
+    abroad, or sits beside a bare country that may be its own ("San Jose; Costa
+    Rica"). New York and San Francisco also stand for themselves as a whole place,
+    or in a list of foreign cities.
     """
 
     if not isinstance(location, str):
         return ""
-    for place in _PLACE_SPLIT_RE.split(location):
-        if not _names_a_foreign_place(place):
-            if _names_us_city_or_state(place):
-                return place.strip()
-            continue
+    places = [
+        place
+        for line in _PLACE_SPLIT_RE.split(location)
+        for place in ([line] if "," in line else _PLACE_JOIN_RE.split(line))
+    ]
+    countries = [_normalize_location_text(p) in _FOREIGN_COUNTRY_ALIASES for p in places]
+    for index, place in enumerate(places):
+        foreign = _names_a_foreign_place(place)
         entries = [entry.strip() for entry in place.split(",")]
+        cities_abroad = sum(_is_foreign_city(entry) for entry in entries)
         for entry, following in zip(entries, [*entries[1:], ""]):
             name = _normalize_location_text(entry)
-            if name in _UNMISTAKABLE_US_CITIES:
-                return entry
-            if name in _US_CITIES and (
+            if name in _US_CITIES | _UNMISTAKABLE_US_CITIES and (
                 following in _US_STATE_CODES
                 or _normalize_location_text(following) in _US_STATE_NAMES
             ):
                 return f"{entry}, {following}"
+            if name in _UNMISTAKABLE_US_CITIES and (
+                cities_abroad >= 2 or (not foreign and len(entries) == 1)
+            ):
+                return entry
+        beside_a_country = any(countries[max(index - 1, 0) : index]) or any(
+            countries[index + 1 : index + 2]
+        )
+        if not foreign and not beside_a_country and _names_us_city_or_state(place):
+            return place.strip()
     return ""
 
 
@@ -895,20 +911,40 @@ def _places_the_role_abroad(description: object) -> bool:
         if (
             _ROLE_IS_BASED_RE.search(words)
             and _contains_foreign_location(words)
-            and not _contains_alias(words, _US_COUNTRY_ALIASES | _US_STATE_NAMES | _US_CITIES)
+            and not _sentence_names_the_us(sentence, words)
         ):
             return True
     return False
 
 
+def _sentence_names_the_us(sentence: str, words: str) -> bool:
+    """A US place in a sentence: not the pronoun "us", and not a city that a
+    foreign country claims in the next words ("San Jose, Costa Rica")."""
+
+    if _US_IN_SENTENCE_RE.search(sentence):
+        return True
+    padded = f" {words} "
+    countries = _alias_pattern(_FOREIGN_COUNTRY_ALIASES | _FOREIGN_REGION_ALIASES)
+    return any(
+        not countries.match(padded, found.end() - 1)
+        for found in _alias_pattern(_US_STATE_NAMES | _US_CITIES).finditer(padded)
+    )
+
+
 def relies_on_listed_us_place(location: str, description: str) -> bool:
-    """Whether a posting is visible only because a listed US place now counts."""
+    """Whether a posting may be visible only because of the listed-place rules."""
 
     decision = assess_us_location({"location": location, "description": description})
     if decision.status == OUTSIDE_US:
         return False
-    return decision.explanation.startswith(_LISTED_US_PLACE) or bool(
-        _NAMESAKE_TOWN_RE.search(location)
+    if decision.explanation.startswith(_LISTED_US_PLACE):
+        return True
+    # The town, which was read as the country wherever it was named.
+    if _NAMESAKE_TOWN_RE.search(_normalize_location_text(location)):
+        return True
+    return (
+        _NAMESAKE_TOWN_RE.search(_normalize_location_text(description)) is not None
+        and assess_us_location({"location": location}).status != LOCATION_US
     )
 
 
@@ -1249,7 +1285,7 @@ def _text_location_status(value: object, *, allow_bare_us: bool) -> str | None:
     if _contains_alias(normalized, us_aliases | _US_TERRITORY_ALIASES):
         return LOCATION_US
     # Only in a location field: a description may name the town as a head office.
-    if allow_bare_us and _NAMESAKE_TOWN_RE.search(str(value or "")):
+    if allow_bare_us and _NAMESAKE_TOWN_RE.search(normalized):
         return LOCATION_US
     prefix_match = re.match(r"^\s*([A-Za-z]{3})\s*(?:[-\u2013\u2014|:/])", str(value or ""))
     if prefix_match:
@@ -1370,7 +1406,7 @@ def _structured_country_status(value: object) -> str | None:
 def _contains_foreign_location(normalized: str) -> bool:
     # "New Mexico" without explicit country text is deliberately ambiguous, and
     # "Malta, NY" is a town in New York.
-    without_us_state = re.sub(r"\b(?:new mexico|malta (?:ny|new york))\b", " ", normalized)
+    without_us_state = _NAMESAKE_TOWN_RE.sub(" ", re.sub(r"\bnew mexico\b", " ", normalized))
     return _contains_alias(
         without_us_state,
         _FOREIGN_COUNTRY_ALIASES | _FOREIGN_REGION_ALIASES,

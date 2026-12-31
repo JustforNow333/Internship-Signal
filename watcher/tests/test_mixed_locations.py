@@ -123,3 +123,37 @@ def test_a_foreign_location_with_a_quiet_description_is_unchanged(location):
     job = {"location": location, "description": "Our office partners with teams in London."}
 
     assert assess_us_location(job).status == OUTSIDE_US
+
+
+# Found by review: a US-looking token separated from its country, and foreign
+# towns that share the name of San Francisco or New York.
+LOOKS_AMERICAN_UNTIL_READ_WHOLE = [
+    "Washington, Tyne and Wear, United Kingdom",
+    "Nieuwegein, UT; Netherlands",
+    "Segrate, MI 20090; Italy",
+    "Bhubaneswar, OR; India",
+    "San Jose; Costa Rica",
+    "Costa Rica | San Jose",
+    "San Francisco, Heredia, Costa Rica",
+    "San Francisco, Panama City, Panama",
+    "San Francisco, Cordoba, Argentina",
+    "New York, Lincolnshire, United Kingdom",
+]
+
+
+@pytest.mark.parametrize("location", LOOKS_AMERICAN_UNTIL_READ_WHOLE)
+def test_a_name_read_apart_from_its_country_proves_nothing(location):
+    assert assess_us_location({"location": location}).status == OUTSIDE_US
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["New York; Canada", "Austin, TX; Canada", "Taiwan, Hsinchu; Frisco, TX", "Tokyo and Seattle; London"],
+)
+def test_a_us_place_beside_a_bare_country_still_counts(location):
+    assert assess_us_location({"location": location}).status != OUTSIDE_US
+
+
+@pytest.mark.parametrize("location", ["Malta - NY", "Malta NY", "Malta (NY)"])
+def test_the_town_is_read_however_its_state_is_set_off(location):
+    assert assess_us_location({"location": location}).status == LOCATION_US

@@ -161,7 +161,8 @@
   place beside a dash or bracket, or "+N more" stays ambiguous.
   A place listed in the location field (US state name, listed city, or a code
   no country shares; "City, ST" within a foreign comma run) keeps the posting,
-  unless only the description is foreign and it says this role is abroad.
+  unless it sits beside a bare country it may belong to, or only the
+  description is foreign and it says this role is abroad.
   `Malta, NY` is the town.
 - Role rules prioritize title/core duties over incidental keywords. Technical
   AI integration, digital solutions, quant, product, and umbrella programs

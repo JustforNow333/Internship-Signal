@@ -10,7 +10,13 @@ from sqlalchemy import select
 
 from app.hosted import location_backfill
 from app.hosted.data_cleanup import Refused
-from app.hosted.models import HostedJob, HostedNotificationItem, User, UserJobMatch
+from app.hosted.models import (
+    HostedJob,
+    HostedNotificationItem,
+    User,
+    UserJobMatch,
+    UserPreference,
+)
 from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixtures
     catalog,
     clean_match_database,
@@ -211,3 +217,41 @@ def test_a_match_it_reactivated_is_recorded_and_taken_back(hosted, catalog, monk
     assert manifest["matches_by_account"] == [1]
     location_backfill.undo(services.database, manifest, apply=True, now=clock())
     assert counts(services) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("location", "description"),
+    [
+        ("Malta - NY", ""),
+        ("Essex Junction", "This role is based at our Malta, NY campus."),
+    ],
+    ids=["dash", "description"],
+)
+def test_every_way_of_naming_the_town_is_selected(hosted, catalog, location, description) -> None:
+    services, clock = healthy(hosted)
+    with services.database.session_factory.begin() as db:
+        job_id = create_job(db, clock, watcher_job_id="town", location=location)
+        db.get(HostedJob, job_id).description = description
+
+    assert report(services, clock)["ids"] == [str(job_id)]
+
+
+def test_a_match_it_retired_is_recorded_and_put_back(hosted, catalog, monkeypatch) -> None:
+    services, clock = stored_hidden(hosted, catalog, monkeypatch)
+    with services.database.session_factory.begin() as db:
+        db.add(
+            UserJobMatch(
+                user_id=db.scalar(select(User.id)), job_id=db.scalar(select(HostedJob.id)),
+                match_reasons=[], matched_at=clock(), last_matched_at=clock(),
+            )
+        )
+        # Chosen since, and never reconciled: the run's reconciliation retires it.
+        db.scalar(select(UserPreference)).career_levels = ["new_grad_junior"]
+    clock.advance(hours=1)
+
+    manifest = json.loads(json.dumps(apply(services, clock)))
+
+    assert counts(services) == (0, 0)
+    assert len(manifest["retired_ids"]) == 1
+    location_backfill.undo(services.database, manifest, apply=True, now=clock())
+    assert counts(services) == (1, 0)

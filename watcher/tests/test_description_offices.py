@@ -56,3 +56,20 @@ def test_a_us_work_requirement_is_no_reason_to_hide_it():
     }
 
     assert assess_us_location(job).status != OUTSIDE_US
+
+
+# Found by review: the pronoun "us" and a city shared with a foreign country
+# are not evidence that the role is in the United States.
+@pytest.mark.parametrize(
+    ("location", "sentence"),
+    [
+        ("Sunnyvale, CA", "You must be eligible to work in Canada to join us."),
+        ("Seattle", "You must be authorized to work in Canada without sponsorship from us."),
+        ("San Jose", "This position is located in our San Jose, Costa Rica office."),
+        ("Durham", "This role is based in Durham, United Kingdom."),
+    ],
+)
+def test_a_pronoun_or_a_namesake_does_not_bring_a_role_home(location, sentence):
+    job = {"location": location, "description": sentence}
+
+    assert assess_us_location(job).status == OUTSIDE_US

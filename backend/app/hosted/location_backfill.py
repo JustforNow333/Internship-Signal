@@ -14,7 +14,9 @@ made. It queues and sends nothing.
 ``--apply`` changes exactly the postings the saved report lists, or nothing. Keep
 the JSON it prints, written before the change is committed: ``--undo`` retires
 the matches it added or reactivated, unless the user has since saved, applied or
-dismissed them, and removes the marks it made. ``-`` reads the file from standard input.
+dismissed them, puts back any it retired, and removes the marks it made. Run it
+once, right after the change: it selects by the rule, so a later run would also
+mark postings stored since. ``-`` reads the file from standard input.
 """
 
 from __future__ import annotations
@@ -94,7 +96,9 @@ def backfill(
         if _items(db) != queued_before:
             raise Refused("the run would have queued an alert")
         added = list(outcome.created_match_ids)
-        reactivated = sorted(set(retired) - set(_retired(db, ids)), key=str)
+        now_retired = set(_retired(db, ids))
+        reactivated = sorted(set(retired) - now_retired, key=str)
+        newly_retired = sorted(now_retired - set(retired), key=str)
         result: dict[str, object] = {
             "kind": KIND,
             "applied": apply,
@@ -103,7 +107,7 @@ def backfill(
             "ids": [str(i) for i in ids],
             "to_mark": len(marked),
             "matches_to_add": len(added),
-            "matches_to_retire": outcome.deactivated,
+            "matches_to_retire": len(newly_retired),
             "matches_to_reactivate": len(reactivated),
             "matches_by_account": _by_account(db, added + reactivated),
             "alerts_withheld": withheld,
@@ -112,6 +116,7 @@ def backfill(
             result["marked_ids"] = [str(i) for i in marked]
             result["match_ids"] = [str(i) for i in added]
             result["reactivated_ids"] = [str(i) for i in reactivated]
+            result["retired_ids"] = [str(i) for i in newly_retired]
             if emit:
                 emit(result)
             db.commit()
@@ -132,7 +137,8 @@ def undo(
     stamp = _time(manifest.get("stamp"), "manifest stamp")
     matches = _ids(manifest.get("match_ids")) + _ids(manifest.get("reactivated_ids"))
     marked = _ids(manifest.get("marked_ids"))
-    result = {"kind": f"undo-{KIND}", "applied": apply, "matches": 0, "history": 0}
+    retired = _ids(manifest.get("retired_ids"))
+    result = {"kind": f"undo-{KIND}", "applied": apply, "matches": 0, "history": 0, "restored": 0}
     with database.session_factory() as db:
         _begin(db, apply)
         for name, ids, model, still, values in (
@@ -149,6 +155,13 @@ def undo(
                     UserJobMatch.dismissed_at.is_(None),
                 ),
                 {"no_longer_matches_at": now, "updated_at": now},
+            ),
+            (
+                "restored",
+                retired,
+                UserJobMatch,
+                (UserJobMatch.no_longer_matches_at == stamp,),
+                {"no_longer_matches_at": None, "updated_at": now},
             ),
             (
                 "history",
