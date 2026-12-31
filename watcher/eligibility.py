@@ -712,12 +712,13 @@ def assess_us_location(job: Mapping[str, object]) -> LocationDecision:
         from_location = any(
             match.source != _DESCRIPTION_SOURCE for match in foreign_matches
         )
-        if from_location and not structured and (place := _listed_us_place(job.get("location"))):
+        place = "" if structured else _listed_us_place(job.get("location"))
+        if place and (from_location or not _places_the_role_abroad(job.get("description"))):
             return LocationDecision(
                 LOCATION_US,
                 None,
                 f'A United States place is listed ("{place[:140]}"); '
-                "other non-U.S. places do not override it.",
+                "other non-U.S. evidence does not override it.",
             )
         detail = _format_evidence_match(foreign_matches[0])
         return LocationDecision(
@@ -781,6 +782,12 @@ def primary_location_abroad(location: object, application_url: object) -> str:
 _ROLE_SENTENCE_RE = re.compile(
     r"\b(?:role|position|job|internship|intern|opportunity|you will|you ll)\b"
     r"|^(?:based|located) in\b|^(?:job |work |primary )?locations?\b"
+)
+# This very role's place, or the right to work it requires.
+_ROLE_IS_BASED_RE = re.compile(
+    r"\bthis (?:position|role|job|internship) (?:is|will be) (?:primarily )?"
+    r"(?:based|located) (?:in|at|out of)\b"
+    r"|\byou must (?:be )?(?:permitted|authori[sz]ed|eligible) to work in\b"
 )
 _DENIED_US_RE = re.compile(
     r"\b(?:not|no|outside|except|excluding)\b(?: [a-z0-9]+){0,5}? (?:usa|u s a|united states)\b"
@@ -872,6 +879,25 @@ def _names_a_foreign_place(place: str) -> bool:
     return _contains_foreign_location(_normalize_location_text(place)) or any(
         _is_foreign_city(part) for part in _CITY_PART_SPLIT_RE.split(place)
     )
+
+
+def _places_the_role_abroad(description: object) -> bool:
+    """Whether a sentence says this very role is based somewhere else.
+
+    Other offices, teams, salary notes and export rules say nothing about where
+    the role is; "This position is based in Taiwan" does, and so does "You must
+    be permitted to work in Ireland".
+    """
+
+    for sentence in _DESCRIPTION_SPLIT_RE.split(str(description or "")):
+        words = _normalize_location_text(sentence)
+        if (
+            _ROLE_IS_BASED_RE.search(words)
+            and _contains_foreign_location(words)
+            and not _contains_alias(words, _US_COUNTRY_ALIASES | _US_STATE_NAMES | _US_CITIES)
+        ):
+            return True
+    return False
 
 
 def determine_watcher_eligibility(
