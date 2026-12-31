@@ -61,6 +61,15 @@ describe("the support footer", () => {
     expect(within(footer()).getByRole("link", { name: SUPPORT })).toBeInTheDocument();
   });
 
+  it("is shown when setup cannot load", async () => {
+    const client = createMockHostedApi({ fixtures: newAccountFixtures() });
+    vi.spyOn(client, "listCompanies").mockRejectedValue(new Error("offline"));
+    render(<App initialPath="/onboarding" client={client} />);
+    await screen.findByRole("heading", { name: "We couldn’t load this page" });
+
+    expect(within(footer()).getByRole("link", { name: SUPPORT })).toBeInTheDocument();
+  });
+
   it("is left out when no address is configured", () => {
     vi.stubEnv("VITE_CONTACT_EMAIL", "");
     render(shell());

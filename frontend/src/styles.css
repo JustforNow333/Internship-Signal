@@ -744,7 +744,7 @@ button.danger:hover { background: #9f3021; color: white; }
 .spinner { display: block; width: 30px; height: 30px; margin: auto; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .state-glyph { display: grid; width: 36px; height: 36px; margin: auto; place-items: center; border-radius: 50%; background: var(--sig-low-wash); color: var(--sig-low); font-weight: 800; }
-.standalone-state { min-height: 100vh; display: grid; place-items: center; background: var(--paper); }
+.standalone-state { min-height: 100vh; display: grid; place-items: center; align-content: center; background: var(--paper); }
 .empty-card { padding: 28px; border: 1px dashed var(--line-strong); border-radius: var(--r-md); background: rgba(251,252,251,.7); text-align: center; }
 .empty-card > span { color: var(--line-strong); font-size: 28px; }
 .empty-card h3 { margin: 6px 0 3px; }
@@ -974,8 +974,8 @@ button.danger:hover { background: #9f3021; color: white; }
   .catalog-toolbar { align-items: stretch; flex-direction: column; }
   .search-field { min-width: 0; width: 100%; }
   .clear-search { min-width: 40px; min-height: 40px; }
-  /* While a name is being typed, results sit right under the box. No filter is set then. */
-  .onboarding-card .company-catalog.searching .company-filters { display: none; }
+  /* While a name is being typed, the unused filters fold away so results sit near the box. The count stays. */
+  .onboarding-card .company-catalog.searching .company-filters .field { display: none; }
   .confirmation-card { padding: 38px 22px; }
   .confirmation-summary { flex-direction: column; }
   .app-header { position: static; }
