@@ -917,6 +917,15 @@ button.danger:hover { background: #9f3021; color: white; }
 .feedback-modal textarea { width: 100%; resize: vertical; font: inherit; }
 .feedback-attach { display: flex; align-items: flex-start; gap: 8px; color: var(--ink-soft); font-size: 12.5px; }
 .app-feedback { margin-top: 28px; text-align: center; font-size: 12.5px; }
+.support-footer { display: grid; justify-items: center; gap: 2px; margin: 22px auto 0; padding: 0 12px; color: var(--ink-faint); font-size: 12.5px; text-align: center; }
+.support-footer p, .feedback-direct p { margin: 0; }
+.support-address { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 14px; }
+.support-address a { display: inline-flex; min-height: 32px; align-items: center; color: var(--accent-ink); overflow-wrap: anywhere; }
+.support-address button { min-height: 32px; font-size: inherit; }
+.support-result { flex-basis: 100%; }
+.feedback-direct { margin: 0 0 14px; color: var(--ink-soft); font-size: 12.5px; }
+.feedback-direct .support-address { justify-content: flex-start; }
+.public-page > .support-footer { padding-bottom: 22px; }
 .drawer-report { padding: 14px 27px; font-size: 12.5px; }
 .modal-heading { display: flex; justify-content: space-between; gap: 20px; }
 .icon-button { border: 0; background: transparent; font-size: 22px; }

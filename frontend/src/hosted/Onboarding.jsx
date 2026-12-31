@@ -16,6 +16,7 @@ import { clearDraft, storedDraft, storeDraft } from "./onboardingDraft.js";
 import RolePicker, { NO_TAXONOMY, selectedTrackIds } from "./RolePicker.jsx";
 import { alertFrequencyLabel, Brand, Toggle } from "./ui.jsx";
 import { recentOpeningsDescription, toggleSelection } from "./utils.js";
+import { SupportFooter } from "./Support.jsx";
 
 function Progress({ step }) {
   const labels = ["Career stages", "Roles", "Companies", "Alerts"];
@@ -757,6 +758,7 @@ export default function Onboarding({
         )}
           </>
         )}
+        <SupportFooter />
       </main>
     </div>
   );

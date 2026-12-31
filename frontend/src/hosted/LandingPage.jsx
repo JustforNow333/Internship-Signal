@@ -1,4 +1,5 @@
 import { Brand, RouteLink } from "./ui.jsx";
+import { SupportFooter } from "./Support.jsx";
 
 function AlertExample() {
   return (
@@ -198,6 +199,7 @@ export default function LandingPage({ navigate }) {
         </section>
       </main>
 
+      <SupportFooter />
       <footer className="public-footer">
         <Brand navigate={navigate} compact />
         <p>Early signals for new internship and new-grad openings.</p>
