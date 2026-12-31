@@ -418,6 +418,16 @@ _US_NAMESAKE_STATES = {
     "rotterdam": re.compile(r"\bNY\b|(?i:\bnew york\b)"),
     "toronto": re.compile(r"\b(?:IA|KS|OH|SD)\b|(?i:\b(?:iowa|kansas|ohio|south dakota)\b)"),
 }
+# Places a line lists apart from each other. A comma is not one of these: it also
+# joins a city to its region.
+_PLACE_SPLIT_RE = re.compile(
+    r"[;|/\u2022]|(?<![,\s])\s+(?:OR|or)\s+|&|\+(?!\s*\d)|\s+(?i:and)\s+"
+)
+# US cities that no "City, Country" line could be placing abroad.
+_UNMISTAKABLE_US_CITIES = frozenset({"new york", "new york city", "nyc", "san francisco"})
+# A US town that shares a country's name, seen on stored postings. The state must
+# follow: "Malta" alone is the country.
+_NAMESAKE_TOWN_RE = re.compile(r"(?i)\bmalta,\s*(?:ny|new york)\b")
 _US_STATE_CODES = frozenset(
     """
 AK AL AR AZ CA CO CT DC DE FL GA HI IA ID IL IN KS KY LA MA MD ME MI MN MO MS
@@ -636,6 +646,7 @@ _DESCRIPTION_LOCATION_CONTEXT_RE = re.compile(
 )
 _DESCRIPTION_SPLIT_RE = re.compile(r"[\n.!?;]+")
 _US_DESCRIPTION_ALIASES = _US_COUNTRY_ALIASES - {"us"}
+_DESCRIPTION_SOURCE = "description location context"
 
 
 @dataclass(frozen=True)
@@ -697,6 +708,17 @@ def assess_us_location(job: Mapping[str, object]) -> LocationDecision:
         if _names_only_foreign_places(fields):
             foreign_matches = [_EvidenceMatch(OUTSIDE_US, "location", ", ".join(fields))]
     if foreign_matches:
+        structured = any(item.structured_countries for item in evidence)
+        from_location = any(
+            match.source != _DESCRIPTION_SOURCE for match in foreign_matches
+        )
+        if from_location and not structured and (place := _listed_us_place(job.get("location"))):
+            return LocationDecision(
+                LOCATION_US,
+                None,
+                f'A United States place is listed ("{place[:140]}"); '
+                "other non-U.S. places do not override it.",
+            )
         detail = _format_evidence_match(foreign_matches[0])
         return LocationDecision(
             OUTSIDE_US,
@@ -816,6 +838,40 @@ def _names_us_city_or_state(location: object) -> bool:
         if codes.intersection(segments) and not any(_is_foreign_city(part) for part in parts):
             return True
     return False
+
+
+def _listed_us_place(location: object) -> str:
+    """The first place in a location line that is credibly in the United States.
+
+    Each place is judged on its own, so a foreign one beside it proves nothing
+    about it. Within a comma run that also names somewhere abroad, only a listed
+    US city before its state, or a city no country could claim, counts.
+    """
+
+    if not isinstance(location, str):
+        return ""
+    for place in _PLACE_SPLIT_RE.split(location):
+        if not _names_a_foreign_place(place):
+            if _names_us_city_or_state(place):
+                return place.strip()
+            continue
+        entries = [entry.strip() for entry in place.split(",")]
+        for entry, following in zip(entries, [*entries[1:], ""]):
+            name = _normalize_location_text(entry)
+            if name in _UNMISTAKABLE_US_CITIES:
+                return entry
+            if name in _US_CITIES and (
+                following in _US_STATE_CODES
+                or _normalize_location_text(following) in _US_STATE_NAMES
+            ):
+                return f"{entry}, {following}"
+    return ""
+
+
+def _names_a_foreign_place(place: str) -> bool:
+    return _contains_foreign_location(_normalize_location_text(place)) or any(
+        _is_foreign_city(part) for part in _CITY_PART_SPLIT_RE.split(place)
+    )
 
 
 def determine_watcher_eligibility(
@@ -1111,7 +1167,7 @@ def _description_location_evidence(value: object) -> list[_LocationEvidence]:
             continue
         evidence.append(
             _LocationEvidence(
-                source="description location context",
+                source=_DESCRIPTION_SOURCE,
                 text_values=(segment.strip(),),
                 allow_bare_us=False,
             )
@@ -1153,6 +1209,9 @@ def _text_location_status(value: object, *, allow_bare_us: bool) -> str | None:
     normalized = _normalize_location_text(value)
     us_aliases = _US_COUNTRY_ALIASES if allow_bare_us else _US_DESCRIPTION_ALIASES
     if _contains_alias(normalized, us_aliases | _US_TERRITORY_ALIASES):
+        return LOCATION_US
+    # Only in a location field: a description may name the town as a head office.
+    if allow_bare_us and _NAMESAKE_TOWN_RE.search(str(value or "")):
         return LOCATION_US
     prefix_match = re.match(r"^\s*([A-Za-z]{3})\s*(?:[-\u2013\u2014|:/])", str(value or ""))
     if prefix_match:
@@ -1245,7 +1304,7 @@ def _is_neutral_location_part(part: str) -> bool:
 def _format_evidence_match(match: _EvidenceMatch) -> str:
     value = re.sub(r"\s+", " ", match.value).strip()
     if len(value) > 140:
-        if match.source == "description location context":
+        if match.source == _DESCRIPTION_SOURCE:
             value = "..." + value[-137:].lstrip()
         else:
             value = value[:137].rstrip() + "..."
@@ -1271,8 +1330,9 @@ def _structured_country_status(value: object) -> str | None:
 
 
 def _contains_foreign_location(normalized: str) -> bool:
-    # "New Mexico" without explicit country text is deliberately ambiguous.
-    without_us_state = re.sub(r"\bnew mexico\b", " ", normalized)
+    # "New Mexico" without explicit country text is deliberately ambiguous, and
+    # "Malta, NY" is a town in New York.
+    without_us_state = re.sub(r"\b(?:new mexico|malta (?:ny|new york))\b", " ", normalized)
     return _contains_alias(
         without_us_state,
         _FOREIGN_COUNTRY_ALIASES | _FOREIGN_REGION_ALIASES,
