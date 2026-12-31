@@ -170,6 +170,8 @@
   refused for an unsupported one returns to the company list.
 - `WATCHLIST_LIMIT` (200) matches `WatchlistUpdate`; every way of adding must
   respect it before a request is sent.
+- At 760px and below, setup's company step shows the search and list above the
+  suggestions; wider screens keep suggestions first.
 
 ## Required every prompt
 
@@ -823,6 +825,8 @@ git status --short --ignored
   and emails only with `--deliver email`. Email and heartbeat need approval.
 - The monitor claims recovery only for what it saw recover: not for regrouped,
   unchecked or suspended sources. Undelivered problems stay owed.
+- Student pages show the support address (`VITE_CONTACT_EMAIL`) without
+  needing an email app (`hosted/Support.jsx`); feedback stays a `mailto` draft.
 - `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any
   change to what is stored, who processes it or how long it is kept.
 - Printing is not telling: what was only logged is still emailed when email is

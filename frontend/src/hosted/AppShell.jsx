@@ -1,4 +1,5 @@
 import { FeedbackButton } from "./Feedback.jsx";
+import { SupportFooter } from "./Support.jsx";
 import { Brand, RouteLink } from "./ui.jsx";
 
 const NAV_ITEMS = [
@@ -71,6 +72,7 @@ export default function AppShell({
         )}
         {children}
         <FeedbackButton wrapperClassName="app-feedback">Send feedback</FeedbackButton>
+        <SupportFooter />
       </main>
       <nav className="mobile-nav" aria-label="Mobile application navigation">
         {NAV_ITEMS.map((item) => (

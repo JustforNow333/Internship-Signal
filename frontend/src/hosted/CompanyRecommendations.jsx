@@ -78,7 +78,7 @@ export default function CompanyRecommendations({
   if (resource.status === "error")
     return (
       <p className="suggestions-status">
-        Suggestions are unavailable right now. You can still search below.
+        Suggestions are unavailable right now. You can still search the company list.
       </p>
     );
   if (!resource.groups.length) return null;
@@ -131,7 +131,7 @@ export default function CompanyRecommendations({
             {!group.companies.length && (
               <p>
                 We have no recent opening like this to point you to right now.
-                Follow employers below and new ones will show in your matches.
+                Follow employers from the list and new ones will show in your matches.
               </p>
             )}
             <ul>

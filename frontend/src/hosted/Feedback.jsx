@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { SupportAddress } from "./Support.jsx";
 
 // Feedback is an email the student sends from their own mail program.
 // FindSooner stores nothing and sends nothing. Without a contact address the
@@ -132,6 +133,10 @@ export function FeedbackDialog({
             email app, which you can read and edit before sending. We get your
             email address and whatever the message contains.
           </p>
+          <div className="feedback-direct">
+            <p>Or write to us yourself:</p>
+            <SupportAddress address={contact} />
+          </div>
           <label className="field">
             <span>What is it about?</span>
             <select

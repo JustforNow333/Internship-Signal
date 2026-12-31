@@ -442,8 +442,11 @@
   `Origin`.
 - The hosted frontend keeps no account state after sign-out or an account
   change (`forgetAccount`); emailed link tokens leave the address bar.
+- On phones (760px and below) setup puts company search above the suggestions.
 - The frontend web server does not log request addresses (emailed links carry
   one-time tokens).
+- Student pages show the support address (`VITE_CONTACT_EMAIL`) without
+  needing an email app (`hosted/Support.jsx`); feedback stays a `mailto` draft.
 - `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any
   change to what is stored, who processes it or how long it is kept.
 - A non-superuser application role is available (`app.hosted.app_role`);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import CompanyCatalog from "./CompanyCatalog.jsx";
 import { WATCHLIST_LIMIT } from "./CompanyFilters.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
@@ -16,6 +16,7 @@ import { clearDraft, storedDraft, storeDraft } from "./onboardingDraft.js";
 import RolePicker, { NO_TAXONOMY, selectedTrackIds } from "./RolePicker.jsx";
 import { alertFrequencyLabel, Brand, Toggle } from "./ui.jsx";
 import { recentOpeningsDescription, toggleSelection } from "./utils.js";
+import { SupportFooter } from "./Support.jsx";
 
 function Progress({ step }) {
   const labels = ["Career stages", "Roles", "Companies", "Alerts"];
@@ -177,6 +178,21 @@ function RolesStep({ taxonomy, roles, setRoles, onBack, onNext }) {
   );
 }
 
+// The app's phone breakpoint (styles.css).
+const PHONE_SCREEN = "(max-width: 760px)";
+
+function usePhoneScreen() {
+  const [phone, setPhone] = useState(() => window.matchMedia?.(PHONE_SCREEN).matches ?? false);
+  useEffect(() => {
+    const query = window.matchMedia?.(PHONE_SCREEN);
+    if (!query) return undefined;
+    const update = () => setPhone(query.matches);
+    query.addEventListener?.("change", update);
+    return () => query.removeEventListener?.("change", update);
+  }, []);
+  return phone;
+}
+
 function CompaniesStep({
   companies,
   companyIds,
@@ -196,10 +212,35 @@ function CompaniesStep({
     const next = [...new Set([...companyIds, ...ids])];
     if (next.length <= WATCHLIST_LIMIT) setCompanyIds(next);
   };
+  const phone = usePhoneScreen();
   let status = `${companyIds.length} ${companyIds.length === 1 ? "company" : "companies"} will be watched`;
   if (!companyIds.length) status = "Add at least one company to continue";
   if (room < 0)
     status = `A watchlist holds up to ${WATCHLIST_LIMIT} companies. Remove ${-room} to continue.`;
+  // A phone shows one column, where a long suggestion list would push the
+  // search far down, so the search comes first there. Keyed, so that turning
+  // the screen moves both without resetting them.
+  const suggestions = suggest && (
+    <CompanyRecommendations
+      key="suggestions"
+      load={suggest}
+      requestKey={suggestKey}
+      selectedIds={companyIds}
+      room={room}
+      onToggle={toggle}
+      onSelectMany={selectMany}
+    />
+  );
+  const catalog = (
+    <CompanyCatalog
+      key="catalog"
+      companies={companies}
+      selectedIds={companyIds}
+      onToggle={toggle}
+      onSelectMany={selectMany}
+      taxonomy={taxonomy}
+    />
+  );
   return (
     <section
       className="onboarding-card wide"
@@ -213,23 +254,7 @@ function CompaniesStep({
           watchlist—add only the employers you care about.
         </p>
       </div>
-      {suggest && (
-        <CompanyRecommendations
-          load={suggest}
-          requestKey={suggestKey}
-          selectedIds={companyIds}
-          room={room}
-          onToggle={toggle}
-          onSelectMany={selectMany}
-        />
-      )}
-      <CompanyCatalog
-        companies={companies}
-        selectedIds={companyIds}
-        onToggle={toggle}
-        onSelectMany={selectMany}
-        taxonomy={taxonomy}
-      />
+      {phone ? [catalog, suggestions] : [suggestions, catalog]}
       <div className="onboarding-actions">
         <button className="ghost-back" onClick={onBack}>
           ← Back
@@ -594,6 +619,12 @@ export default function Onboarding({
     ...stored?.preferences,
     ...draft?.preferences,
   });
+  // A step would otherwise keep the last one's scroll position, which on a
+  // phone can be far below what the step starts with.
+  const phone = usePhoneScreen();
+  useLayoutEffect(() => {
+    if (phone) window.scrollTo?.(0, 0);
+  }, [step]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -733,6 +764,7 @@ export default function Onboarding({
         )}
           </>
         )}
+        <SupportFooter />
       </main>
     </div>
   );

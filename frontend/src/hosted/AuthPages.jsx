@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Brand, RouteLink, SuccessNotice } from "./ui.jsx";
+import { SupportFooter } from "./Support.jsx";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -30,6 +31,7 @@ function AuthLayout({
           <span aria-hidden="true">◈</span> Your watchlist is private to your
           account.
         </p>
+        <SupportFooter />
       </main>
     </div>
   );

@@ -12,6 +12,7 @@ import {
 import DashboardPage from "./hosted/DashboardPage.jsx";
 import LandingPage from "./hosted/LandingPage.jsx";
 import PrivacyPage from "./hosted/PrivacyPage.jsx";
+import { SupportFooter } from "./hosted/Support.jsx";
 import MatchesPage from "./hosted/MatchesPage.jsx";
 import Onboarding from "./hosted/Onboarding.jsx";
 import { NO_TAXONOMY } from "./hosted/RolePicker.jsx";
@@ -482,6 +483,7 @@ export default function App({ client = hostedApi, initialPath }) {
             onRetry={loadOnboardingCompanies}
             loadingLabel="Preparing your watchlist setup"
           />
+          {status === "error" && <SupportFooter />}
         </div>
       );
     return (
