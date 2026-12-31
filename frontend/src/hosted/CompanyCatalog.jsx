@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import EmptyState from "../components/EmptyState.jsx";
 import {
   CompanyFilterSelects,
@@ -19,10 +20,16 @@ export default function CompanyCatalog({
   const filters = useCompanyFilters(companies, taxonomy);
   const { query, setQuery, visible } = filters;
   const room = WATCHLIST_LIMIT - selectedIds.length;
+  const searchRef = useRef(null);
+  // Ready for the next name: a phone keeps its keyboard up.
+  const clearSearch = () => {
+    setQuery("");
+    searchRef.current?.focus({ preventScroll: true });
+  };
 
   return (
     <section
-      className="company-catalog"
+      className={`company-catalog${query && !filters.narrowed ? " searching" : ""}`}
       aria-labelledby="company-catalog-title"
     >
       <div className="catalog-toolbar">
@@ -37,6 +44,7 @@ export default function CompanyCatalog({
           <span className="sr-only">Search supported companies</span>
           <span aria-hidden="true">⌕</span>
           <input
+            ref={searchRef}
             type="search"
             placeholder="Search supported companies"
             value={query}
@@ -47,7 +55,7 @@ export default function CompanyCatalog({
               type="button"
               className="clear-search"
               aria-label="Clear company search"
-              onClick={() => setQuery("")}
+              onClick={clearSearch}
             >
               ×
             </button>

@@ -442,6 +442,7 @@
   `Origin`.
 - The hosted frontend keeps no account state after sign-out or an account
   change (`forgetAccount`); emailed link tokens leave the address bar.
+- On phones (760px and below) setup puts company search above the suggestions.
 - The frontend web server does not log request addresses (emailed links carry
   one-time tokens).
 - `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any

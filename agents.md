@@ -170,6 +170,8 @@
   refused for an unsupported one returns to the company list.
 - `WATCHLIST_LIMIT` (200) matches `WatchlistUpdate`; every way of adding must
   respect it before a request is sent.
+- At 760px and below, setup's company step shows the search and list above the
+  suggestions; wider screens keep suggestions first.
 
 ## Required every prompt
 
