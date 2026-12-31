@@ -14,6 +14,9 @@
   is confirmed (`location_holds`). Delivery never withdraws a queued alert for
   this. The monitor skips
   exactly the held matches (`location_held_at`).
+- After a location rule change, run `location_backfill` with collection paused:
+  postings it newly shows are marked history, never announced. Report-only
+  unless `--apply --reviewed`; keep the manifest for `--undo`.
 - `data_cleanup` is manual and report-only unless given `--apply --reviewed`.
   Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed
@@ -479,8 +482,12 @@ into a general utility module.
   cities (and qualifiers that cannot be a US place) is `outside_us`; any
   unrecognised part, including a US state code, leaves it ambiguous. So do a
   state beside a ZIP code, a US place set off by a dash or brackets, and an
-  uncounted place ("+2 more"). Location eligibility must not change backend fit
-  scores, actions, or roles.
+  uncounted place ("+2 more").
+  A place listed in the location field counts on its own: a foreign one beside
+  it, or another office in the description, does not hide it. A description
+  saying this role is based, or needs work rights, abroad still does when the
+  location line itself names nowhere foreign. `Malta, NY` is the town.
+  Location eligibility must not change backend fit scores, actions, or roles.
 - Graduate/advanced-degree internships are excluded from digests with
   `watcher_eligible=false` and `fit_score=0`.
 - Role classification prioritizes title and core duties over incidental

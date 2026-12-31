@@ -31,6 +31,9 @@
   is confirmed (`location_holds`). Delivery never withdraws a queued alert for
   this. The monitor skips
   exactly the held matches (`location_held_at`).
+- After a location rule change, run `location_backfill` with collection paused:
+  postings it newly shows are marked history, never announced. Report-only
+  unless `--apply --reviewed`; keep the manifest for `--undo`.
 - `data_cleanup` is manual and report-only unless given `--apply --reviewed`.
   Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed
@@ -156,6 +159,11 @@
   state abbreviations or alter scores/ranking. Exception: a location made only
   of listed foreign cities is `outside_us`; any unknown part, state-and-ZIP, US
   place beside a dash or bracket, or "+N more" stays ambiguous.
+  A place listed in the location field (US state name, listed city, or a code
+  no country shares; "City, ST" within a foreign comma run) keeps the posting,
+  unless it sits beside a bare country it may belong to, or only the
+  description is foreign and it says this role is abroad.
+  `Malta, NY` is the town.
 - Role rules prioritize title/core duties over incidental keywords. Technical
   AI integration, digital solutions, quant, product, and umbrella programs
   require explicit central technical evidence; physical engineering, consumer
