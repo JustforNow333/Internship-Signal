@@ -255,3 +255,12 @@ def test_a_match_it_retired_is_recorded_and_put_back(hosted, catalog, monkeypatc
     assert len(manifest["retired_ids"]) == 1
     location_backfill.undo(services.database, manifest, apply=True, now=clock())
     assert counts(services) == (1, 0)
+
+
+def test_a_head_office_mention_that_never_hid_a_posting_selects_nothing(hosted, catalog) -> None:
+    services, clock = healthy(hosted)
+    with services.database.session_factory.begin() as db:
+        job_id = create_job(db, clock, watcher_job_id="hq", location="Essex Junction")
+        db.get(HostedJob, job_id).description = "Our company was founded in Malta, NY."
+
+    assert report(services, clock)["ids"] == []

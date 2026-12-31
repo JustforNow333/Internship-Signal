@@ -792,6 +792,8 @@ _ROLE_IS_BASED_RE = re.compile(
     r"|\byou must (?:be )?(?:permitted|authori[sz]ed|eligible) to work in\b"
 )
 _US_IN_SENTENCE_RE = re.compile(r"\b(?:US|USA|U\.S\.(?:A\.)?|(?i:united states))(?![A-Za-z])")
+_DENIED_US_CODE_RE = re.compile(r"\b(?i:not|no|outside|except|excluding)\b[^.;]{0,40}?\bUS\b")
+_PHRASE_SPLIT_RE = re.compile(r";|\s+(?i:and|or)\s+")
 _DENIED_US_RE = re.compile(
     r"\b(?:not|no|outside|except|excluding)\b(?: [a-z0-9]+){0,5}? (?:usa|u s a|united states)\b"
 )
@@ -856,7 +858,7 @@ def _listed_us_place(location: object) -> str:
     Each place is judged on its own, so a foreign one beside it proves nothing
     about it. A listed US city before its state always counts. So does anything
     else that names a US city or state, unless the place also names somewhere
-    abroad, or sits beside a bare country that may be its own ("San Jose; Costa
+    abroad, or the list has a bare country that may be its own ("San Jose; Costa
     Rica"). New York and San Francisco also stand for themselves as a whole place,
     or in a list of foreign cities.
     """
@@ -868,12 +870,17 @@ def _listed_us_place(location: object) -> str:
         for line in _PLACE_SPLIT_RE.split(location)
         for place in ([line] if "," in line else _PLACE_JOIN_RE.split(line))
     ]
-    countries = [_normalize_location_text(p) in _FOREIGN_COUNTRY_ALIASES for p in places]
-    for index, place in enumerate(places):
+    beside_a_country = any(
+        _normalize_location_text(p) in _FOREIGN_COUNTRY_ALIASES for p in places
+    )
+    for place in places:
         foreign = _names_a_foreign_place(place)
         entries = [entry.strip() for entry in place.split(",")]
         cities_abroad = sum(_is_foreign_city(entry) for entry in entries)
         for entry, following in zip(entries, [*entries[1:], ""]):
+            # "Toronto, Canada and San Francisco, CA" joins two addresses.
+            entry = _PLACE_JOIN_RE.split(entry)[-1].strip()
+            following = _PLACE_JOIN_RE.split(following)[0].strip()
             name = _normalize_location_text(entry)
             if name in _US_CITIES | _UNMISTAKABLE_US_CITIES and (
                 following in _US_STATE_CODES
@@ -884,9 +891,6 @@ def _listed_us_place(location: object) -> str:
                 cities_abroad >= 2 or (not foreign and len(entries) == 1)
             ):
                 return entry
-        beside_a_country = any(countries[max(index - 1, 0) : index]) or any(
-            countries[index + 1 : index + 2]
-        )
         if not foreign and not beside_a_country and _names_us_city_or_state(place):
             return place.strip()
     return ""
@@ -918,16 +922,20 @@ def _places_the_role_abroad(description: object) -> bool:
 
 
 def _sentence_names_the_us(sentence: str, words: str) -> bool:
-    """A US place in a sentence: not the pronoun "us", and not a city that a
-    foreign country claims in the next words ("San Jose, Costa Rica")."""
+    """A US place in a sentence that places the role: "US" itself (not the
+    pronoun, and not "not open to US applicants"), a state, New York or San
+    Francisco, or a listed city whose own phrase names no foreign country
+    ("San Jose, Costa Rica" does)."""
 
+    if _DENIED_US_RE.search(words) or _DENIED_US_CODE_RE.search(sentence):
+        return False
     if _US_IN_SENTENCE_RE.search(sentence):
         return True
-    padded = f" {words} "
-    countries = _alias_pattern(_FOREIGN_COUNTRY_ALIASES | _FOREIGN_REGION_ALIASES)
+    if _contains_alias(words, (_US_STATE_NAMES - {"georgia"}) | _UNMISTAKABLE_US_CITIES):
+        return True
     return any(
-        not countries.match(padded, found.end() - 1)
-        for found in _alias_pattern(_US_STATE_NAMES | _US_CITIES).finditer(padded)
+        _contains_alias(phrase, _US_CITIES) and not _contains_foreign_location(phrase)
+        for phrase in map(_normalize_location_text, _PHRASE_SPLIT_RE.split(sentence))
     )
 
 
@@ -942,9 +950,9 @@ def relies_on_listed_us_place(location: str, description: str) -> bool:
     # The town, which was read as the country wherever it was named.
     if _NAMESAKE_TOWN_RE.search(_normalize_location_text(location)):
         return True
-    return (
-        _NAMESAKE_TOWN_RE.search(_normalize_location_text(description)) is not None
-        and assess_us_location({"location": location}).status != LOCATION_US
+    return assess_us_location({"location": location}).status != LOCATION_US and any(
+        _NAMESAKE_TOWN_RE.search(words) and _DESCRIPTION_LOCATION_CONTEXT_RE.search(words)
+        for words in map(_normalize_location_text, _DESCRIPTION_SPLIT_RE.split(description))
     )
 
 

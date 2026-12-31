@@ -157,3 +157,28 @@ def test_a_us_place_beside_a_bare_country_still_counts(location):
 @pytest.mark.parametrize("location", ["Malta - NY", "Malta NY", "Malta (NY)"])
 def test_the_town_is_read_however_its_state_is_set_off(location):
     assert assess_us_location({"location": location}).status == LOCATION_US
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "New York, NY and Toronto, Canada",
+        "Toronto, Canada and San Francisco, CA",
+        "London, UK and New York, NY",
+        "Toronto, ON, Canada & Seattle, WA",
+    ],
+)
+def test_two_addresses_joined_by_a_word_are_two_places(location):
+    assert assess_us_location({"location": location}).status == LOCATION_US
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "Nieuwegein, UT; Utrecht, UT; Netherlands",
+        "Bhubaneswar, OR; Pune, MH; India",
+        "Segrate, MI; Rome, RM; Italy",
+    ],
+)
+def test_a_bare_country_anywhere_in_the_list_leaves_a_bare_code_unproven(location):
+    assert assess_us_location({"location": location}).status == OUTSIDE_US

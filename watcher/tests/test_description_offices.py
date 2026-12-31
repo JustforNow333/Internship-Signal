@@ -23,6 +23,8 @@ OTHER_OFFICES = [
     ("Boston", "You set the technical bar across our team in the US and India."),
     ("New York, NY", "This role is based in London or New York."),
     ("San Francisco, CA", "This role is based at any US hub and includes site visits in the UK."),
+    ("Seattle", "This role is based in London or Seattle."),
+    ("Austin, TX", "This position is based in Austin, Texas, and supports customers in Canada."),
     ("Sunnyvale, CA, Toronto, CAN", "This team works across our offices in Canada."),
 ]
 
@@ -67,6 +69,9 @@ def test_a_us_work_requirement_is_no_reason_to_hide_it():
         ("Seattle", "You must be authorized to work in Canada without sponsorship from us."),
         ("San Jose", "This position is located in our San Jose, Costa Rica office."),
         ("Durham", "This role is based in Durham, United Kingdom."),
+        ("San Jose", "This role is based in Costa Rica, San Jose."),
+        ("San Jose", "This role is based in San Jose, Heredia, Costa Rica."),
+        ("Sunnyvale, CA", "This role is based in Ireland and is not open to US applicants."),
     ],
 )
 def test_a_pronoun_or_a_namesake_does_not_bring_a_role_home(location, sentence):
