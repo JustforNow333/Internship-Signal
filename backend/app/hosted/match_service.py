@@ -25,6 +25,7 @@ from .matching import (
     evaluate_match,
     job_from_model,
     needs_job_description,
+    us_location_unconfirmed,
     preferences_from_model,
 )
 from .models import (
@@ -36,6 +37,7 @@ from .models import (
 )
 from .settings import catch_up_listed_days, kept_role_tracks, offered_role_tracks
 from .source_coverage import suspect_result
+from .source_recovery import is_history
 
 # Bounds the identifier lists sent in a single statement during large imports.
 CHUNK_SIZE = 500
@@ -52,6 +54,8 @@ STILL_LISTED_WITHIN = timedelta(hours=48)
 # may notify; a catch-up admission was merely discovered late.
 ADMISSION_NEW_OPENING = "new_opening"
 ADMISSION_CATCH_UP = "catch_up"
+# A new opening not announced only because no US place is confirmed yet.
+ADMISSION_LOCATION_HELD = "location_held"
 
 
 @dataclass(frozen=True)
@@ -70,6 +74,7 @@ class ReconciliationOutcome:
     refreshed: int = 0
     created_match_ids: tuple[uuid.UUID, ...] = ()
     new_opening_match_ids: tuple[uuid.UUID, ...] = ()
+    location_held_match_ids: tuple[uuid.UUID, ...] = ()
 
     def merged(self, other: ReconciliationOutcome) -> ReconciliationOutcome:
         return ReconciliationOutcome(
@@ -80,6 +85,9 @@ class ReconciliationOutcome:
             created_match_ids=self.created_match_ids + other.created_match_ids,
             new_opening_match_ids=(
                 self.new_opening_match_ids + other.new_opening_match_ids
+            ),
+            location_held_match_ids=(
+                self.location_held_match_ids + other.location_held_match_ids
             ),
         )
 
@@ -116,6 +124,7 @@ def admission_kind(
     now: datetime,
     role_ids: Collection[str] = (),
     listing_dropped: bool = False,
+    preferences: MatchPreferences | None = None,
 ) -> str | None:
     """Why an otherwise-matching job may become a *new* match row, if at all.
 
@@ -139,17 +148,26 @@ def admission_kind(
         return None
 
     watch_started = _aware(watch.created_at)
+    if is_history(job):
+        # A recovering board's backlog is new only to us: shown, never announced.
+        since_watch = ADMISSION_CATCH_UP
+    elif preferences is not None and us_location_unconfirmed(job, preferences):
+        # Only counted places, led from abroad: not yet a US opening. Shown, and
+        # announced only if a US place is confirmed (``location_holds``).
+        since_watch = ADMISSION_LOCATION_HELD
+    else:
+        since_watch = ADMISSION_NEW_OPENING
     if job.posting_date is not None:
         if job.posting_date >= watch_started.date():
             # Posted on or after the watch began: an ordinary new opening.
-            return ADMISSION_NEW_OPENING
+            return since_watch
     else:
         first_seen, backfill = job.first_seen_at, job.first_seen_in_backfill
         if job.role_id in role_ids and job.legacy_first_seen_at is not None:
             first_seen = job.legacy_first_seen_at
             backfill = job.legacy_first_seen_in_backfill
         if not backfill and _aware(first_seen) >= watch_started:
-            return ADMISSION_NEW_OPENING
+            return since_watch
 
     if not include_recent_openings:
         return None
@@ -367,6 +385,7 @@ def reconcile_user(
                         now=now,
                         role_ids=pure_preferences.role_ids,
                         listing_dropped=job_id in dropped,
+                        preferences=pure_preferences,
                     ),
                     now=now,
                 )
@@ -584,6 +603,7 @@ def _reconcile_job_chunk(
                     now=now,
                     role_ids=user_preferences.role_ids,
                     listing_dropped=job_id in dropped,
+                    preferences=user_preferences,
                 ),
                 now=now,
             )
@@ -670,6 +690,9 @@ def _apply(
                 created_match_ids=(inserted,),
                 new_opening_match_ids=(
                     (inserted,) if admission == ADMISSION_NEW_OPENING else ()
+                ),
+                location_held_match_ids=(
+                    (inserted,) if admission == ADMISSION_LOCATION_HELD else ()
                 ),
             )
         if existing.no_longer_matches_at is not None:

@@ -716,7 +716,9 @@ accurate, but creates no notification work at all, records
 `source_type = 'hosted_collection_backfill'`, and marks every job it inserts
 with `first_seen_in_backfill` so an undated posting never later looks newly
 posted. It is never inferred from dates, and it is reusable for any later
-controlled catalog expansion or reclassification. Because the backfill is
+controlled catalog expansion or reclassification. A dated posting a backfill
+stored more than seven days after its posting date is never announced later
+either. Because the backfill is
 silent for every job, an internship first detected during that one run reaches
 Matches without an email.
 
@@ -749,6 +751,87 @@ The run's `HOSTED-JOB-IMPORT-SKIPS` line reports `career_level_mid_level` and
 `career_level_unknown` counts. An operator snapshot replay accepts the same
 flag: `python -m app.hosted.import_snapshot --snapshot <file>
 --career-stage-backfill`.
+
+### Recovering boards
+
+A direct board with no believable whole reading in the last seven days, unless it
+has been delivering for longer than that without a seven-day gap, is a
+**baseline** (`app/hosted/source_recovery.py`); so is one a newly configured
+adapter reads. Its undated postings are stored like a backfill and never
+announced.
+
+A baseline posting whose age is over seven days when read is **history**. Age is
+the posting date, or for an undated posting the day it was first stored, counted
+in calendar days back from the UTC date of the collection; exactly seven days is
+still fresh. The import sets `hosted_jobs.recovery_history_at` (revision
+`20261230_0015`) on each, whether the row is new or already stored. History still
+matches and still appears on the dashboard, including for users with recent
+openings off when it was posted after their watch began; it is never a new
+opening, so no later collection, changed title or re-dated posting emails it. A
+quietly stored row whose date is learned later, over seven days before it was
+first stored, counts as history too. The requested recent-openings digest is not
+affected.
+
+A row's ID comes from company, title and city, so a retitled or moved posting
+can arrive as a new row. It inherits the mark when it has a history row's
+requisition number and either that address, or the same adapter, the same title
+or location, and a posting date over seven days back. An undated or freshly
+dated row at a new address is
+not recognized (stable identity is not enforced). A reused requisition number at
+the same address stays quiet, as an unchanged row would. The monitor's
+missing-alert check leaves history out.
+
+This needs the identity shadow, which records the history read here. If nothing
+at all was recorded for seven days (the collector was stopped), no board is
+judged. A board never read whole is a baseline for its first week of deliveries
+only; older postings it reaches after that are treated as on any healthy board.
+
+To roll the feature back, revert the code and keep the revision file: an image
+that predates the revision cannot run `alembic upgrade head` against it. The
+revision waits five seconds for its lock and then fails, leaving the old release
+running: pause collection while deploying it.
+
+### Listings that only count their locations
+
+Workday lists some postings as `2 Locations`; only the posting's detail names
+them, and detail requests are often refused or not made. Such a posting matches
+and is shown, marked "not confirmed". When its address
+(`/job/<place>/<title>`) names a first place that is clearly outside the United
+States (`watcher.eligibility.primary_location_abroad`) and the listing states no
+US location, it is not emailed to someone who asked for the United States, on
+import or in a recent-openings digest (`matching.us_location_unconfirmed`).
+
+What states a US location (`watcher.eligibility.us_location_stated`): the
+location rule's country evidence; a US city or state name; a state code that is
+not also a country code, `NH` or `WA`, beside no listed foreign city; a state
+code with a ZIP (not `DE`); and, only where the places settle nothing, a
+description sentence about the role that names the country and does not deny
+it. A place with a foreign country code (`San Francisco,CRI`) never counts.
+Company prose does not count. Eligibility itself is unchanged: none of this
+rejects a listing.
+Someone with no location preference, or one naming that place, is emailed as
+before. An alert already queued is sent: withdrawing it would be permanent, as
+a match has one alert item for life. Nothing extra is requested.
+
+**The one later chance** (`location_holds`, revision `20261230_0016`). A match
+whose alert was withheld only for this, from someone who would otherwise have
+been emailed, records `location_held_at`. The first import that changes its
+posting and finds explicit US evidence sets `location_confirmed_at` and decides
+once. The alert is queued when the match is still active and not saved, applied
+or dismissed; the account may be emailed now; the posting is at most seven days
+from its posting date or first discovery, whichever is earlier; and no other row
+for the opening (the same page however its link is decorated, or the same
+requisition number with the same title or place) already alerted them. It keeps
+the user's frequency. One left out of a
+digest follows in a digest, if recent openings are still on. Matches stored
+without the reason are never alerted late. A description that states the US can
+vanish when a later detail request is refused; the alert stays.
+
+The monitor's missing-alert check skips exactly the matches with
+`location_held_at`; the revision grants its role that column when the role
+exists. Places the location rule already reads as foreign (`China-Lake`, `Panama-City-Beach`) are
+held too. Many addresses that add a region or site to a foreign city
+(`Pune-Maharashtra`, `CA-ON-Toronto`, `Shanghai-Office`) are emailed, as before.
 
 ### Recent openings (`include_recent_openings`)
 
@@ -1496,6 +1579,51 @@ keeps its own delivery logs, including recipient addresses and subjects, under
 its retention settings. Application logs never contain account data, but the
 hosting platform's HTTP access logs record request paths and client IP
 addresses under the platform's log retention.
+
+## One-off data cleanups
+
+`python -m app.hosted.data_cleanup` (not scheduled, never run by a deploy):
+
+| Command | Changes | Leaves alone |
+| --- | --- | --- |
+| `foreign-matches` | retires active matches the location rule refuses as outside the US | saved, applied, dismissed |
+| `stale-postings --evidence FILE` | closes postings the employer is shown to have dropped and retires their untouched matches | saved, applied; seen again since; dismissed matches |
+| `restore --manifest FILE` | undoes one applied run where its stamp remains | anything changed since |
+
+Without `--apply` a command only reports, in a read-only transaction. `--apply`
+also needs `--reviewed` with that saved report, and changes exactly the records
+it lists or nothing: equal counts of different records are refused. It also
+refuses while an alert for any of them is queued or being sent. An alert in a
+failed or uncertain batch is neither: delivery never returns to it.
+
+Evidence is `{"gathered_at": ISO time, "job_ids": [...]}`, at most 24 hours old.
+List a posting only when its own public endpoint answers 404, or a **complete**
+read of the employer's current board lacks its number. A failed, challenged or
+partial read, an empty board and a job-list row prove nothing: that posting's
+availability is unknown and it stays.
+
+To run it:
+
+1. Take and verify a fresh backup. Pause collection
+   (`cronSchedule "0 0 1 6 *"`; never clear it). Leave delivery running, so that
+   queued alerts drain; a daily digest can take a day.
+2. Gather evidence, report, and save the report outside the container. Review
+   the count, `matches`, `skipped` and `pending_alerts`.
+3. Apply with `--reviewed`. A stale-posting report carries its evidence time, so
+   `--evidence` is not given again. Save the printed JSON outside the container;
+   it is the rollback manifest. It is written before the commit, and
+   `data_cleanup committed` on standard error confirms the change.
+4. Verify: `restore --manifest FILE` without `--apply` must report the
+   manifest's `count` (and `matches`), and a new dry run must report nothing.
+5. Resume collection.
+
+A manifest lost with a dropped connection is the reviewed report with
+`"applied": true` and `"stamp"` set to the `closed_at` (or, for matches,
+`no_longer_matches_at`) those records now share.
+
+To undo, run `restore --manifest FILE`, then again with `--apply`. A later
+import reopens a closed posting its source still lists, and a later
+reconciliation retires a restored match the rules still refuse.
 
 ## Offline snapshot import
 

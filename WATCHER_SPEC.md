@@ -420,7 +420,9 @@ domain `netflix.com`. The provider-specific adapter fixes page size at ten and
 requires a stable authoritative `count`, valid page arithmetic, nonrepeating
 pages, exact raw/unique identity counts, and a terminal empty page. Malformed
 records, retries recovered during the crawl, inconsistent totals, and safety
-cap exhaustion never produce a complete healthy result. The newer PCSX
+cap exhaustion never produce a complete healthy result. An identical posting
+repeated on a later page moved between requests: it is kept once and the read is
+incomplete. A differing copy, or a repeat within one page, fails. The newer PCSX
 contract is intentionally unsupported.
 
 ### Workday (`sources/workday.py`)

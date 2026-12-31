@@ -22,6 +22,7 @@ from watcher.health.state import direct_health_key
 
 from ..coverage_report import FAMILY_SIZE, standing_states
 from ..source_coverage import full_result
+from ..source_recovery import history_clause
 from ..models import (
     HostedJob,
     HostedJobImportRun,
@@ -661,6 +662,9 @@ def suppression(db: Session, now: datetime, _limits: Limits, _memory: dict) -> l
             UserPreference.updated_at <= UserJobMatch.matched_at,
             UserCompanyWatch.created_at < UserJobMatch.matched_at,
             posted,
+            ~history_clause(),
+            # Withheld for an unconfirmed US place: no alert is owed, then or later.
+            UserJobMatch.location_held_at.is_(None),
             HostedNotificationItem.id.is_(None),
         )
     )

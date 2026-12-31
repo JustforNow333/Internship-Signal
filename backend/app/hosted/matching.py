@@ -19,7 +19,13 @@ from internship_signal.domain.eligibility import (
     PHD_ONLY,
 )
 from internship_signal.domain.roles import current_tracks, taxonomy
-from watcher.eligibility import OUTSIDE_US, assess_us_location
+from watcher.eligibility import (
+    LOCATION_US,
+    OUTSIDE_US,
+    assess_us_location,
+    primary_location_abroad,
+    us_location_stated,
+)
 
 from .career_level import DEFAULT_CAREER_LEVELS, INTERNSHIP
 
@@ -498,6 +504,27 @@ def job_from_model(job: object, *, include_description: bool = True) -> MatchJob
             getattr(job, "title", ""),
         ),
     )
+
+
+def us_location_unconfirmed(job: object, preferences: MatchPreferences) -> bool:
+    """Whether only an unconfirmed US place could make this posting worth an email.
+
+    What the listing states outranks what its address suggests. Someone who
+    named no place, or the very place the address names, is not waiting on a US
+    location. ``job.description`` is read only for a listing led from abroad,
+    and only for someone who asked for the US, who already has it loaded.
+    """
+
+    if not needs_job_description(preferences):
+        return False
+    place = _tokens(primary_location_abroad(job.location, job.application_url))
+    if not place or any(
+        _token_overlap(_tokens(wanted), place)
+        for wanted in preferences.preferred_locations
+        if _normalized(wanted) not in _US_COUNTRY_KEYS
+    ):
+        return False
+    return not us_location_stated(job.location, job.description)
 
 
 def needs_job_description(preferences: MatchPreferences) -> bool:

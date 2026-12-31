@@ -134,15 +134,49 @@ def test_fails_closed_on_repeated_page():
         source.fetch(_company())
 
 
-@pytest.mark.parametrize("conflicting", [False, True])
-def test_fails_closed_on_duplicate_or_conflicting_ids(conflicting):
+def test_fails_closed_on_conflicting_copies_across_pages():
     first = [_posting(index) for index in range(1, 11)]
-    duplicate = copy.deepcopy(first[0])
-    if conflicting:
-        duplicate["name"] = "Different title"
-    source, _ = _source([_page(first, 11), _page([duplicate], 11)])
+    changed = _posting(10, name="Different title")
+    source, _ = _source([_page(first, 11), _page([changed], 11)])
+    with pytest.raises(SourceSchemaError, match="conflicting"):
+        source.fetch(_company())
+
+
+@pytest.mark.parametrize("title", ["Engineer 11", "Different title"])
+def test_fails_closed_on_one_response_listing_an_id_twice(title):
+    first = [_posting(index) for index in range(1, 11)]
+    source, _ = _source(
+        [_page(first, 12), _page([_posting(11), _posting(11, name=title)], 12)]
+    )
     with pytest.raises(SourceSchemaError, match="duplicate|conflicting"):
         source.fetch(_company())
+
+
+def test_a_moved_copy_does_not_excuse_a_conflicting_one_beside_it():
+    first = [_posting(index) for index in range(1, 11)]
+    moved = [_posting(10), _posting(10, name="Different title")]
+    source, _ = _source([_page(first, 12), _page(moved, 12)])
+    with pytest.raises(SourceSchemaError, match="duplicate|conflicting"):
+        source.fetch(_company())
+
+
+def test_a_posting_that_moved_to_the_next_page_is_kept_once_and_is_incomplete():
+    first = [_posting(index) for index in range(1, 11)]
+    second = [_posting(10), _posting(11)]
+    source, recorder = _source(
+        [_page(first, 12), _page(second, 12), _page([], 12)]
+    )
+
+    rows = source.fetch(_company())
+
+    ids = [row["extra"]["eightfold_native_id"] for row in rows]
+    assert len(ids) == len(set(ids)) == 11
+    assert len(recorder.urls) == 3
+    health = source.last_health_diagnostics
+    assert health.succeeded is True
+    assert health.complete is False
+    assert health.incomplete is True
+    assert "snapshot_unstable" in health.reason_codes
 
 
 @pytest.mark.parametrize(

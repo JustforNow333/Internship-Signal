@@ -19,14 +19,27 @@
   `dismissed_at` are user-owned and survive every pass.
 - A direct board not read steadily for seven days, or read by a new adapter,
   is a baseline (`hosted/source_recovery.py`): its undated postings are never
-  announced, and users with recent openings off get no match for them. It works
-  only while the identity shadow is on, which writes the history it reads.
+  announced, and users with recent openings off get no match for them. A posting
+  it reads that is over seven days old (UTC calendar days) is marked
+  `recovery_history_at`: shown, never announced, then or later, including as a
+  new row for its requisition (`carry_history`). It works only
+  while the identity shadow is on, which writes the history it reads.
+- A location that only counts places (`2 Locations`) stays eligible and shown.
+  Email is withheld from people who asked for the US, not the match, when the
+  Workday address leads abroad and the listing states no US location
+  (`us_location_unconfirmed`); it may follow once, within seven days, when one
+  is confirmed (`location_holds`). Delivery never withdraws a queued alert for
+  this. The monitor skips
+  exactly the held matches (`location_held_at`).
+- `data_cleanup` is manual and report-only unless given `--apply --reviewed`.
+  Unknown availability is never evidence that a posting closed.
 - A direct read that cannot prove the whole board (shifting pages, a failed
   later page) is published `incomplete`, never `complete`; it retires nothing.
   Validate a whole response before judging its pagination: schema errors, two
   different postings under one ID, and more rows than its total fail closed. A
   later refusal or challenge is a failure, never a partial read. Lam also fails
   an unsettled read that gave one requisition two posting IDs.
+  Eightfold keeps an identical posting repeated across pages once, incomplete.
 - Matching is pure and database-free in `hosted/matching.py`: watched and
   unpaused company, open job, selected hosted role, then location/remote and
   season compatibility. Never use watcher fit scores, LLM or fuzzy ranking,

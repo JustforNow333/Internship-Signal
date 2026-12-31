@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
+from urllib.parse import unquote
 from typing import Mapping
 
 from internship_signal.domain.eligibility import CATEGORICAL_EXCLUSION_REASONS
@@ -707,6 +708,114 @@ def assess_us_location(job: Mapping[str, object]) -> LocationDecision:
         None,
         "Location is missing or does not clearly establish a country; retained for review.",
     )
+
+
+_COUNTED_LOCATIONS_RE = re.compile(r"\s*\d+\s+locations?\s*", re.IGNORECASE)
+# Workday posting addresses name the posting's first location: /job/<place>/<title>.
+_WORKDAY_PLACE_RE = re.compile(
+    r"https://[^/]*\.myworkday(?:jobs|site)\.com/(?:[^?#]*/)?job/([^/?#]+)/[^/?#]+"
+)
+
+
+def primary_location_abroad(location: object, application_url: object) -> str:
+    """The place a listing's address names, where the listing does not.
+
+    Workday writes only a count ("2 Locations") for a posting open in several
+    places, while its address still names the first one. That place is returned,
+    as words, when it is clearly outside the United States, and "" otherwise. It
+    does not show that the other places are abroad too, so it is no reason to
+    reject the posting.
+
+    An address writes a space and a comma alike as one hyphen, so it is read both
+    ways. Where only the reading with spaces is outside the United States, as for
+    "Tel-Aviv", one listed city must be all the address names after country
+    codes: "Little-Tokyo", "Seattle-Toronto" and "Pune-Maharashtra" are not
+    enough.
+    """
+
+    if not _COUNTED_LOCATIONS_RE.fullmatch(str(location or "")):
+        return ""
+    found = _WORKDAY_PLACE_RE.match(str(application_url or ""))
+    if found is None:
+        return ""
+    place = unquote(found[1])
+    if place.split("-")[-1] in _US_STATE_CODES:
+        return ""
+    words = place.replace("-", " ")
+    if assess_us_location({"location": words}).status != OUTSIDE_US:
+        return ""
+    punctuated = re.sub(r"(?<! )-(?! )", ", ", re.sub(r"-{2,}", " - ", place))
+    if assess_us_location({"location": punctuated}).status != OUTSIDE_US:
+        names = words.split()
+        while names and names[0] in _ISO_ALPHA2_CODES:
+            names.pop(0)
+        city = _normalize_location_text(" ".join(names)).removesuffix(" city")
+        if city not in _FOREIGN_CITIES | _FOREIGN_CITIES_WHOLE_PART:
+            return ""
+    return " ".join(words.split())
+
+
+# A description sentence speaks of the role's own place, not the company's.
+_ROLE_SENTENCE_RE = re.compile(
+    r"\b(?:role|position|job|internship|intern|opportunity|you will|you ll)\b"
+    r"|^(?:based|located) in\b|^(?:job |work |primary )?locations?\b"
+)
+_DENIED_US_RE = re.compile(
+    r"\b(?:not|no|outside|except|excluding)\b(?: [a-z0-9]+){0,5}? (?:usa|u s a|united states)\b"
+)
+_STATE_AND_ZIP_RE = re.compile(r"\b([A-Z]{2}) \d{5}(?!\d)")
+
+
+def us_location_stated(location: object, description: object) -> bool:
+    """Whether a listing itself shows a United States location, for one that
+    something else (its address) places abroad.
+
+    Its places decide where they can: the country, or a US city or state. Where
+    they settle nothing, as a bare count does, a description sentence about the
+    role that names the country also does, unless it denies it.
+    """
+
+    places = assess_us_location({"location": location}).status
+    if places != LOCATION_AMBIGUOUS:
+        return places == LOCATION_US
+    if _names_us_city_or_state(location):
+        return True
+    sentences = [
+        sentence
+        for sentence in _DESCRIPTION_SPLIT_RE.split(str(description or ""))
+        if (words := _normalize_location_text(sentence))
+        and _ROLE_SENTENCE_RE.search(words)
+        and not _DENIED_US_RE.search(words)
+    ]
+    return assess_us_location({"description": "\n".join(sentences)}).status == LOCATION_US
+
+
+def _names_us_city_or_state(location: object) -> bool:
+    """Positive evidence of a US place, short of naming the country.
+
+    A state code that is also a country code ("CA", "MD") proves nothing, nor
+    do "Georgia", or the codes "NH" and "WA" that foreign regions share (Noord
+    Holland, Western Australia). Another state code does not count beside a
+    listed foreign city.
+    """
+
+    for place in str(location or "").split(";"):
+        # "DE 10115" may be a German postcode.
+        if any(code in _US_STATE_CODES - {"DE"} for code in _STATE_AND_ZIP_RE.findall(place)):
+            return True
+        parts = _CITY_PART_SPLIT_RE.split(place)
+        segments = [s.strip() for part in parts for s in _CITY_SEGMENT_SPLIT_RE.split(part)]
+        # "San Francisco,CRI" names its country by code, and it is not this one.
+        foreign = (_ISO_ALPHA2_CODES | _ISO_ALPHA3_CODES) - _US_STATE_CODES
+        if (foreign - _US_STRUCTURED_COUNTRY_CODES).intersection(segments):
+            continue
+        names = {_normalize_location_text(segment) for segment in segments}
+        if names & (_US_CITIES | _US_STATE_NAMES - {"georgia"}):
+            return True
+        codes = _US_STATE_CODES - _ISO_ALPHA2_CODES - {"NH", "WA"}
+        if codes.intersection(segments) and not any(_is_foreign_city(part) for part in parts):
+            return True
+    return False
 
 
 def determine_watcher_eligibility(

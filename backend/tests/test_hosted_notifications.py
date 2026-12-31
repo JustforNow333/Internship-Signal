@@ -2073,6 +2073,9 @@ def _existing_rows(database: HostedDatabase) -> dict[str, list[str]]:
                 *_APPLIED_COLUMNS,
                 *_EDUCATION_COLUMNS,
                 "role_tracks",
+                "recovery_history_at",
+                "location_held_at",
+                "location_confirmed_at",
                 "legacy_first_seen_at",
                 "legacy_first_seen_in_backfill",
             )

@@ -25,7 +25,7 @@ PYTHONPATH=.:backend python -m app.hosted.monitoring --state /data/monitor.json
 | Email quota | `notifications.quota` | alerts are waiting for the provider's daily or monthly quota. Silent until the worker records quota refusals (the quota change); before that a refused send appears under delivery failures |
 | Alert burst | `notifications.burst` | one import created over 40 alerts in the last day, which is how repeated postings showed on 2026-12-25 |
 | Repeat alerts | `notifications.repeat` | in 24 h, an alert for a page and posting number the same user was already alerted about, on another row: duplication, however small the volume |
-| Unexpected suppression | `suppression.missing_item` | a new opening matched an eligible user and has no notification item |
+| Unexpected suppression | `suppression.missing_item` | a new opening matched an eligible user, was not held for an unconfirmed US place, and has no notification item |
 | Locks and deadlocks | `database.deadlocks` `.blocked` `.idle_transaction` `.unreachable` | any new deadlock; a lock wait over 60 s; a transaction idle over 30 min |
 | Database size | `database.growth` | 30% in about a week |
 | Connection pressure | `database.connections` | client connections over 70% of `max_connections` (critical over 90%) |

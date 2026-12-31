@@ -46,6 +46,7 @@ from .job_mapper import (
     fits_source_metadata,
     map_final_jobs,
 )
+from .location_holds import record_location_holds, release_location_holds
 from .match_service import reconcile_jobs
 from .models import HostedJob, HostedJobImportAttempt, HostedJobImportRun
 from .notification_enqueue import enqueue_import_notifications
@@ -64,7 +65,7 @@ from .row_ownership import (
     stored_evidence,
 )
 from .services import utc_now
-from .source_recovery import baseline_sources
+from .source_recovery import baseline_sources, carry_history, mark_history
 from .timing import HostedTiming, stage
 
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
@@ -334,6 +335,8 @@ class JobImportService:
                         if self.identity_shadow
                         else frozenset()
                     )
+                    recovering: list[uuid.UUID] = []
+                    new_rows: list[uuid.UUID] = []
                     for index, mapped_job in enumerate(mapped.jobs):
                         target_id = targets[index]
                         stored_quietly = backfill or index in baseline_rows
@@ -356,6 +359,8 @@ class JobImportService:
                                 observed_at,
                                 backfill=stored_quietly,
                             )
+                        if index in baseline_rows:
+                            recovering.append(job_id)
                         if shadow_jobs is not None:
                             shadow_jobs.append(
                                 ImportedJob(mapped_job, job_id, outcome)
@@ -363,11 +368,18 @@ class JobImportService:
                         if outcome == "inserted":
                             inserted += 1
                             affected_job_ids.append(job_id)
+                            new_rows.append(job_id)
                         elif outcome == "updated":
                             updated += 1
                             affected_job_ids.append(job_id)
                         else:
                             unchanged += 1
+                    if recovering:
+                        # Before reconciliation, which reads the mark.
+                        marked = mark_history(db, recovering, now=observed_at)
+                        print(f"HOSTED-RECOVERY history_marked={marked}")
+                    if new_rows and (carried := carry_history(db, new_rows, now=observed_at)):
+                        print(f"HOSTED-RECOVERY history_carried={carried}")
                     closed_ids = self._close_reported(db, mapped.closures, observed_at)
                     updated += len(closed_ids)
                     affected_job_ids.extend(closed_ids)
@@ -402,11 +414,23 @@ class JobImportService:
                             now=observed_at,
                             guard=guard,
                         )
+                        record_location_holds(
+                            db, reconciliation.location_held_match_ids, now=observed_at
+                        )
                         # A watchlist activated before its companies were
                         # collected completes its one catch-up here instead.
                         resolve_import_catch_ups(
                             db, affected_job_ids, now=observed_at, guard=guard
                         )
+                        released = release_location_holds(
+                            db,
+                            affected_job_ids,
+                            import_run_id=run.id,
+                            now=observed_at,
+                            guard=guard,
+                        )
+                        if released:
+                            print(f"HOSTED-LOCATION alerts_released={released}")
 
                 run.status = "succeeded"
                 run.completed_at = observed_at

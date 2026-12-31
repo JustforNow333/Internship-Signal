@@ -5,6 +5,7 @@ import {
   deadlineInfo,
   listingFreshnessInfo,
   postedDateInfo,
+  locationLabel,
 } from "./utils.js";
 
 export default function MatchCard({
@@ -61,7 +62,7 @@ export default function MatchCard({
         <p className="match-company">
           <strong>{match.company}</strong>
           <span>·</span>
-          {match.location}
+          {locationLabel(match.location)}
           {match.remote && <span className="remote-tag">Remote eligible</span>}
         </p>
         {listing && (

@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session, aliased
 
 from .catch_up import unconfirmed_job_ids
 from .database import HostedDatabase
-from .matching import evaluate_match, job_from_model, preferences_from_model, rests_on_withdrawn_track
+from .matching import (
+    evaluate_match,
+    job_from_model,
+    preferences_from_model,
+    rests_on_withdrawn_track,
+)
 from .delivery_policy import (
     ANSWER_LOST_CODES,
     KEY_REMEMBERED_FOR,

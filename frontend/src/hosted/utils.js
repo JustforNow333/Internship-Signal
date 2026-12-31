@@ -256,6 +256,14 @@ export function recentOpeningsDescription(days) {
   return `When you add a company, show its matching openings from the last 90 days on your dashboard, plus ones posted up to ${days} days ago that the employer’s own site has listed in the last 48 hours. One catch-up email summarizes only the last 90 days. Some may have been posted before you started watching.`;
 }
 
+// Some boards say how many places a posting has, not which. Such a posting is
+// shown as it stands and marked, since none of them is confirmed.
+export const locationNotConfirmed = (location) =>
+  /^\s*\d+\s+locations?\s*$/i.test(location || "");
+
+export const locationLabel = (location) =>
+  locationNotConfirmed(location) ? `${location} · not confirmed` : location;
+
 // A listing its source dropped stays out of the way unless the user marked it.
 export const hiddenAsRemoved = (match) =>
   Boolean(match.no_longer_listed) && !match.saved && !match.applied_at;

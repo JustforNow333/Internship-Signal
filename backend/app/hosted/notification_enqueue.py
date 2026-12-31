@@ -62,6 +62,37 @@ def placed_by_new_track(match_reasons: object) -> bool:
     )
 
 
+def deliverable(
+    db: Session, match_ids: Iterable[uuid.UUID]
+) -> list[tuple[UserJobMatch, HostedJob, str]]:
+    """Of these matches, those the user may be emailed about now, with how often."""
+
+    unique_ids = list(dict.fromkeys(match_ids))
+    if not unique_ids:
+        return []
+    rows = db.execute(
+        select(UserJobMatch, HostedJob, User, UserPreference)
+        .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
+        .join(User, User.id == UserJobMatch.user_id)
+        .join(UserPreference, UserPreference.user_id == UserJobMatch.user_id)
+        .where(UserJobMatch.id.in_(unique_ids))
+        .order_by(UserJobMatch.user_id, UserJobMatch.id)
+    ).all()
+    emails = role_track_emails_enabled()
+    return [
+        (match, job, preference.alert_frequency)
+        for match, job, user, preference in rows
+        if user.is_active
+        and (emails or not placed_by_new_track(match.match_reasons))
+        and user.email_verified_at is not None
+        and not preference.globally_paused
+        and preference.alert_frequency in DELIVERY_FREQUENCIES
+        and match.no_longer_matches_at is None
+        and match.dismissed_at is None
+        and job.is_open
+    ]
+
+
 def enqueue_import_notifications(
     db: Session,
     match_ids: Iterable[uuid.UUID],
@@ -79,31 +110,9 @@ def enqueue_import_notifications(
     a withheld match keeps its row and creates no batch.
     """
 
-    unique_ids = list(dict.fromkeys(match_ids))
-    if not unique_ids:
+    eligible = deliverable(db, match_ids)
+    if not eligible:
         return 0
-
-    rows = db.execute(
-        select(UserJobMatch, HostedJob, User, UserPreference)
-        .join(HostedJob, HostedJob.id == UserJobMatch.job_id)
-        .join(User, User.id == UserJobMatch.user_id)
-        .join(UserPreference, UserPreference.user_id == UserJobMatch.user_id)
-        .where(UserJobMatch.id.in_(unique_ids))
-        .order_by(UserJobMatch.user_id, UserJobMatch.id)
-    ).all()
-    emails = role_track_emails_enabled()
-    eligible = [
-        (match, job, preference.alert_frequency)
-        for match, job, user, preference in rows
-        if user.is_active
-        and (emails or not placed_by_new_track(match.match_reasons))
-        and user.email_verified_at is not None
-        and not preference.globally_paused
-        and preference.alert_frequency in DELIVERY_FREQUENCIES
-        and match.no_longer_matches_at is None
-        and match.dismissed_at is None
-        and job.is_open
-    ]
     if guard is not None:
         suppressed = guard.evaluate(
             db,
