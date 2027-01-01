@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import BackgroundTasks, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, joinedload
@@ -107,6 +107,22 @@ def _close_request_session(session: Session) -> None:
         failure = type(exc).__name__
     if failure is not None:
         logger.error(SESSION_CLOSE_FAILURE_MESSAGE, failure)
+
+
+def after_response(
+    background: BackgroundTasks, db: Session, task: Callable, *args, **kwargs
+) -> None:
+    """Run ``task`` once the response is out, handing back the request's
+    connection first. Call it after the response is built.
+
+    FastAPI closes the request's session only after its background tasks, so a
+    task that asked the same pool for a connection while the request still held
+    one could leave every request waiting on another. A failed close is only
+    logged, as at teardown: the request's work is already committed.
+    """
+
+    _close_request_session(db)
+    background.add_task(task, *args, **kwargs)
 
 
 def _aware(value: datetime) -> datetime:

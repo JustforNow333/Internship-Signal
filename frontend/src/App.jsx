@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { clearActivity, configureActivity, recordVisit } from "./hosted/activity.js";
 import { hiddenAsRemoved } from "./hosted/utils.js";
 import { hostedApi } from "./hosted/api.js";
 import AppShell from "./hosted/AppShell.jsx";
@@ -21,6 +22,9 @@ import WatchlistPage from "./hosted/WatchlistPage.jsx";
 import { clearStoredFilters } from "./hosted/matchFilters.js";
 import { clearAllDrafts } from "./hosted/onboardingDraft.js";
 import { AsyncPanel, freshnessFor } from "./hosted/ui.jsx";
+
+// Loaded only when the owner opens it; the server decides who that is.
+const AdminPage = lazy(() => import("./admin/AdminPage.jsx"));
 
 const APP_ROUTES = new Set([
   "/app/dashboard",
@@ -121,6 +125,7 @@ export default function App({ client = hostedApi, initialPath }) {
   const session = useRef(0);
   const forgetAccount = useCallback(() => {
     session.current += 1;
+    clearActivity();
     clearStoredFilters();
     clearAllDrafts();
     setSessionError("");
@@ -137,6 +142,12 @@ export default function App({ client = hostedApi, initialPath }) {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, [forgetAccount]);
+
+  useEffect(() => {
+    const onVisibility = () => recordVisit();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   const navigate = useCallback(
     (nextPath) => {
@@ -183,6 +194,7 @@ export default function App({ client = hostedApi, initialPath }) {
           loadTaxonomy(client),
         ]);
       if (asked !== session.current) return;
+      configureActivity(client, me);
       setResource({
         status: "ready",
         error: "",
@@ -219,6 +231,8 @@ export default function App({ client = hostedApi, initialPath }) {
         client.getWatchlist(),
       ]);
       if (asked !== session.current) return;
+      // Before the setup screen mounts and reports that it was started.
+      configureActivity(client, me);
       setOnboardingResource({
         status: "ready",
         userId: me.id,
@@ -466,6 +480,12 @@ export default function App({ client = hostedApi, initialPath }) {
         token={linkToken}
         deliveryAccepted={verificationDeliveryAccepted}
       />
+    );
+  if (path === "/admin")
+    return (
+      <Suspense fallback={<div className="standalone-state">Loading…</div>}>
+        <AdminPage client={client} navigate={navigate} onSignInAgain={logout} />
+      </Suspense>
     );
   if (!KNOWN_ROUTES.has(path)) return <LandingPage navigate={navigate} />;
 

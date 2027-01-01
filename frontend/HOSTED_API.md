@@ -121,6 +121,28 @@ change nothing. Saved, Dismissed, and Applied are independent, and Applied
 never affects notifications or matching. Mock mode implements the same views,
 validation, and Applied semantics on demo fixtures.
 
+`POST /api/activity` (signed in, same CSRF check) accepts `{type}` of `visit`,
+`onboarding_started`, `job_viewed` or `apply_clicked`; the last two add
+`match_id` (the caller's own) and `apply_clicked` adds `surface`. It answers
+204 and the app never waits for it. The app reports only while `GET /api/me`
+says `activity_tracking: true`. See `backend/HOSTED_ANALYTICS.md`.
+
+`GET /api/admin/overview`, `users`, `users/{code}`, `retention`, `content`,
+`notifications` and `system` (all under `/api/admin/`) serve the owner dashboard
+at `/admin`. Each takes `range` (`today`, `7d`, `30d`,
+`90d`, or `custom` with `start` and `end`) and `include_test`; the list also
+takes `sort`, `order`, `page`, `page_size`, `verified`, `onboarding`,
+`activity` and `paused`. Only the configured owner with a recent sign-in may
+read them: 401 signed out, 403 to sign in again, 404 for everyone else. A null
+figure is unknown, because recording did not watch the whole window it counts;
+it differs from zero, and a count from a partly watched window is a minimum.
+`recording` gives `since`, `until` (the last recorded day, only while recording
+is off), the range's `coverage` and `interrupted` (recording was off for a time).
+A funnel stage with `at_least` may be higher than counted; `returning.complete`
+is false when days since signup are missing. In `content.activity`, `withheld` names the figures that are null
+because fewer than two accounts were behind them. The app loads the dashboard
+code only on `/admin` and shows nothing of it until the server has answered.
+
 `POST /api/auth/logout` carries no body but requires the same CSRF check: the
 adapter's `logout()` sends the `X-FindSooner-CSRF: 1` header and the browser adds
 `Origin`, which must be one of `HOSTED_ALLOWED_FRONTEND_ORIGINS`. A request that

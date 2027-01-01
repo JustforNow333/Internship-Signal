@@ -1,3 +1,4 @@
+import { applyClick } from "./activity.js";
 import { careerLevelLabel } from "./matchModel.js";
 import { relativeDetection } from "./ui.jsx";
 
@@ -39,6 +40,7 @@ export default function EmailPreview({ match }) {
           href={match.source_url}
           target="_blank"
           rel="noreferrer"
+          {...applyClick(match, "preview")}
         >
           Apply now ↗
         </a>

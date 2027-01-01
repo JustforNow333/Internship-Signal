@@ -89,6 +89,8 @@ class UserResponse(BaseModel):
     email_verified: bool
     created_at: datetime
     last_successful_scan_at: datetime | None = None
+    # Whether the page should report usage (HOSTED_ANALYTICS); set by /api/me.
+    activity_tracking: bool = False
 
 
 class AuthResponse(BaseModel):

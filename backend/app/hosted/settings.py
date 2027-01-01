@@ -7,6 +7,7 @@ import binascii
 import logging
 import os
 import re
+import uuid
 from dataclasses import dataclass, field
 from urllib.parse import SplitResult, urlsplit
 
@@ -148,6 +149,50 @@ def _resend_credentials() -> tuple[str, str]:
             f"{missing} must also be set to enable the Resend mail provider"
         )
     return api_key, from_email
+
+
+ANALYTICS_ENV = "HOSTED_ANALYTICS"
+ANALYTICS_RETENTION_ENV = "HOSTED_ANALYTICS_RETENTION_DAYS"
+DEFAULT_ANALYTICS_RETENTION_DAYS = 90
+ANALYTICS_TIMEZONE_ENV = "HOSTED_ANALYTICS_TIMEZONE"
+DEFAULT_ANALYTICS_TIMEZONE = "America/New_York"
+OWNER_USER_ID_ENV = "HOSTED_OWNER_USER_ID"
+OWNER_SESSION_MAX_AGE_ENV = "HOSTED_OWNER_SESSION_MAX_AGE_HOURS"
+DEFAULT_OWNER_SESSION_MAX_AGE_HOURS = 12
+
+
+def _whole_number(name: str, default: int, *, maximum: int) -> int:
+    """A bad value must not take the site down over analytics: use the default."""
+
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    if raw.isdigit() and 0 < int(raw) <= maximum:
+        return int(raw)
+    logger.warning("%s is not a number from 1 to %d; using %d.", name, maximum, default)
+    return default
+
+
+def analytics_retention_days() -> int:
+    # The privacy page promises this much and no more.
+    return _whole_number(
+        ANALYTICS_RETENTION_ENV,
+        DEFAULT_ANALYTICS_RETENTION_DAYS,
+        maximum=DEFAULT_ANALYTICS_RETENTION_DAYS,
+    )
+
+
+def _owner_user_id() -> uuid.UUID | None:
+    raw = os.getenv(OWNER_USER_ID_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        logger.warning(
+            "%s is not one account id; the owner dashboard is closed.", OWNER_USER_ID_ENV
+        )
+        return None
 
 
 THROTTLE_KEY_ENV = "HOSTED_AUTH_THROTTLE_KEY"
@@ -331,6 +376,14 @@ class HostedSettings:
     # Service-wide ceiling on verification and password-reset mail.
     account_mail_per_hour: int = DEFAULT_MAIL_PER_HOUR
     account_mail_per_day: int = DEFAULT_MAIL_PER_DAY
+    # First-party usage analytics (backend/HOSTED_ANALYTICS.md). Off unless
+    # HOSTED_ANALYTICS=on; events are deleted after this many days.
+    analytics_enabled: bool = False
+    analytics_retention_days: int = DEFAULT_ANALYTICS_RETENTION_DAYS
+    analytics_timezone: str = DEFAULT_ANALYTICS_TIMEZONE
+    # The one account that may read /api/admin. None closes it to everyone.
+    owner_user_id: uuid.UUID | None = field(default=None, repr=False)
+    owner_session_max_age_seconds: int = DEFAULT_OWNER_SESSION_MAX_AGE_HOURS * 3600
 
     @classmethod
     def from_env(cls) -> HostedSettings:
@@ -375,6 +428,15 @@ class HostedSettings:
             ),
             account_mail_per_day=_positive_int(
                 "HOSTED_ACCOUNT_MAIL_PER_DAY", DEFAULT_MAIL_PER_DAY
+            ),
+            analytics_enabled=os.getenv(ANALYTICS_ENV, "").strip().casefold() == "on",
+            analytics_retention_days=analytics_retention_days(),
+            analytics_timezone=os.getenv(ANALYTICS_TIMEZONE_ENV, "").strip()
+            or DEFAULT_ANALYTICS_TIMEZONE,
+            owner_user_id=_owner_user_id(),
+            owner_session_max_age_seconds=3600
+            * _whole_number(
+                OWNER_SESSION_MAX_AGE_ENV, DEFAULT_OWNER_SESSION_MAX_AGE_HOURS, maximum=168
             ),
         )
 

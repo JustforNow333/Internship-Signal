@@ -1198,7 +1198,7 @@ def test_migration_keeps_existing_notifications_and_queues_nothing(
         with database.engine.connect() as connection:
             assert connection.scalar(
                 text("SELECT version_num FROM alembic_version")
-            ) == "20261230_0016"
+            ) == "20261231_0017"
     finally:
         database.engine.dispose()
         command.upgrade(alembic, "head")
