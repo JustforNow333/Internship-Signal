@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import config, store
 from .ask import ask
+from .hosted.analytics.admin import router as admin_router
 from .hosted.analytics.housekeeping import Housekeeper
 from .hosted.analytics.ingest import router as activity_router
 from .hosted.router import router as hosted_router
@@ -576,6 +577,7 @@ async def safe_database_error(_request: Request, _exc: SQLAlchemyError):
 
 app.include_router(hosted_router)
 app.include_router(activity_router)
+app.include_router(admin_router)
 
 
 def _ingest_text(csv_text: str) -> dict:

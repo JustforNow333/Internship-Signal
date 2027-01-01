@@ -141,6 +141,8 @@ export function createHttpHostedApi({
     mode: "live",
     listCompanies: () => call("/api/companies"),
     getMe: () => call("/api/me"),
+    admin: (path, params = {}) =>
+      call(`/api/admin/${path}?${new URLSearchParams(params)}`),
     // Fire and forget: no response handling, so a refused report can neither
     // sign the page out nor show an error.
     recordActivity: (event) =>
@@ -463,6 +465,11 @@ export function createMockHostedApi({
       return result;
     },
     recordActivity: () => Promise.resolve(),
+    // The demo account is not an owner, as with any student.
+    admin: () =>
+      new Promise((_resolve, reject) =>
+        queueMicrotask(() => reject(new HostedApiError("Not Found", 404))),
+      ),
     requestCompany: (input) =>
       respond("requestCompany", {
         id: "request-demo",

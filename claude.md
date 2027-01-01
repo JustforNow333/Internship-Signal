@@ -456,6 +456,11 @@
   with the account. Delivery never imports it; collection only deletes expired
   events (`analytics/housekeeping.py`). Silence outside a recorded span
   (`hosted_analytics_recording`) is unknown, never zero.
+- `/api/admin` is GET-only, owner-only by configured account id
+  (`HOSTED_OWNER_USER_ID`, never an email), and returns accounts by random code:
+  no address, name, database id, preference value or posting anyone opened.
+  Unrecorded figures are null, never zero; test accounts are excluded by
+  explicit mark only.
 - A non-superuser application role is available (`app.hosted.app_role`);
   switching a service to it is a separately approved production step.
 - Printing is not telling: what was only logged is still emailed when email is

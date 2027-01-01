@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearActivity, configureActivity, recordVisit } from "./hosted/activity.js";
 import { hiddenAsRemoved } from "./hosted/utils.js";
 import { hostedApi } from "./hosted/api.js";
@@ -22,6 +22,9 @@ import WatchlistPage from "./hosted/WatchlistPage.jsx";
 import { clearStoredFilters } from "./hosted/matchFilters.js";
 import { clearAllDrafts } from "./hosted/onboardingDraft.js";
 import { AsyncPanel, freshnessFor } from "./hosted/ui.jsx";
+
+// Loaded only when the owner opens it; the server decides who that is.
+const AdminPage = lazy(() => import("./admin/AdminPage.jsx"));
 
 const APP_ROUTES = new Set([
   "/app/dashboard",
@@ -477,6 +480,12 @@ export default function App({ client = hostedApi, initialPath }) {
         token={linkToken}
         deliveryAccepted={verificationDeliveryAccepted}
       />
+    );
+  if (path === "/admin")
+    return (
+      <Suspense fallback={<div className="standalone-state">Loading…</div>}>
+        <AdminPage client={client} navigate={navigate} onSignInAgain={logout} />
+      </Suspense>
     );
   if (!KNOWN_ROUTES.has(path)) return <LandingPage navigate={navigate} />;
 

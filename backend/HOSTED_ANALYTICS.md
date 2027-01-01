@@ -113,13 +113,25 @@ Reporting timezone: `America/New_York` (`HOSTED_ANALYTICS_TIMEZONE`). A day runs
 midnight to midnight there. Ranges include today; "last 7 days" is today and the
 six days before. The previous period is the same number of days just before.
 
+### What was watched
+
+When recording was on comes from the switch itself
+(`hosted_analytics_recording`), not from the events, and is cut off where events
+are no longer kept. A window is **watched** when all of it up to now lies inside
+one such span. A count of nothing is reported only for a watched window;
+otherwise it is a dash, never zero. A count above zero from a partly watched
+window is a minimum. A range with anything unwatched is "partly recorded" and is
+not compared with the previous period. A write that fails while recording is on
+(logged `outcome=skipped`) cannot be detected from these records.
+
+
 - **Activity**: any event above. **Active day**: a day with activity.
 - **Session**: activity with no gap over 30 minutes.
 - **Active users**: accounts with activity in the day, 7 days or 30 days ending
   on the range's last day (DAU, WAU, MAU).
 - **Returning**: active in the range on a day after the registration day.
-- **Completed onboarding**: recorded `onboarding_completed`, or, for accounts
-  older than the recording, preferences saved and a watchlist held now (no date).
+- **Completed onboarding**: recorded `onboarding_completed`, or preferences
+  saved and a watchlist held now (no date).
 - **Interacted with a job**: viewed, clicked, saved, dismissed or marked applied.
 - **Day N retention**: of accounts registered on day *s* with day *s+N* fully
   past and recorded, the share active on day *s+N*.
