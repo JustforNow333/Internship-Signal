@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { applyClick, recordActivity } from "./activity.js";
 import { FeedbackButton } from "./Feedback.jsx";
 import { careerLevelLabel } from "./matchModel.js";
 import { freshnessFor, relativeDetection } from "./ui.jsx";
@@ -30,6 +31,11 @@ export default function MatchDrawer({ match, onClose }) {
       if (opener?.isConnected && opener !== document.body) opener.focus();
     };
   }, [open]);
+
+  const viewed = match?.id;
+  useEffect(() => {
+    if (viewed) recordActivity({ type: "job_viewed", match_id: viewed });
+  }, [viewed]);
 
   if (!match) return null;
   const freshness = freshnessFor(match.detected_at);
@@ -105,6 +111,7 @@ export default function MatchDrawer({ match, onClose }) {
               href={match.source_url}
               target="_blank"
               rel="noreferrer"
+              {...applyClick(match, "drawer")}
             >
               Apply on {match.company}’s site ↗
             </a>
@@ -164,7 +171,12 @@ export default function MatchDrawer({ match, onClose }) {
               Review the employer’s source posting for the complete, current
               requirements and deadline.
             </p>
-            <a href={match.source_url} target="_blank" rel="noreferrer">
+            <a
+              href={match.source_url}
+              target="_blank"
+              rel="noreferrer"
+              {...applyClick(match, "drawer_source")}
+            >
               Open source posting ↗
             </a>
           </section>
@@ -179,6 +191,7 @@ export default function MatchDrawer({ match, onClose }) {
               href={match.source_url}
               target="_blank"
               rel="noreferrer"
+              {...applyClick(match, "drawer_sticky")}
             >
               Apply now ↗
             </a>

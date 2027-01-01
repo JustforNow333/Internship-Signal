@@ -449,6 +449,13 @@
   needing an email app (`hosted/Support.jsx`); feedback stays a `mailto` draft.
 - `/privacy` (`hosted/PrivacyPage.jsx`) must stay true: update it with any
   change to what is stored, who processes it or how long it is kept.
+- Usage analytics (`hosted/analytics/`, `backend/HOSTED_ANALYTICS.md`) is
+  first-party, web-only and off unless `HOSTED_ANALYTICS=on`. It records only
+  real changes and a few allow-listed browser reports, never free text, values,
+  URLs or client identity, and can never fail a product request. Rows cascade
+  with the account. Delivery never imports it; collection only deletes expired
+  events (`analytics/housekeeping.py`). Silence outside a recorded span
+  (`hosted_analytics_recording`) is unknown, never zero.
 - A non-superuser application role is available (`app.hosted.app_role`);
   switching a service to it is a separately approved production step.
 - Printing is not telling: what was only logged is still emailed when email is

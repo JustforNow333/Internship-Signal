@@ -76,6 +76,8 @@ ACCOUNT_TABLES = {
     "hosted_catch_up_requests": "user_id",
     "hosted_notification_batches": "user_id",
     "hosted_auth_devices": "user_id",
+    "hosted_analytics_subjects": "user_id",
+    "hosted_analytics_events": "user_id",
 }
 # Account rows reached only through a parent above.
 ACCOUNT_CHILD_TABLES = {
@@ -96,6 +98,7 @@ SHARED_TABLES = (
     "hosted_source_observations",
     "hosted_job_import_runs",
     "hosted_job_import_attempts",
+    "hosted_analytics_recording",  # when recording was on: no account, no activity
 )
 # Retained across deletion by design: keyed only by an HMAC of the normalized
 # email (never by account), so a recreated account inherits the cooldowns.
@@ -526,6 +529,8 @@ def test_every_account_owned_foreign_key_cascades(hosted) -> None:
 
 
 def test_deleting_an_account_removes_everything_it_owns(hosted) -> None:
+    # Analytics on, so that deletion is also proved against recorded events.
+    hosted.services.settings = replace(hosted.services.settings, analytics_enabled=True)
     leaving = populated_account(hosted)
     staying = account(hosted, "staying@example.com", "stripe", "google")
     owner = user_id(hosted, "leaving@example.com")

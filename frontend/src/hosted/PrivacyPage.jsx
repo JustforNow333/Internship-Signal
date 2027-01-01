@@ -2,7 +2,7 @@ import { Brand, RouteLink } from "./ui.jsx";
 
 // Keep this page true: change it in the same release that changes what is
 // stored, who processes it or how long it is kept, and move LAST_UPDATED.
-const LAST_UPDATED = { iso: "2026-12-28", text: "December 28, 2026" };
+const LAST_UPDATED = { iso: "2026-12-31", text: "December 31, 2026" };
 
 export default function PrivacyPage({ navigate }) {
   const contact = import.meta.env.VITE_CONTACT_EMAIL;
@@ -39,6 +39,7 @@ export default function PrivacyPage({ navigate }) {
               date) and dismissed.
             </li>
             <li>A record of the alert emails sent to you.</li>
+            <li>A limited record of how you use FindSooner, described below.</li>
             <li>
               Sign-in records, and short-lived counters that limit repeated
               sign-in and email attempts.
@@ -53,6 +54,23 @@ export default function PrivacyPage({ navigate }) {
             third-party analytics cookies.
           </p>
 
+          <h2>How we measure use</h2>
+          <p>
+            To see whether FindSooner is useful and where it falls short, it
+            can record when you open the app, start and finish setup, follow,
+            unfollow or pause companies, ask for an employer, change settings,
+            open a job, click an employer’s application link, and save, dismiss
+            or mark a job applied. This is our own record, on our own database.
+            No outside analytics or advertising service receives it.
+          </p>
+          <p>
+            We review it under a random code for each account, not your name or
+            email address. It is not anonymous: someone with access to the
+            database could connect a code to an account. This record does not
+            include what you type or search, your location, your device, what
+            you do on other sites, or whether you open our emails.
+          </p>
+
           <h2>Who else handles it</h2>
           <p>
             Railway hosts the service and database, Cloudflare carries web
@@ -63,16 +81,20 @@ export default function PrivacyPage({ navigate }) {
           </p>
           <p>
             The person who runs FindSooner can access the database to operate
-            and repair the service. We count totals, such as how many accounts
-            finished setup, to improve the product.
+            and repair the service, and to measure its use as described above.
           </p>
 
           <h2>Keeping and deleting it</h2>
           <p>
-            We keep your data while your account exists. Delete account, in
+            We keep your data while your account exists, except that usage
+            records are deleted after 90 days. The random code and the dates you
+            first did something, such as finishing setup, stay with the account.
+            Delete account, in
             Settings, removes your account, choices, watchlist, matches and
-            alert history from the live database at once. Backup copies made
-            before then may still hold it until those backups are removed.
+            alert history and usage records from the live database at once.
+            Backup copies made
+            before something was deleted may still hold it until those backups
+            are removed.
           </p>
           {contact && (
             <p>

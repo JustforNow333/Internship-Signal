@@ -37,13 +37,30 @@ describe("privacy page", () => {
     }
   });
 
+  it("says backups can outlast anything deleted from the live database", () => {
+    renderAt("/privacy");
+
+    expect(document.body.textContent).toMatch(
+      /Backup copies made before something was deleted may still hold it/,
+    );
+  });
+
+  it("lists what usage records cover, and limits what they leave out", () => {
+    renderAt("/privacy");
+
+    const text = document.body.textContent.replace(/\s+/g, " ");
+    expect(text).toMatch(/follow, unfollow or pause companies, ask for an employer,/);
+    expect(text).toMatch(/This record does not include what you type or search/);
+    expect(text).not.toMatch(/We do not record what you type/);
+  });
+
   it("says when it was last updated", () => {
     renderAt("/privacy");
 
-    const date = screen.getByText("December 28, 2026");
-    expect(date).toHaveAttribute("dateTime", "2026-12-28");
+    const date = screen.getByText("December 31, 2026");
+    expect(date).toHaveAttribute("dateTime", "2026-12-31");
     expect(date.parentElement.textContent).toBe(
-      "Last updated December 28, 2026",
+      "Last updated December 31, 2026",
     );
   });
 

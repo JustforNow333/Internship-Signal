@@ -47,6 +47,7 @@ from watcher.health.models import (
 )
 
 from . import cache_housekeeping, memory_telemetry, source_rest
+from .analytics.housekeeping import expire_for_job
 from .coverage_report import run_coverage_report
 from .database import HostedDatabase, database_url_from_env
 from .import_snapshot import (
@@ -201,6 +202,10 @@ def _run(
         cache_housekeeping.run_for_collection(timing)
     except Exception:  # noqa: BLE001 - defensive; the call never raises
         pass
+
+    # Usage records past their retention are deleted here too, so that this does
+    # not depend on anyone visiting the site. It never raises.
+    expire_for_job(database_url)
 
     # A private temporary directory, never a repository path, so a runtime
     # snapshot can never be committed and never outlives the run.

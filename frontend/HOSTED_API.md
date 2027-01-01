@@ -121,6 +121,12 @@ change nothing. Saved, Dismissed, and Applied are independent, and Applied
 never affects notifications or matching. Mock mode implements the same views,
 validation, and Applied semantics on demo fixtures.
 
+`POST /api/activity` (signed in, same CSRF check) accepts `{type}` of `visit`,
+`onboarding_started`, `job_viewed` or `apply_clicked`; the last two add
+`match_id` (the caller's own) and `apply_clicked` adds `surface`. It answers
+204 and the app never waits for it. The app reports only while `GET /api/me`
+says `activity_tracking: true`. See `backend/HOSTED_ANALYTICS.md`.
+
 `POST /api/auth/logout` carries no body but requires the same CSRF check: the
 adapter's `logout()` sends the `X-FindSooner-CSRF: 1` header and the browser adds
 `Origin`, which must be one of `HOSTED_ALLOWED_FRONTEND_ORIGINS`. A request that

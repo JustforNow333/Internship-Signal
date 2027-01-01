@@ -34,6 +34,7 @@ from app.hosted.database import HostedDatabase, normalize_database_url
 from app.hosted.listing_freshness import recent_source_health
 from app.hosted.match_service import reconcile_user
 from app.hosted.models import (
+    HostedAnalyticsEvent,
     HostedJob,
     HostedJobImportRun,
     HostedNotificationBatch,
@@ -822,6 +823,33 @@ def test_the_analysis_cache_leaves_imports_matches_and_alerts_identical(
     assert disabled[1]["jobs"] == disabled[1]["matches"] == disabled[1]["items"] == 1
     assert cold[:5] == disabled[:5]
     assert warm[:5] == disabled[:5]
+
+
+@pytest.mark.parametrize("collects", [True, False])
+def test_collection_deletes_expired_usage_records(
+    database, watcher_config, watched_company, collects
+):
+    """The deletion must not depend on anyone visiting the site."""
+
+    create_user(database, watched_company.id)
+    with database.session_factory.begin() as db:
+        user_id = db.scalar(select(User.id))
+        for age in (100, 10):
+            db.add(
+                HostedAnalyticsEvent(
+                    user_id=user_id, event_type="visit", occurred_at=NOW - timedelta(days=age)
+                )
+            )
+
+    def broken(_config):
+        raise OSError("sources unavailable")
+
+    batch = _two_posting_batch(watcher_config, watched_company.name)
+    code = collect_main([], collector=collector_for(batch) if collects else broken)
+
+    assert code == (0 if collects else 1)
+    with database.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(HostedAnalyticsEvent)) == 1
 
 
 def _two_posting_batch(watcher_config, company_name: str, *, identifiers=("1", "2")):

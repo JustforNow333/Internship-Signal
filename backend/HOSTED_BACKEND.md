@@ -2088,6 +2088,8 @@ runs the full suite on the new set before Railway deploys it.
 - `HOSTED_VERIFICATION_TOKEN_LIFETIME_SECONDS`
 - `HOSTED_PASSWORD_RESET_TOKEN_LIFETIME_SECONDS`
 - `HOSTED_PUBLIC_FRONTEND_URL`
+- `HOSTED_ANALYTICS` (optional, web service only; off unless `on`),
+  `HOSTED_ANALYTICS_RETENTION_DAYS` (90); see `HOSTED_ANALYTICS.md`
 - `HOSTED_ACCOUNT_MAIL_PER_HOUR`, `HOSTED_ACCOUNT_MAIL_PER_DAY` (30 and 60 by
   default): the web service's ceiling on verification and password-reset mail.
   At the ceiling, signup, forgot-password and resend answer HTTP 429. One

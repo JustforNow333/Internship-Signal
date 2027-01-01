@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useState } from "react";
+import { recordActivity } from "./activity.js";
 import CompanyCatalog from "./CompanyCatalog.jsx";
 import { WATCHLIST_LIMIT } from "./CompanyFilters.jsx";
 import CompanyRecommendations from "./CompanyRecommendations.jsx";
@@ -625,6 +626,9 @@ export default function Onboarding({
   useLayoutEffect(() => {
     if (phone) window.scrollTo?.(0, 0);
   }, [step]);
+  useEffect(() => {
+    if (!alreadyWatching) recordActivity({ type: "onboarding_started" });
+  }, []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {

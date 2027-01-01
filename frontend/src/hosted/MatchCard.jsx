@@ -1,3 +1,4 @@
+import { applyClick } from "./activity.js";
 import { careerLevelLabel } from "./matchModel.js";
 import { freshnessFor, relativeDetection } from "./ui.jsx";
 import {
@@ -124,6 +125,7 @@ export default function MatchCard({
             href={match.source_url}
             target="_blank"
             rel="noreferrer"
+            {...applyClick(match, "card")}
           >
             Apply now ↗
           </a>

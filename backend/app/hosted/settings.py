@@ -150,6 +150,28 @@ def _resend_credentials() -> tuple[str, str]:
     return api_key, from_email
 
 
+ANALYTICS_ENV = "HOSTED_ANALYTICS"
+ANALYTICS_RETENTION_ENV = "HOSTED_ANALYTICS_RETENTION_DAYS"
+DEFAULT_ANALYTICS_RETENTION_DAYS = 90
+
+
+def analytics_retention_days() -> int:
+    """A bad value must not take the site down over analytics: use the default."""
+
+    raw = os.getenv(ANALYTICS_RETENTION_ENV, "").strip()
+    if not raw:
+        return DEFAULT_ANALYTICS_RETENTION_DAYS
+    # The privacy page promises the default and no longer.
+    if raw.isdigit() and 0 < int(raw) <= DEFAULT_ANALYTICS_RETENTION_DAYS:
+        return int(raw)
+    logger.warning(
+        "%s is not a number of days from 1 to %d; using the default.",
+        ANALYTICS_RETENTION_ENV,
+        DEFAULT_ANALYTICS_RETENTION_DAYS,
+    )
+    return DEFAULT_ANALYTICS_RETENTION_DAYS
+
+
 THROTTLE_KEY_ENV = "HOSTED_AUTH_THROTTLE_KEY"
 THROTTLE_KEY_MIN_BYTES = 32
 _THROTTLE_KEY_ERROR = (
@@ -331,6 +353,10 @@ class HostedSettings:
     # Service-wide ceiling on verification and password-reset mail.
     account_mail_per_hour: int = DEFAULT_MAIL_PER_HOUR
     account_mail_per_day: int = DEFAULT_MAIL_PER_DAY
+    # First-party usage analytics (backend/HOSTED_ANALYTICS.md). Off unless
+    # HOSTED_ANALYTICS=on; events are deleted after this many days.
+    analytics_enabled: bool = False
+    analytics_retention_days: int = DEFAULT_ANALYTICS_RETENTION_DAYS
 
     @classmethod
     def from_env(cls) -> HostedSettings:
@@ -376,6 +402,8 @@ class HostedSettings:
             account_mail_per_day=_positive_int(
                 "HOSTED_ACCOUNT_MAIL_PER_DAY", DEFAULT_MAIL_PER_DAY
             ),
+            analytics_enabled=os.getenv(ANALYTICS_ENV, "").strip().casefold() == "on",
+            analytics_retention_days=analytics_retention_days(),
         )
 
     @property

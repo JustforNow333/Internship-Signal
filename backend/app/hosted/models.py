@@ -6,6 +6,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     Date,
@@ -1088,3 +1089,101 @@ class HostedAuthDevice(Base):
         DateTime(timezone=True), nullable=False
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# First-party usage analytics (revision 20261231_0017, backend/HOSTED_ANALYTICS.md).
+# Every row belongs to one account and is deleted with it.
+ANALYTICS_EVENT_TYPES = (
+    "visit",
+    "onboarding_started",
+    "onboarding_completed",
+    "company_followed",
+    "company_unfollowed",
+    "company_paused",
+    "company_resumed",
+    "job_viewed",
+    "apply_clicked",
+    "job_saved",
+    "job_unsaved",
+    "job_dismissed",
+    "job_restored",
+    "job_applied",
+    "job_unapplied",
+    "preferences_changed",
+    "alert_frequency_changed",
+    "alerts_paused",
+    "alerts_resumed",
+    "company_requested",
+)
+_ANALYTICS_EVENT_SQL = ", ".join(f"'{value}'" for value in ANALYTICS_EVENT_TYPES)
+
+
+class HostedAnalyticsSubject(Base):
+    """An account's pseudonym, test-account flag and first-time stamps."""
+
+    __tablename__ = "hosted_analytics_subjects"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("hosted_users.id", ondelete="CASCADE"), primary_key=True
+    )
+    code: Mapped[str] = mapped_column(String(16), nullable=False, unique=True)
+    excluded: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    onboarding_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    onboarding_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    first_interaction_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    first_apply_click_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+
+class HostedAnalyticsEvent(Base):
+    """One thing an account did. Nothing free-form is stored."""
+
+    __tablename__ = "hosted_analytics_events"
+    __table_args__ = (
+        CheckConstraint(
+            f"event_type IN ({_ANALYTICS_EVENT_SQL})", name="event_type"
+        ),
+        Index("ix_hosted_analytics_events_user_time", "user_id", "occurred_at"),
+        Index("ix_hosted_analytics_events_type_time", "event_type", "occurred_at"),
+        Index("ix_hosted_analytics_events_time", "occurred_at"),
+    )
+
+    id: Mapped[int] = mapped_column(
+        BigInteger().with_variant(Integer, "sqlite"), primary_key=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("hosted_users.id", ondelete="CASCADE"), nullable=False
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    # Deliberately not a foreign key: checking one locks the job row, which an
+    # import holds until it commits, and the event would be dropped.
+    job_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    company_id: Mapped[str | None] = mapped_column(String(120))
+    detail: Mapped[str | None] = mapped_column(String(64))
+
+
+class HostedAnalyticsRecording(Base):
+    """A time recording was switched on. No account and no activity."""
+
+    __tablename__ = "hosted_analytics_recording"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # True while running, then NULL: unique, so only one span is ever open.
+    open: Mapped[bool | None] = mapped_column(Boolean, unique=True)

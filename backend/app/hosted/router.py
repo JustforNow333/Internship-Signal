@@ -31,6 +31,15 @@ from internship_signal.domain.roles import current_tracks, taxonomy
 
 from . import auth_devices, auth_email_limits, auth_throttle
 from .account_deletion import delete_account
+from .analytics.changes import (
+    Event,
+    match_events,
+    match_state,
+    preference_events,
+    preference_state,
+    watchlist_events,
+)
+from .analytics.events import record as record_activity
 from .career_level import DEFAULT_CAREER_LEVELS
 from .company_families import open_role_families
 from .company_recommendations import recommend
@@ -40,6 +49,7 @@ from .catch_up import (
     resolve_user_catch_ups,
 )
 from .dependencies import (
+    after_response,
     CurrentIdentity,
     get_current_identity,
     get_current_identity_for_deletion,
@@ -1040,8 +1050,10 @@ def verify_email(
 def me(
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
+    services: HostedServices = Depends(get_services),
 ) -> UserResponse:
     response = _user_response(identity.user)
+    response.activity_tracking = services.settings.analytics_enabled
     finished = db.scalar(
         select(func.max(HostedJobImportRun.completed_at)).where(
             HostedJobImportRun.source_type == HOSTED_COLLECTION_SOURCE_TYPE,
@@ -1493,6 +1505,7 @@ def get_preferences(
 )
 def put_preferences(
     payload: PreferencesUpdate,
+    background: BackgroundTasks,
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
@@ -1512,6 +1525,8 @@ def put_preferences(
     # Alert frequency and the global pause govern Phase 3 delivery only, so
     # they deliberately do not trigger match reconciliation.
     previous_frequency = preferences.alert_frequency
+    previous_state = preference_state(preferences)
+    first_save = preferences.updated_at == preferences.created_at
     matching_changed = (
         list(preferences.role_ids) != list(payload.role_ids)
         or list(preferences.role_tracks) != role_tracks
@@ -1557,8 +1572,19 @@ def put_preferences(
         rehome_user_pending_items(
             db, user_id=identity.user.id, frequency=payload.alert_frequency, now=now
         )
+    events = preference_events(previous_state, preference_state(preferences))
+    if first_save and db.scalar(
+        select(UserCompanyWatch.company_id)
+        .where(UserCompanyWatch.user_id == identity.user.id)
+        .limit(1)
+    ):
+        events.append(Event("onboarding_completed"))
     db.commit()
-    return _preferences_response(preferences)
+    response = _preferences_response(preferences)
+    after_response(
+        background, db, record_activity, services, identity.user.id, events, now=now
+    )
+    return response
 
 
 def _watch_response(watch: UserCompanyWatch) -> CompanyWatchResponse:
@@ -1590,6 +1616,7 @@ def get_watchlist(
 )
 def put_watchlist(
     payload: WatchlistUpdate,
+    background: BackgroundTasks,
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
@@ -1669,8 +1696,18 @@ def put_watchlist(
             removed_company_ids=removed,
             now=now,
         )
+    events = watchlist_events(previous_state, next_state)
+    # Setup is complete once saved preferences and a watchlist both persist.
+    if not previous_state and next_state:
+        preferences = db.get(UserPreference, identity.user.id)
+        if preferences is not None and preferences.updated_at != preferences.created_at:
+            events.append(Event("onboarding_completed"))
     db.commit()
-    return [_watch_response(watch) for watch in watches]
+    response = [_watch_response(watch) for watch in watches]
+    after_response(
+        background, db, record_activity, services, identity.user.id, events, now=now
+    )
+    return response
 
 
 # The evidence columns are deferred; load them with the page, not row by row.
@@ -1873,17 +1910,21 @@ def get_match(
 def update_match(
     match_id: uuid.UUID,
     payload: MatchUpdate,
+    background: BackgroundTasks,
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
 ) -> MatchResponse:
-    match, job = _owned_match(db, identity.user.id, match_id)
+    # Read before the commit: a failed read afterwards must not need the database.
+    user_id = identity.user.id
+    match, job = _owned_match(db, user_id, match_id)
     now = services.clock()
     # Validate before changing anything so a rejected request writes nothing.
     if payload.applied_at is not None and payload.applied_at > now:
         raise HTTPException(
             status_code=422, detail="applied_at cannot be in the future."
         )
+    previous_state = match_state(match)
     # Save, dismiss and applied are independent states: the current frontend
     # exposes a save toggle only, so dismissing never silently clears a save.
     if payload.saved is not None:
@@ -1900,8 +1941,15 @@ def update_match(
             # Repeat marking keeps the original applied date.
             match.applied_at = now
     match.updated_at = now
+    events = match_events(
+        previous_state, match_state(match), job_id=job.id, company_id=job.company_id
+    )
     db.commit()
-    return _match_responses(db, [(match, job)], now)[0]
+    response = _match_responses(db, [(match, job)], now)[0]
+    after_response(
+        background, db, record_activity, services, user_id, events, now=now
+    )
+    return response
 
 
 @router.post(
@@ -1912,6 +1960,7 @@ def update_match(
 )
 def request_company(
     payload: CompanyRequestInput,
+    background: BackgroundTasks,
     identity: CurrentIdentity = Depends(get_current_identity),
     db: Session = Depends(get_db),
     services: HostedServices = Depends(get_services),
@@ -1925,10 +1974,20 @@ def request_company(
     )
     db.add(request)
     db.commit()
-    return CompanyRequestResponse(
+    response = CompanyRequestResponse(
         id=request.id,
         company_name=request.company_name,
         career_url=request.career_url,
         status="received",
         created_at=request.created_at,
     )
+    after_response(
+        background,
+        db,
+        record_activity,
+        services,
+        identity.user.id,
+        [Event("company_requested")],
+        now=response.created_at,
+    )
+    return response

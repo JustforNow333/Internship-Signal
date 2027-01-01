@@ -19,6 +19,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from . import config, store
 from .ask import ask
+from .hosted.analytics.housekeeping import Housekeeper
+from .hosted.analytics.ingest import router as activity_router
 from .hosted.router import router as hosted_router
 from .hosted.services import HostedServices
 from .hosted.settings import running_on_railway, validate_web_settings
@@ -315,7 +317,15 @@ async def lifespan(application: FastAPI):
     install_access_log_redaction()
     install_asgi_trace_suppression()
     install_websocket_log_redaction()
-    yield
+    services = application.state.hosted_services
+    keeper = None if services.database is None else Housekeeper(services)
+    if keeper is not None:
+        keeper.start()
+    try:
+        yield
+    finally:
+        if keeper is not None:
+            keeper.stop()
 
 
 # The interactive API docs are a local development aid; production serves none.
@@ -335,6 +345,7 @@ HOSTED_MUTATION_PREFIXES = (
     "/api/watchlist",
     "/api/company-requests",
     "/api/me",
+    "/api/activity",
 )
 
 app.state.hosted_services = HostedServices.build()
@@ -564,6 +575,7 @@ async def safe_database_error(_request: Request, _exc: SQLAlchemyError):
 
 
 app.include_router(hosted_router)
+app.include_router(activity_router)
 
 
 def _ingest_text(csv_text: str) -> dict:
