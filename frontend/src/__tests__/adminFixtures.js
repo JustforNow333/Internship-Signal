@@ -98,3 +98,119 @@ export const userDetail = () => ({
     recent: [{ date: "2026-12-30", status: "sent", kind: "catch_up", frequency: "daily", items: 4 }],
   },
 });
+
+const cell = (week, active, eligible) => ({ week, active, eligible });
+const waits = (counts) => ({
+  buckets: ["Within an hour", "1 to 24 hours", "1 to 7 days", "After 7 days", "Not yet"].map(
+    (label, index) => ({ label, count: counts[index] }),
+  ),
+  median_seconds: 5 * 3600,
+  accounts: counts.reduce((sum, count) => sum + count, 0),
+});
+
+export const retention = () => ({
+  ...envelope(),
+  days: [
+    { day: 1, returned: 4, eligible: 6 },
+    { day: 7, returned: 1, eligible: 2 },
+    { day: 30, returned: 0, eligible: 0 },
+  ],
+  cohorts: [
+    { starting: "2026-11-30", accounts: 6, weeks: [cell(1, 6, 6), cell(2, 1, 2), cell(3, 0, 0)] },
+  ],
+  returned_after_signup_day: { count: 3, eligible: 5 },
+  matched_never_engaged: { count: 1, eligible: 4 },
+  once_never_returned: { count: 0, eligible: 0 },
+  time_to_first_match: waits([3, 1, 0, 0, 2]),
+  time_to_first_interaction: waits([1, 2, 1, 0, 1]),
+  conversion: {
+    recorded: true,
+    viewed: 10,
+    viewed_then_clicked: 4,
+    clicked_without_view: 2,
+    active_users: 4,
+    saved_or_applied: 1,
+  },
+});
+
+export const content = () => ({
+  ...envelope(),
+  followed: [{ company: "Stripe", followers: 4, paused: 1 }],
+  weak_coverage: [{ company: "Capital One", followers: 3, coverage: "delayed" }],
+  no_matches: [{ company: "Capital One", followers: 3, without_match: 2 }],
+  activity: [
+    {
+      company: "Stripe",
+      matches: 9,
+      users_matched: 4,
+      views: null,
+      clicks: null,
+      saved: 2,
+      applied: null,
+      withheld: ["applied"],
+    },
+  ],
+  requested: [{ company: "Acme", accounts: 2 }],
+  roles: { items: [{ role: "Software engineering", accounts: 5 }], withheld: 2 },
+  postings: {
+    viewed: null,
+    clicked: null,
+    saved: {
+      items: [{ title: "Software Intern", company: "Stripe", open: false, accounts: 2 }],
+      withheld: 3,
+    },
+    dismissed: { items: [], withheld: 0 },
+  },
+});
+
+export const notifications = () => ({
+  ...envelope(),
+  emails: { queued_now: 1, accepted: 20, failed: 2, uncertain: 1, cancelled: 3 },
+  accepted_by_kind: { openings: 18, catch_up: 2 },
+  jobs_in_accepted_emails: 41,
+  recipients: 5,
+  location_alerts: { released: 1, held_now: 2 },
+  frequencies: { daily: 4, as_detected: 2 },
+  paused_now: { paused: 1, global_pause: 1, frequency_off: 0 },
+  pauses_in_range: null,
+  latency: [{ frequency: "daily", items: 40, median_seconds: 7200, p90_seconds: 180_000 }],
+  queue: { waiting: 1, due: 0, oldest_due_minutes: null },
+  failures: [{ outcome: "retryable_failure", error_code: "timeout", attempts: 3 }],
+  unavailable: ["Email opens"],
+});
+
+export const system = () => ({
+  ...envelope(),
+  collections: {
+    last_success: "2026-12-31T20:40:00+00:00",
+    recent: [
+      {
+        started_at: "2026-12-31T20:30:00+00:00",
+        status: "succeeded",
+        minutes_after_slot: 13,
+        import_minutes: 10,
+        jobs_received: 900,
+        jobs_inserted: 12,
+        matches_created: 3,
+      },
+    ],
+    daily: days.map((date) => ({ date, succeeded: 12, failed: 0, minutes: 24 })),
+  },
+  sources: {
+    totals: { complete: 60, partial: 3, failed: 2, not_attempted: 0 },
+    by_adapter: [
+      { adapter: "workday", complete: 30, partial: 1, failed: 2, not_attempted: 0 },
+    ],
+  },
+  problems: {
+    as_of: "2026-12-31T20:35:00+00:00",
+    total: 2,
+    items: [
+      { source: "Figma", adapter: "workday", state: "failing", last_full: null },
+      { source: "Capital One", adapter: "workday", state: "failing", last_full: "2026-12-29T14:00:00+00:00" },
+    ],
+  },
+  queue: { waiting: 0, due: 2, oldest_due_minutes: 4 },
+  failures: [],
+  unavailable: ["The monitor's last run and health"],
+});

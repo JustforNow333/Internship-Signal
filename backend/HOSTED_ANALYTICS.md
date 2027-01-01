@@ -105,76 +105,194 @@ join a code to its account, and with a handful of users the owner may recognise
 a person from behaviour alone. Treat the dashboard as personal data.
 
 Posting-level and role-level rankings hide rows reached by fewer than two
-accounts.
+accounts, and an employer's views, clicks, saves and applications show only when
+two or more accounts did them. Follower counts by employer are shown from one,
+because they decide which coverage to repair; with only a few accounts the owner
+could work out from them who follows what.
 
 ## Definitions
 
 Reporting timezone: `America/New_York` (`HOSTED_ANALYTICS_TIMEZONE`). A day runs
 midnight to midnight there. Ranges include today; "last 7 days" is today and the
-six days before. The previous period is the same number of days just before.
+six days before; a custom range covers at most 366 days. The previous period is
+the same number of days just before.
+
+Percentages are shown only when the denominator is at least 5; counts always.
 
 ### What was watched
 
 When recording was on comes from the switch itself
 (`hosted_analytics_recording`), not from the events, and is cut off where events
 are no longer kept. A window is **watched** when all of it up to now lies inside
-one such span. A count of nothing is reported only for a watched window;
-otherwise it is a dash, never zero. A count above zero from a partly watched
-window is a minimum. A range with anything unwatched is "partly recorded" and is
-not compared with the previous period. A write that fails while recording is on
-(logged `outcome=skipped`) cannot be detected from these records.
+one such span. One rule follows everywhere:
 
+- A count of nothing is reported only for a watched window. Otherwise it is a
+  dash, never zero. A count above zero from a partly watched window is a minimum.
+- A range with anything unwatched is "partly recorded" and is not compared with
+  the previous period.
+- A day, week or account enters a rate only if all of the time it needs was
+  watched. **Lifetime** figures (came back after signup day, never engaged,
+  active one day only, time to first interaction) take only accounts watched
+  from the moment of registration to now, or to when recording stopped.
+
+With recording off, these are as of the day it stopped, and the page says so.
+
+Two limits. Turning recording off and on again removes every account registered
+before the gap from the lifetime figures, and older days and weeks that touch the
+gap from retention. A write that fails while recording is on (logged
+`outcome=skipped`) cannot be detected from these records.
+
+### Terms
 
 - **Activity**: any event above. **Active day**: a day with activity.
-- **Session**: activity with no gap over 30 minutes.
-- **Active users**: accounts with activity in the day, 7 days or 30 days ending
-  on the range's last day (DAU, WAU, MAU).
-- **Returning**: active in the range on a day after the registration day.
+- **Session**: activity with no gap over 30 minutes, counted within the range.
 - **Completed onboarding**: recorded `onboarding_completed`, or preferences
-  saved and a watchlist held now (no date).
+  saved and a watchlist held now (no date), since setup can finish while nothing
+  is recording it.
 - **Interacted with a job**: viewed, clicked, saved, dismissed or marked applied.
-- **Day N retention**: of accounts registered on day *s* with day *s+N* fully
-  past and recorded, the share active on day *s+N*.
-- **Week k retention**: active on any of days 7k-6 to 7k after registration,
-  among accounts for which those days are fully past.
-- **Interacted once, never returned**: exactly one active day, 7 or more days ago.
-- **View to click**: of (account, posting) pairs viewed in the range, the share
-  also clicked in the range. Card clicks without a view are counted separately.
-- Percentages are shown only when the denominator is at least 5; counts always.
 
-### Metric dictionary
-
-"All history" means it is read from product tables. "From recording" means
-nothing exists before `HOSTED_ANALYTICS=on`, and at most 90 days are kept. The
-dashboard shows such a figure as unavailable, never as zero.
+### Overview
 
 | Metric | Definition | Available |
 | --- | --- | --- |
-| Registered / new signups | accounts by creation time | all history (deleted accounts are gone) |
-| Verified | `email_verified_at` set | all history |
-| Completed onboarding | above | derived for old accounts |
-| Onboarding started | first `onboarding_started` | from recording |
-| DAU / WAU / MAU, returning, sessions, active days | above | from recording |
-| Matches generated | matches by `matched_at` | all history |
-| Users receiving matches | distinct accounts of those | all history |
-| Job detail views, application clicks | events | from recording |
-| Saved jobs | still saved, by `saved_at` | all history, current state |
-| Marked applied | still applied, by `applied_at` | all history, current state |
-| Alert emails accepted | batches `sent` by `sent_at`; provider acceptance, not delivery | all history |
-| Notifications paused | global pause or frequency `paused`, now | current only |
-| Funnel | registration cohort of the range; each stage also needs every earlier one | views and clicks from recording |
-| Time to first match | first `matched_at` minus registration | all history |
-| Time to first interaction | first interaction minus registration | accounts registered since recording |
-| Day N / week k, view to click | above | from recording |
-| Discovery to acceptance | item `sent_at` minus job `first_seen_at`, import alerts | all history |
-| Collection time | import finish minus its scheduled 2-hour `:17` slot | all history |
-| Source states | latest observations and `coverage_report.standing_states` | current |
-| Delivery, opens, email clicks | not collected | **unavailable** |
-| Monitor runs | kept on the monitor's own volume | **unavailable here** |
-| Duplicate suppressions | logged only, never stored | **unavailable** |
+| Registered, verified, completed setup, paused | counts now | all history (deleted accounts are gone) |
+| New signups | accounts created in the range | all history |
+| DAU / WAU / MAU | accounts active in the 1, 7 or 30 days ending on the range's last day | from recording |
+| Active users | accounts active in the range | from recording |
+| Returning users | active in the range on a day after the signup day | from recording |
+| Matches generated, users who got one | matches by `matched_at`; distinct accounts | all history |
+| Job detail views, application clicks | events in the range | from recording |
+| Jobs saved / marked applied | still saved or applied, by when it was set; not compared with the previous period | current state |
+| Alert emails accepted | batches `sent`, by `sent_at`; **not** delivery | all history |
+| Funnel | accounts registered in the range: registered, verified, completed setup, got a match, interacted, clicked or marked applied; each step also needs the ones above | views and clicks from recording |
+
+### Users
+
+One row per account, by code. Active days, sessions, views and clicks cover the
+range (with active days against the previous period); companies followed,
+matches, saved, dismissed, applied and emails accepted are current totals.
+
+### Retention and conversion
+
+Retention covers all accounts whatever range is chosen.
+
+| Metric | Definition (of accounts …) | Available |
+| --- | --- | --- |
+| Day 1 / 7 / 30 | registered on day *s*, where day *s+N* is over and was all recorded: active on day *s+N* | from recording |
+| Signup week cohorts | grouped by Monday-start signup week (last 12); week *k* is days 7k-6 to 7k, counted once that window is over and fully recorded | from recording |
+| Came back after signup day | watched since registration, registered before today: any later active day | from recording |
+| Got matches, never engaged | watched since registration, first match at least a day old while recording: no interaction | from recording |
+| Active one day only | watched since registration, first active day a week or more ago: exactly one active day | from recording |
+| Time to first match | all: first `matched_at` minus registration, median and bands | all history |
+| Time to first interaction | watched since registration: first interaction minus registration | from recording |
+| View to application click | (account, posting) pairs viewed in the range: clicked at or after the first of those views, in the range. Other clicked pairs (straight from a card, or viewed only before the range) are counted separately. In a partly recorded range the share is a minimum | from recording |
+| Active users who saved or applied | active in the range: saved or marked applied in the range | from recording |
+
+### Employers and jobs
+
+| Ranking | Definition | Available |
+| --- | --- | --- |
+| Most followed | watchlists now, with paused | current |
+| Weak coverage | followed employers that are delayed or only partly read (the site's seven-day rule) or have no direct source | current |
+| Followed, never matched | followers with no match from that employer | all history |
+| Requested | distinct accounts per requested name, ignoring case; anything containing `@` is shown as "[address removed]" | all history |
+| Role categories | saved preferences now; withheld under 2 accounts | current |
+| Employers by matches and engagement | matches, users matched, views, clicks, saves, applied in the range; the last four only when two or more accounts did them | views and clicks from recording |
+| Viewed / clicked postings | distinct accounts in the range; withheld under 2 | from recording |
+| Saved / dismissed postings | still saved or dismissed, set in the range; withheld under 2 | current state |
+
+### Notifications
+
+| Metric | Definition | Available |
+| --- | --- | --- |
+| Accepted | batches `sent` by `sent_at`: the provider took it. **Not** delivery | all history |
+| Failed / uncertain / cancelled | by last change / cancellation time | all history |
+| Queued, queue age | pending or processing now; age of the oldest due | current |
+| Jobs in emails, recipients, opening vs catch-up | items and batches accepted in the range | all history |
+| Location alerts released / held | confirmed in the range / held within 7 days and unconfirmed | all history |
+| Frequency distribution, paused now | preferences now | current |
+| Paused in range | `alerts_paused` plus changes to "off" | from recording |
+| Discovery to acceptance | item `sent_at` minus job `first_seen_at`, opening alerts only, median and 9th decile by frequency | all history |
+| Delivery, bounces, opens, email clicks | not collected | **unavailable** |
+
+### System health
+
+Covers every account; never filtered. Collection runs by start day; "slot to
+finished import" is the delay from the two-hour `:17` slot plus the import time
+(the monitor's assumption, `monitoring.checks.Limits`). Source counts are of the
+latest run that recorded sources; problems are
+`coverage_report.standing_states` other than trusted. Last monitor run
+(kept on the monitor's volume) and duplicate suppressions (logged only) are
+**unavailable**.
 
 Test and owner accounts are excluded from every account metric unless "include
-test accounts" is chosen. System health is operational and covers everything.
+test accounts" is chosen.
+
+## Performance and cost
+
+Measured 2027-01-01 on a developer laptop (local PostgreSQL, one API process)
+with invented data: per account, 600 events, 60 matches and 40 alert emails over
+90 days, plus 36,000 source observations. Production hardware differs.
+
+| Median for a 90-day range | 10 users | 100 users | 1,000 users |
+|---|---|---|---|
+| Overview | 22 ms | 94 ms | 830 ms |
+| Users | 16 ms | 73 ms | 682 ms |
+| One user | 14 ms | 17 ms | 38 ms |
+| Retention | 17 ms | 102 ms | 825 ms |
+| Employers and jobs | 130 ms | 170 ms | 646 ms |
+| Notifications | 15 ms | 29 ms | 162 ms |
+| System health | 326 ms | 326 ms | 343 ms |
+
+- **Student requests:** saving a job takes 8 to 9 ms with recording off and about
+  10 ms with it on, with the write after the response. Reporting an event takes
+  6 ms. Collection and alert delivery load no analytics code.
+- **Storage:** about 260 bytes an event with indexes. Assuming 10 events per
+  user per day: 5 MB at 20 users, 23 MB at 100 and 230 MB at 1,000. Each database
+  backup grows with it.
+- **Cleanup:** the web service deletes expired events when it starts and every
+  hour, and every scheduled collection does too, in batches of 5,000 until none
+  are left (a collection spends at most 10 seconds on it).
+- **Cost:** at Railway's published volume rate ($0.15 per GB-month), 230 MB is
+  under $0.04 a month. Event writes at 1,000 users are about a minute of one
+  process a day. No new service, worker or subscription. Expected total: under
+  $0.10 a month even at 1,000 users, if the event-rate assumption holds.
+- The dashboard does not poll or cache; a tab queries when opened. Well past
+  1,000 users, cache the overview and retention results for a few minutes.
+
+## Delivery events from Resend (assessed, not built)
+
+Today "accepted by the provider" is all that is known. Resend's webhooks could
+add delivery, delay, bounce, spam-complaint and suppression events. Checked
+against Resend's documentation and pricing page on 2026-12-31:
+
+- One signed webhook endpoint is included on the free plan, with all events and
+  no listed fee.
+- It needs a public `POST` route that answers 200. Signatures arrive in the
+  `svix-id`, `svix-timestamp` and `svix-signature` headers and must be verified
+  over the raw body (the `svix` library does it).
+- Delivery is at least once and unordered: deduplicate on `svix-id`. Failed
+  calls are retried for about 27 hours; an endpoint that keeps failing is
+  disabled and the team is emailed.
+
+What building it would take:
+
+1. Link events to sends. The mailer currently discards the send response and
+   sends no tags. Either add a `tags` entry with the batch id to the send, or
+   store the returned email id. Resend's pages do not say that the event's
+   `data.email_id` equals the send response's id, so a tag is safer.
+2. An additive table: event id (unique), batch (cascading delete), type, time.
+   Nothing else from the payload, which also carries the address.
+3. The route, exempt from the browser origin and CSRF checks, with the body
+   size limit, a signature check that fails closed, and its own tests.
+4. Owner configuration: create the webhook in Resend, set its signing secret on
+   the web service.
+5. A privacy page update: delivery status of your alert emails.
+
+Rolling back such a release means removing the webhook in Resend first.
+
+Opens and clicks are a separate, per-domain Resend setting and stay off: they
+are the tracking this dashboard deliberately does without.
 
 ## Owner access
 

@@ -156,3 +156,29 @@
   .admin-funnel li { grid-template-columns: minmax(0, 1fr) 80px; }
   .admin-funnel-label { grid-column: 1 / -1; }
 }
+.admin-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 0 20px;
+  align-items: start;
+}
+.admin-card { min-width: 0; margin-top: 12px; }
+.admin-card h3 { margin: 0 0 8px; font-size: 1rem; }
+.admin-cards > .admin-section { min-width: 0; }
+.admin-after { margin: 8px 0 0; }
+.admin-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.admin-bars li {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(0, 3fr) 48px;
+  align-items: center;
+  gap: 12px;
+}
+.admin-table .admin-wrap { display: inline-block; white-space: normal; min-width: 220px; }
+.admin-unavailable { margin: 0; padding-left: 18px; color: var(--ink-soft); }
+.admin-tile-value-small { font-size: 1.15rem; padding: 6px 0; }
+/* Cohort shading: one hue, darker for more, with the counts always written. */
+.admin-table td.heat-0 { background: #f0f7f5; }
+.admin-table td.heat-1 { background: #dcece7; }
+.admin-table td.heat-2 { background: #b9dbd1; }
+.admin-table td.heat-3 { background: #8fc5b6; }
+.admin-table td.heat-4 { background: #00795f; color: #fff; }

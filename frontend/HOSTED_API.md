@@ -127,8 +127,9 @@ validation, and Applied semantics on demo fixtures.
 204 and the app never waits for it. The app reports only while `GET /api/me`
 says `activity_tracking: true`. See `backend/HOSTED_ANALYTICS.md`.
 
-`GET /api/admin/overview`, `/api/admin/users` and `/api/admin/users/{code}` serve
-the owner dashboard at `/admin`. Each takes `range` (`today`, `7d`, `30d`,
+`GET /api/admin/overview`, `users`, `users/{code}`, `retention`, `content`,
+`notifications` and `system` (all under `/api/admin/`) serve the owner dashboard
+at `/admin`. Each takes `range` (`today`, `7d`, `30d`,
 `90d`, or `custom` with `start` and `end`) and `include_test`; the list also
 takes `sort`, `order`, `page`, `page_size`, `verified`, `onboarding`,
 `activity` and `paused`. Only the configured owner with a recent sign-in may

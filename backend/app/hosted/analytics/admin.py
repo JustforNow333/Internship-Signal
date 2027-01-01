@@ -17,9 +17,13 @@ from sqlalchemy.orm import Session
 from ..dependencies import get_db, get_services
 from ..services import HostedServices
 from . import data
+from .content import content as build_content
 from .overview import overview as build_overview
+from .notifications import notifications as build_notifications
 from .owner import require_owner
 from .periods import Period, Recording, local_day, resolve, zone_named
+from .retention import retention as build_retention
+from .system import system as build_system
 from .users import MAX_PAGE_SIZE, PAGE_SIZE, SORTS, detail, page, rows
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_owner)])
@@ -142,3 +146,41 @@ def get_user(code: str, current: View = Depends(view)) -> dict:
     if account is None:
         raise HTTPException(status_code=404, detail="No such user.")
     return current.envelope() | detail(current.db, account, current.period, current.recording)
+
+
+@router.get("/retention")
+def get_retention(current: View = Depends(view)) -> dict:
+    return current.envelope() | build_retention(
+        current.db,
+        current.population,
+        current.period,
+        current.recording,
+        now=current.services.clock(),
+    )
+
+
+@router.get("/content")
+def get_content(current: View = Depends(view)) -> dict:
+    return current.envelope() | build_content(
+        current.db, current.services, current.population, current.period, current.recording
+    )
+
+
+@router.get("/notifications")
+def get_notifications(current: View = Depends(view)) -> dict:
+    return current.envelope() | build_notifications(
+        current.db,
+        current.population,
+        current.period,
+        current.recording,
+        now=current.services.clock(),
+    )
+
+
+@router.get("/system")
+def get_system(current: View = Depends(view)) -> dict:
+    """Operational records cover everything, test accounts included."""
+
+    return current.envelope() | build_system(
+        current.db, current.period, now=current.services.clock()
+    )

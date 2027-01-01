@@ -2,7 +2,11 @@
 // until /api/admin has answered, and everyone else gets the ordinary page.
 import { useState } from "react";
 import LandingPage from "../hosted/LandingPage.jsx";
+import ContentTab from "./ContentTab.jsx";
+import NotificationsTab from "./NotificationsTab.jsx";
 import OverviewTab from "./OverviewTab.jsx";
+import RetentionTab from "./RetentionTab.jsx";
+import SystemTab from "./SystemTab.jsx";
 import UsersTab, { FIRST_LIST } from "./UsersTab.jsx";
 import { day } from "./format.js";
 import { useAdmin } from "./useAdmin.js";
@@ -11,6 +15,10 @@ import "./admin.css";
 const TABS = [
   ["overview", "Overview"],
   ["users", "Users"],
+  ["retention", "Retention"],
+  ["content", "Employers & jobs"],
+  ["notifications", "Notifications"],
+  ["system", "System health"],
 ];
 
 const RANGES = [
@@ -176,6 +184,10 @@ export default function AdminPage({ client, navigate, onSignInAgain }) {
           </p>
         )}
         {tab === "overview" && data && <OverviewTab data={data} days={lengthOf(data.range)} />}
+        {tab === "retention" && data && <RetentionTab data={data} />}
+        {tab === "content" && data && <ContentTab data={data} />}
+        {tab === "notifications" && data && <NotificationsTab data={data} />}
+        {tab === "system" && data && <SystemTab data={data} days={lengthOf(data.range)} />}
         {tab === "users" && (
           <UsersTab
             client={client}

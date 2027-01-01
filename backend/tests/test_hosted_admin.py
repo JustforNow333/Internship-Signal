@@ -30,7 +30,18 @@ from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixt
     match_postgres_url,
 )
 
-PATHS = ("/api/admin/overview", "/api/admin/users", "/api/admin/users/FS-22222")
+PATHS = tuple(
+    f"/api/admin/{name}"
+    for name in (
+        "overview",
+        "users",
+        "users/FS-22222",
+        "retention",
+        "content",
+        "notifications",
+        "system",
+    )
+)
 NOW = datetime(2026, 8, 3, 12, 0, tzinfo=UTC)  # the fixtures' clock; 08:00 in New York
 
 
@@ -382,6 +393,10 @@ def test_a_stopped_recording_is_not_shown_as_a_quiet_spell(beta) -> None:
     save_preferences(late)
     newest = get(client, "/api/admin/users", range="today", sort="registered")["items"][0]
     assert newest["onboarding"] == "completed"
+
+    beta["clock"].value = utc(8, 20)  # past the older account's day 30
+    days = get(client, "/api/admin/retention")["days"]
+    assert days[2] == {"day": 30, "returned": 0, "eligible": 0}
 
 
 def test_coming_back_is_not_cut_off_at_the_chosen_range(beta) -> None:

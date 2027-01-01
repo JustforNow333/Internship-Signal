@@ -3,12 +3,21 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App from "../App.jsx";
 import { HostedApiError, createHttpHostedApi, createMockHostedApi } from "../hosted/api.js";
-import { overview, userDetail, users } from "./adminFixtures.js";
+import {
+  content,
+  notifications,
+  overview,
+  retention,
+  system,
+  userDetail,
+  users,
+} from "./adminFixtures.js";
+
+const SECTIONS = { overview, retention, content, notifications, system };
 
 const answers = (path, params) => {
-  if (path === "overview") return overview();
   if (path === "users") return users(params);
-  return userDetail();
+  return (SECTIONS[path] || userDetail)();
 };
 
 function ownerClient(answer = answers) {
@@ -357,6 +366,118 @@ describe("users", () => {
     expect(asked(client)).toContainEqual({ path: "users/FS-7KQ2M", range: "30d" });
     fireEvent.click(screen.getByRole("button", { name: "← All users" }));
     expect(await screen.findByRole("table", { name: "Accounts by code" })).toBeInTheDocument();
+  });
+});
+
+describe("the other sections", () => {
+  const openTab = async (name, client = ownerClient()) => {
+    const view = show(client);
+    await screen.findByRole("heading", { name: "Owner dashboard" });
+    fireEvent.click(screen.getByRole("button", { name }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "page"),
+    );
+    return view;
+  };
+
+  it("calls views, clicks and pauses minimums when the range was partly recorded", async () => {
+    const client = ownerClient((path, params) => {
+      const answer = answers(path, params);
+      return path === "notifications" ? { ...answer, pauses_in_range: 2 } : answer;
+    });
+    await openTab("Retention", client);
+    const conversion = section("Conversion in the chosen range");
+    expect(conversion).toHaveTextContent("Clicked without an earlier view");
+    expect(conversion).toHaveTextContent("so the share is a minimum.");
+
+    fireEvent.click(screen.getByRole("button", { name: "Employers & jobs" }));
+    await screen.findByRole("heading", { name: "Postings" });
+    expect(section("Employers by matches and engagement")).toHaveTextContent(
+      "views and clicks are minimums",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Notifications" }));
+    await screen.findByRole("heading", { name: "Pauses and opt-outs" });
+    expect(section("Pauses and opt-outs")).toHaveTextContent("Recorded times; there may be more");
+  });
+
+  it("dates the retention figures once recording is off", async () => {
+    const client = ownerClient((path, params) => {
+      const answer = answers(path, params);
+      return {
+        ...answer,
+        recording: { ...answer.recording, enabled: false, until: "2026-12-29" },
+      };
+    });
+    await openTab("Retention", client);
+
+    expect(section("Retention")).toHaveTextContent(
+      "Recording is off: these figures are as of Dec 29, 2026; what happened since is not known.",
+    );
+  });
+
+  it("shows retention with counts beside every share", async () => {
+    const { container } = await openTab("Retention");
+    await screen.findByRole("heading", { name: "Retention" });
+
+    expect(tile("Day 1 retention")).toHaveTextContent("67%4 of 6.");
+    expect(tile("Day 7 retention")).toHaveTextContent("1 of 2");
+    expect(tile("Day 7 retention")).not.toHaveTextContent("%");
+    expect(tile("Day 30 retention")).toHaveTextContent("—No one yet");
+    const row = within(screen.getByRole("table", { name: "Retention by signup week" })).getAllByRole(
+      "row",
+    )[1];
+    expect(row).toHaveTextContent("6/6 100%1/2—");
+    expect(row.querySelector(".heat-4")).not.toBeNull();
+    expect(section("Conversion in the chosen range")).toHaveTextContent("40%4 of 10.");
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("ranks employers and postings, saying what is withheld", async () => {
+    const { container } = await openTab("Employers & jobs");
+    await screen.findByRole("heading", { name: "Postings" });
+
+    expect(section("Where coverage work would help most")).toHaveTextContent(
+      "Capital One3Delayed: nothing usable recently",
+    );
+    expect(screen.getByText("3 reached by only one account, not shown.")).toBeInTheDocument();
+    expect(screen.getAllByText("Not recorded in this range.")).toHaveLength(2);
+    expect(screen.getByRole("table", { name: "Most saved" })).toHaveTextContent(
+      "Software Intern · Stripe · closed2",
+    );
+    expect(screen.getByRole("table", { name: "Employer activity" })).toHaveTextContent("94——2<2");
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("calls provider acceptance what it is and names what is not collected", async () => {
+    const { container } = await openTab("Notifications");
+    await screen.findByRole("heading", { name: "Alert emails" });
+
+    expect(tile("Accepted by provider")).toHaveTextContent("20");
+    expect(screen.getByText(/It is not confirmed delivery/)).toBeInTheDocument();
+    expect(screen.getByText("Email opens: unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "Time from discovery to acceptance" })).toHaveTextContent(
+      "Daily402.0 hours2 days",
+    );
+    expect(tile("Paused in range")).toHaveTextContent("—Not recorded");
+    expect(tile("Oldest due")).toHaveTextContent("—Nothing due");
+    expect(container.textContent).not.toMatch(/delivered successfully/i);
+    expect(container.querySelector("[style]")).toBeNull();
+  });
+
+  it("reports collection and coverage from records", async () => {
+    const { container } = await openTab("System health");
+    await screen.findByRole("heading", { name: "Collection" });
+
+    expect(tile("Complete sources")).toHaveTextContent("60");
+    const problems = screen.getByRole("table", { name: "Outstanding coverage problems" });
+    expect(problems).toHaveTextContent("Last read in full");
+    expect(problems).toHaveTextContent("FigmaworkdayFailingNot in the last 30 days");
+    expect(problems).toHaveTextContent("Capital OneworkdayFailingDec 29, 2026");
+    expect(screen.getByText("Slowest day: 24 minutes")).toBeInTheDocument();
+    expect(screen.getByText("The monitor's last run and health")).toBeInTheDocument();
+    expect(screen.getByText(/does not replace the production monitor/)).toBeInTheDocument();
+    expect(container.querySelector("[style]")).toBeNull();
   });
 });
 
