@@ -2,7 +2,7 @@ import { Brand, RouteLink } from "./ui.jsx";
 
 // Keep this page true: change it in the same release that changes what is
 // stored, who processes it or how long it is kept, and move LAST_UPDATED.
-const LAST_UPDATED = { iso: "2026-12-31", text: "December 31, 2026" };
+const LAST_UPDATED = { iso: "2027-01-01", text: "January 1, 2027" };
 
 export default function PrivacyPage({ navigate }) {
   const contact = import.meta.env.VITE_CONTACT_EMAIL;

@@ -57,10 +57,10 @@ describe("privacy page", () => {
   it("says when it was last updated", () => {
     renderAt("/privacy");
 
-    const date = screen.getByText("December 31, 2026");
-    expect(date).toHaveAttribute("dateTime", "2026-12-31");
+    const date = screen.getByText("January 1, 2027");
+    expect(date).toHaveAttribute("dateTime", "2027-01-01");
     expect(date.parentElement.textContent).toBe(
-      "Last updated December 31, 2026",
+      "Last updated January 1, 2027",
     );
   });
 

@@ -192,7 +192,7 @@ export default function RetentionTab({ data }) {
               A click counts for a posting only when it comes after the account opened it. A click
               is not a confirmed application.
               {data.recording.coverage !== "full" &&
-                " Part of this range was not recorded, so a later click may be missing and so the share is a minimum."}
+                " Part of this range was not recorded, so the share reflects recorded activity only and may be incomplete: missing views or clicks could move it either way."}
             </p>
           </>
         )}

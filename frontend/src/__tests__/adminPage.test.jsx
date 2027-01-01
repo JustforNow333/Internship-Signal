@@ -380,7 +380,7 @@ describe("the other sections", () => {
     return view;
   };
 
-  it("calls views, clicks and pauses minimums when the range was partly recorded", async () => {
+  it("marks a partly recorded range: counts are minimums, the conversion share may be incomplete", async () => {
     const client = ownerClient((path, params) => {
       const answer = answers(path, params);
       return path === "notifications" ? { ...answer, pauses_in_range: 2 } : answer;
@@ -388,7 +388,11 @@ describe("the other sections", () => {
     await openTab("Retention", client);
     const conversion = section("Conversion in the chosen range");
     expect(conversion).toHaveTextContent("Clicked without an earlier view");
-    expect(conversion).toHaveTextContent("so the share is a minimum.");
+    expect(conversion).toHaveTextContent(
+      "the share reflects recorded activity only and may be incomplete",
+    );
+    // Missing views or clicks can move a share either way, so it is not a lower bound.
+    expect(conversion).not.toHaveTextContent(/minimum/i);
 
     fireEvent.click(screen.getByRole("button", { name: "Employers & jobs" }));
     await screen.findByRole("heading", { name: "Postings" });

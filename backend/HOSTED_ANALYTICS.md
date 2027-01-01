@@ -185,7 +185,7 @@ Retention covers all accounts whatever range is chosen.
 | Active one day only | watched since registration, first active day a week or more ago: exactly one active day | from recording |
 | Time to first match | all: first `matched_at` minus registration, median and bands | all history |
 | Time to first interaction | watched since registration: first interaction minus registration | from recording |
-| View to application click | (account, posting) pairs viewed in the range: clicked at or after the first of those views, in the range. Other clicked pairs (straight from a card, or viewed only before the range) are counted separately. In a partly recorded range the share is a minimum | from recording |
+| View to application click | (account, posting) pairs viewed in the range: clicked at or after the first of those views, in the range. Other clicked pairs (straight from a card, or viewed only before the range) are counted separately. In a partly recorded range the share reflects recorded activity only and may be incomplete: missing views or clicks can move it either way | from recording |
 | Active users who saved or applied | active in the range: saved or marked applied in the range | from recording |
 
 ### Employers and jobs
