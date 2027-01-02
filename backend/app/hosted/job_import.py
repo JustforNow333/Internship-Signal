@@ -67,7 +67,13 @@ from .row_ownership import (
 )
 from .services import utc_now
 from .settings import stage_alerts_from
-from .source_recovery import baseline_sources, carry_history, hold_alerts, mark_history
+from .source_recovery import (
+    FRESH_FOR,
+    baseline_sources,
+    carry_history,
+    hold_alerts,
+    mark_history,
+)
 from .timing import HostedTiming, stage
 
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
@@ -372,11 +378,20 @@ class JobImportService:
                             and mapped_job.newly_recognized
                             and mapped_job.company_id not in with_backlog
                         )
+                        old_listing = (
+                            undated
+                            and mapped_job.listed_backlog
+                            and (
+                                mapped_job.listed_on is None
+                                or mapped_job.listed_on < observed_at.date() - FRESH_FOR
+                            )
+                        )
                         stored_quietly = (
                             backfill
                             or index in baseline_rows
                             or quiet_stage
                             or unseen_backlog
+                            or old_listing
                         )
                         if target_id is None:
                             posting, placement = placements[index]
@@ -398,10 +413,13 @@ class JobImportService:
                                 backfill=stored_quietly,
                             )
                         if index in baseline_rows or (
-                            mapped_job.newly_recognized and outcome == "inserted"
+                            (mapped_job.newly_recognized or mapped_job.listed_backlog)
+                            and outcome == "inserted"
                         ):
                             recovering.append(job_id)
-                        if quiet_stage or (unseen_backlog and outcome == "inserted"):
+                        if quiet_stage or (
+                            (unseen_backlog or old_listing) and outcome == "inserted"
+                        ):
                             held.append(job_id)
                         if shadow_jobs is not None:
                             shadow_jobs.append(

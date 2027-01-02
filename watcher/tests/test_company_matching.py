@@ -310,6 +310,12 @@ def test_default_watchlist_does_not_claim_similar_unconfigured_companies(label):
         # separate Greenhouse board with a disjoint posting set.
         ("xAI", "xAI"),
         ("X Corp", "xAI"),
+        # Labels the job lists use for configured employers.
+        ("DocuSign", "Docusign"),
+        ("Headlands Tech Holdings", "Headlands Technologies"),
+        ("Lilly USA", "Eli Lilly and Company"),
+        ("Johns Hopkins Applied Physics Laboratory", "JHU Applied Physics Laboratory"),
+        ("Johns Hopkins APL", "JHU Applied Physics Laboratory"),
         ("SpaceX", "SpaceX"),
         ("Mistral", "Mistral AI"),
         ("Intel", "Intel"),

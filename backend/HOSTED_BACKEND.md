@@ -659,6 +659,11 @@ its backlog then). Longer outages are kept quiet only by the recovery baseline,
 which needs `HOSTED_IDENTITY_SHADOW_ENABLED`. A date two weeks or more in the
 past announces whatever has not been stored yet.
 
+Job-list labels claimed recently (`job_mapper._RECENT_LIST_LABELS`) have a
+backlog too: a posting listed under one and already over a week old when first
+stored is history, by its posting date or else the day the list says it added
+it; with neither it is held. A label added later needs an entry there.
+
 Users may select only `internship`, `new_grad_junior`, and `senior_plus`, at
 least one and without duplicates. A `PUT /api/preferences` that omits
 `career_levels` stores `["internship"]`, so older clients stay internship-only.

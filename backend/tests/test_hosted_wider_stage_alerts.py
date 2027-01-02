@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.hosted import job_mapper
 from app.hosted.career_level import classify_career_level, classify_expanded_career_level
+from app.hosted.catalog import CompanyCatalog, PublicCompany
 from app.ingest import analyze_rows
 from app.hosted.models import HostedJob, HostedNotificationItem, UserJobMatch, UserPreference
 from watcher.sources.rows import make_row
@@ -393,6 +394,55 @@ def filed(catalog, title: str) -> set[str]:
 )
 def test_graduate_wording_files_technical_work_as_new_grad_wording_does(catalog, work) -> None:
     assert filed(catalog, f"{work} Graduate - 2027 Start") == filed(catalog, f"{work}, New Grad")
+
+
+def listed_catalog() -> CompanyCatalog:
+    return CompanyCatalog(
+        tuple(
+            PublicCompany(id=name.lower(), name=name, aliases=aliases, coverage="direct", selectable=True)
+            for name, aliases in (("Stripe", ()), ("Docusign", ("DocuSign",)))
+        )
+    )
+
+
+def listed(index: int, added: str | None, *, date_posted: str = "") -> dict:
+    """A row of the second job list, which states only when it added a posting."""
+
+    extra = {"source_name": "sndsh404_summer_2027", "active": True}
+    if added is not None:
+        extra["source_added_date"] = added
+    return make_row(
+        source="github",
+        source_adapter="github_markdown_table",
+        company="DocuSign",
+        title=f"Software Engineer Intern {index}",
+        location="New York, NY",
+        source_url=f"https://careers.docusign.com/careers-home/jobs/{index}",
+        date_posted=date_posted,
+        internship_type="Summer 2027",
+        extra=extra,
+    )
+
+
+def test_an_undated_listing_under_a_new_label_is_as_old_as_the_list_says(hosted) -> None:
+    services, _mailer, clock = hosted
+    watch_and_verify(services, clock, company_id="docusign")
+    today = clock().date()
+    rows = [
+        listed(1, (today - timedelta(days=90)).isoformat()),
+        listed(2, today.isoformat()),
+        listed(3, None),
+        listed(4, "last spring"),
+    ]
+
+    collect(services, listed_catalog(), clock, analyze_rows(rows), "a")
+
+    assert {title: row[2:] for title, row in state(services).items()} == {
+        "Software Engineer Intern 1": (False, True),
+        "Software Engineer Intern 2": (True, False),
+        "Software Engineer Intern 3": (False, True),
+        "Software Engineer Intern 4": (False, True),
+    }
 
 
 def test_an_employers_first_undated_graduate_postings_are_never_announced(

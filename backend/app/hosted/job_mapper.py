@@ -19,6 +19,7 @@ from internship_signal.domain.eligibility import (
 )
 from internship_signal.domain.jobs import CANONICAL_COLUMNS
 from internship_signal.domain.roles import EXPANDED_ROLE_ID, classify_tracks, normalize_role_title, taxonomy
+from watcher.company_matching import company_matching_key
 from watcher.filters import is_open
 from watcher.sources.registry import DIRECT_ATS
 
@@ -166,6 +167,11 @@ class MappedJob:
     # Stored, or given this stage, only because of the wider stage wording. Not a
     # stored value: it decides whether storing the row may be announced.
     newly_recognized: bool = False
+    # Listed under a job-list label claimed only recently. Not a stored value:
+    # a row already over a week old when first stored is backlog, not news.
+    listed_backlog: bool = False
+    # When that job list says it added the posting, if it says.
+    listed_on: date | None = None
 
     def business_values(self) -> dict[str, object]:
         values: dict[str, object] = {
@@ -711,7 +717,32 @@ def _map_final_job(
         explicitly_closed=explicitly_closed,
         student_eligibility=student_eligibility,
         newly_recognized=newly_recognized,
+        listed_backlog=company_matching_key(job["company"]) in _RECENT_LIST_LABELS,
+        listed_on=_listed_on(job),
     )
+
+
+def _listed_on(job: Mapping[str, object]) -> date | None:
+    extra = job.get("extra")
+    added = extra.get("source_added_date") if isinstance(extra, Mapping) else None
+    try:
+        return date.fromisoformat(str(added))
+    except ValueError:
+        return None
+
+
+# Job-list labels added to the watchlist in January 2027. Their postings had
+# been on the lists, unmatched, for as long as they had been there.
+_RECENT_LIST_LABELS = frozenset(
+    company_matching_key(label)
+    for label in (
+        "DocuSign",
+        "Headlands Tech Holdings",
+        "Johns Hopkins APL",
+        "Johns Hopkins Applied Physics Laboratory",
+        "Lilly USA",
+    )
+)
 
 
 def _newly_recognized(
