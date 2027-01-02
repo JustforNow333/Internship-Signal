@@ -6,10 +6,10 @@ there. A new-graduate posting says it differently ("... Graduate (...) - 2027
 Start (PhD)", "completing or have recently completed a PhD degree"), and
 "graduate" names the hire, never the degree.
 
-The verdict is the lowest degree the posting accepts. Every doubt keeps it open:
-a bachelor's named anywhere mandatory, an experience alternative, or preferred
-wording. Only mandatory text is read: the requirements, or the description when
-a source has none.
+The verdict is the lowest degree the posting accepts. Doubt keeps it open: a
+bachelor's named anywhere mandatory, experience accepted in the degree's place,
+or a degree asked for in preferred wording. Only mandatory text is read: the
+requirements, or the description when a source has none.
 """
 
 from __future__ import annotations
@@ -44,28 +44,65 @@ _TITLE_MASTERS_RE = re.compile(
     r"\bmaster['’]?s\b|\bmba\b|\(ms\)|\bms\s*(?:/|or\b)\s*ph|\bms degree\b|\bm\.s\."
 )
 _TITLE_LOWER_RE = re.compile(r"\bbachelor|\bundergrad|\bbs\b|\bb\.s\.|\bba\s*/")
+# Experience offered instead, in a sentence that speaks of a degree.
 _EXPERIENCE_ALTERNATIVE_RE = re.compile(
-    r"\b(?:equivalent|comparable)(?:[ -](?:practical|professional|industry|work(?:ing)?"
-    r"|research|relevant|related|hands[- ]on|military|technical|applied|job))*[ -]experience\b"
-    r"|\bor equivalent(?=\s*(?:$|[),]))"
-    r"|\bor (?:relevant|related|practical|industry|work) experience\b"
+    r"\b(?:equivalent|comparable|commensurate)\b[^.;]{0,60}?\bexperience\b"
+    r"|\bor (?:an? )?equivalent(?=\s*(?:$|[),]))"
+    r"|\bor (?:an? )?(?:relevant|related|practical|industry|work|professional) experience\b"
     r"|\bin lieu of\b"
+    r"|\bor (?:(?:at least|a minimum of|minimum|have) )?\d{1,2}\+?(?: ?(?:-|to) ?\d{1,2})?\+?"
+    r" ?years?\b[^.;]{0,60}?\bexperience\b"
 )
-# The same alternative split off its degree: "(completing; or equivalent
-# research experience)".
-_TRAILING_ALTERNATIVE_RE = re.compile(
-    r"^\(?\s*(?:and/)?or (?:equivalent|comparable|relevant|related|practical)\b[^)]*experience"
+# In a sentence of its own it has to say it stands in: "research or practical
+# experience in ranking" is a further requirement, not another way in.
+_SEPARATE_ALTERNATIVE_RE = re.compile(
+    r"^\(?\s*(?:(?:and/)?or )?(?:an? )?(?:equivalent|comparable|commensurate)\b[^.;]{0,60}?"
+    r"\bexperience\b"
+    r"|^\(?\s*(?:and/)?or (?:relevant|related|practical|industry|work) experience\b"
+    r"|\b(?:equivalent|comparable|commensurate)\b[^.;]{0,60}?\bexperience\b[^.;]{0,30}?"
+    r"\b(?:accepted|acceptable|considered|welcomed?)\b"
+    r"|\bin lieu of (?:a |an |the |this )?(?:degree|phd|doctorate|master)"
+)
+# "A degree in Computer Science or a Master's degree": the first is a lower one.
+_ANY_DEGREE_OR_RE = re.compile(
+    r"(?<!master's )(?<!masters )(?<!master )(?<!phd )(?<!phd's )(?<!doctoral )(?<!doctorate )"
+    r"(?<!graduate )(?<!advanced )\bdegree in\b[^.;]{0,80}?\bor (?:an? )?(?:master|mba|phd|doctora)"
 )
 _PREFERRED_RE = re.compile(
-    r"\b(?:preferred|preference|preferably|desired|nice to have|a plus|bonus"
-    r"|ideally|encouraged|recommended|welcome)\b|\bnot (?:required|necessary)\b"
+    r"\b(?:preferred|preference|preferably|desired|nice to have|good to have|bonus|ideally"
+    r"|encouraged|recommended|welcome|optional|helpful|beneficial|advantageous)\b"
+    r"|\b(?:a|an|is|as|big|strong|huge|definite|major|added|nice) (?:plus|asset|advantage)\b"
+    r"(?! (?:management|manager|class|classes|allocation)\b)"
+    r"|\bplus$"
+    r"|\bnot (?:required|necessary)\b|\bnot (?:a )?(?:phd|doctora)|\bnon[- ]?(?:phd|doctoral)"
     r"|\bno (?:prior )?(?:phd|doctorate|doctoral|master'?s?|advanced degree|graduate degree)\b"
+)
+_TITLE_DOUBT_RE = re.compile(r"\bequivalent\b")
+# The splitter ends a sentence at every period, which would cut "B.S." into "B"
+# and "S". The last period stays when it ends the sentence.
+_DOTTED = r"(?<![A-Za-z]\.)\b"
+_END = r"(?:\.(?!\s+[A-Z]))?"
+_ABBREVIATIONS = (
+    (
+        re.compile(rf"{_DOTTED}[Bb]\s?\.\s?(?:[Ss][Cc]|[Ee][Nn][Gg]|[SsAaEe])(?![A-Za-z]){_END}"),
+        "bachelor's",
+    ),
+    (
+        re.compile(
+            rf"{_DOTTED}[Mm]\s?\.\s?(?:[Ss][Cc]|[Ee][Nn][Gg]|[SsAa])(?![A-Za-z])"
+            rf"(?!\.?\s+(?:Office|Word|Excel)\b){_END}"
+        ),
+        "master's",
+    ),
+    (re.compile(r"\b[Ee]\s?\.\s?[Gg]\b\.?"), "eg"),
+    (re.compile(r"\b[Ii]\s?\.\s?[Ee]\b\.?"), "ie"),
 )
 # Headings written without a colon, which the splitter does not see.
 _SECTION_RE = re.compile(
     r"\b(?:(?P<optional>preferred (?:qualifications?|requirements?|skills?|experience)"
     r"|desired (?:qualifications?|skills?)|nice[- ]to[- ]haves?|bonus points"
-    r"|(?:go )?above and beyond)"
+    r"|(?:go )?above and beyond|ways to stand out(?: from the crowd)?|stand out from the crowd"
+    r"|what sets you apart|even better if(?: you)?|extra credit|good[- ]to[- ]haves?)"
     r"|(?P<required>(?:minimum|required|basic) (?:qualifications?|requirements?)))\b",
     re.I,
 )
@@ -76,24 +113,31 @@ _AS_A_DEGREE = (
     r"(?=\s*(?:$|[)(/]|-\s|degree\b|in\b|or\b|and\b|program\b|from\b|with\b"
     r"|(?:student|candidate)s? only\b|(?:is |are )?(?:required|mandatory)\b|level degree\b))"
 )
+_MENTION_RE = re.compile(rf"\b(?:{_LEVEL}|degree)\b")
 _STATEMENT_RES = (
-    # A bullet that opens with the degree: "PhD in Computer Science".
+    # A bullet that opens with the degree: "PhD in Computer Science". No two
+    # alternatives of the lead-in may read the same text, or a line repeating it
+    # takes exponential time.
     re.compile(
-        r"^(?:\(s\)\s*[:-]?\s*|[-:*•]\s*|education\s*:?\s*|an?\s+|currently\s+"
-        r"|what (?:you need to succeed|we're looking for|you'll (?:need|bring)|you bring)\s*:?\s*)*"
+        r"^(?:\(s\)\s*|[-:*•]\s*|education\s*|degree(?: required)?\s*:\s*|an?\s+|currently\s+"
+        r"|what (?:you need to succeed|we're looking for|you'll (?:need|bring)|you bring)\s*)*"
         rf"(?P<level>{_LEVEL}){_AS_A_DEGREE}"
+        r"(?!\s*(?:and|or) (?:\w+ )?(?:researchers|scientists|engineers|colleagues|professionals)\b)"
     ),
     # "completing or have recently completed a Master's degree", "enrolled in a
     # full-time master's degree program", "must hold a PhD".
     re.compile(
         r"\b(?:complet(?:e|ed|ing)|pursu(?:e|ing)|enrolled|hold(?:s|ing)?|obtain(?:ed|ing)?"
         r"|earn(?:ed|ing)?|possess(?:es|ing)?|must have|working towards?|recipients? of)"
-        rf"\b[^.;]{{0,60}}?\b(?P<level>{_LEVEL})(?=\s*(?:$|[)(/,]|-\s|degree\b|in\b|or\b|and\b"
+        # Not "complete projects alongside PhD researchers".
+        r"\b(?:(?!\b(?:alongside|with|teams?|projects?|researchers?|colleagues?)\b)[^.;]){0,60}?"
+        rf"\b(?P<level>{_LEVEL})(?=\s*(?:$|[)(/,]|-\s|degree\b|in\b|or\b|and\b"
         r"|program\b|from\b|with\b|by\b|student\b|candidate\b|thesis\b))"
     ),
     re.compile(
         rf"\b(?P<level>{_LEVEL})(?: degree)?(?: in [a-z ,&/]{{0,60}}?)? (?:is |are )?(?:required|mandatory)\b"
     ),
+    re.compile(rf"\brequire[sd]? (?:an? )?(?P<level>{_LEVEL}){_AS_A_DEGREE}"),
     # "(masters or higher)".
     re.compile(rf"\b(?P<level>{_PHD}|{_MASTERS})(?: degree)? or (?:higher|above)\b"),
     re.compile(
@@ -111,24 +155,31 @@ def first_job_degree_verdict(job: Mapping[str, object]) -> dict[str, str | None]
     """A bounded verdict in the stored ``student_eligibility`` shape."""
 
     title = " ".join(str(job.get("title") or "").split())
-    folded = title.casefold().replace("’", "'")
+    folded = _spelled_out(title).casefold().replace("’", "'")
     source = "requirements"
     segments = _mandatory(job.get("requirements"))
     if not segments:
         source = "description"
         segments = _mandatory(job.get("description"))
     if _TITLE_LOWER_RE.search(folded) or any(
-        _LOWER_RE.search(segment) for segment in segments
+        _LOWER_RE.search(segment) or _ANY_DEGREE_OR_RE.search(segment)
+        for segment in segments
     ):
         return _open("undergraduate")
+    if any(
+        _SEPARATE_ALTERNATIVE_RE.search(segment)
+        or (_MENTION_RE.search(segment) and _EXPERIENCE_ALTERNATIVE_RE.search(segment))
+        for segment in segments
+    ):
+        return _open("unspecified")
 
     stated: list[tuple[str, str, str]] = []  # level, source, evidence
-    if not _PREFERRED_RE.search(folded):
+    if not (_PREFERRED_RE.search(folded) or _TITLE_DOUBT_RE.search(folded)):
         if _TITLE_MASTERS_RE.search(folded):
             stated.append(("masters", "title", title))
         if _TITLE_PHD_RE.search(folded):
             stated.append(("phd", "title", title))
-    for position, segment in enumerate(segments):
+    for segment in segments:
         if _PREFERRED_RE.search(segment):
             continue
         levels = {
@@ -138,11 +189,6 @@ def first_job_degree_verdict(job: Mapping[str, object]) -> dict[str, str | None]
         }
         if not levels:
             continue
-        if _EXPERIENCE_ALTERNATIVE_RE.search(segment) or any(
-            _TRAILING_ALTERNATIVE_RE.search(following)
-            for following in segments[position + 1 : position + 2]
-        ):
-            return _open("unspecified")
         # "Master's or PhD": every level the asking sentence names is accepted.
         if re.search(rf"\b{_MASTERS}\b", segment):
             levels.add("masters")
@@ -168,6 +214,7 @@ def _mandatory(value: object) -> list[str]:
 
     if not isinstance(value, str):
         return []
+    value = _spelled_out(value)
     kept, start, optional = [], 0, False
     for heading in _SECTION_RE.finditer(value):
         if not optional:
@@ -181,6 +228,12 @@ def _mandatory(value: object) -> list[str]:
         for segment, preferred in _qualification_segments("\n".join(kept))
         if not preferred
     ]
+
+
+def _spelled_out(value: str) -> str:
+    for pattern, words in _ABBREVIATIONS:
+        value = pattern.sub(words, value)
+    return value
 
 
 def _level(term: str) -> str:

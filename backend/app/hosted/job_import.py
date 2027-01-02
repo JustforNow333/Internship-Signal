@@ -24,6 +24,7 @@ from backend.app.posting_identity import SAME, compare
 
 from internship_signal.domain.roles import EXPANDED_ROLE_ID, current_tracks
 
+from .career_level import NEW_GRAD_JUNIOR
 from .catalog import CompanyCatalog
 from .catch_up import resolve_import_catch_ups
 from .database import HostedDatabase
@@ -817,6 +818,16 @@ class JobImportService:
             # new one about a posting already passed over.
             mapped = replace(mapped, role_id=existing.role_id)
         values = mapped.business_values()
+        # A sighting with no text says nothing about the degree asked for, so
+        # the one already read stands.
+        if (
+            mapped.career_level == NEW_GRAD_JUNIOR
+            and not (mapped.requirements or mapped.description)
+            and _same_title(existing.title, mapped.title)
+            and (existing.student_eligibility or {}).get("exclusion_reason")
+            and not (mapped.student_eligibility or {}).get("exclusion_reason")
+        ):
+            values["student_eligibility"] = existing.student_eligibility
         relabelled = mapped.newly_recognized and existing.career_level != mapped.career_level
         if observed_at < existing.last_seen_at:
             raise InvalidImportSource("observation_before_last_seen")

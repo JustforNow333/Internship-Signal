@@ -7,12 +7,14 @@ anywhere mandatory, an experience alternative or preferred wording keeps it open
 
 from __future__ import annotations
 
+import time
 from datetime import timedelta
 
 import pytest
 from sqlalchemy import select
 
 from app.hosted import job_mapper, matching
+from app.hosted.degree_requirements import first_job_degree_verdict
 from app.hosted.models import HostedJob, HostedNotificationItem, UserJobMatch, UserPreference
 from app.ingest import analyze_rows
 from watcher.sources.rows import make_row
@@ -80,6 +82,15 @@ def verdict(catalog, title: str, **text: str) -> str | None:
         (PLAIN, "Master's degree or above.", GRADUATE),
         (PLAIN, "PhD or Master degree in machine learning.", GRADUATE),
         (PLAIN, "Quantitative background includes advanced degrees (masters or higher).", GRADUATE),
+        (PLAIN, "M.S. or Ph.D. in Computer Science required.", GRADUATE),
+        (PLAIN, "Requires a PhD in Computer Science.", PHD),
+        (PLAIN, "Degree: PhD", PHD),
+        ("Graduate Quantitative Researcher, Asset Management (PhD)", "", PHD),
+        (PLAIN, "Must hold a PhD. 2+ years of experience with Python.", PHD),
+        # Experience asked for beside the degree, not instead of it.
+        (PLAIN, "Must hold a PhD. - Research or practical experience in ranking.", PHD),
+        (PLAIN, "Must hold a PhD. - Experience with C++, Python or equivalent.", PHD),
+        (PLAIN, "Master's degree. - Working experience or practical experience in operations.", GRADUATE),
         (
             PLAIN,
             "What we're looking for: Master's in Computer Science, ML, NLP, Statistics,"
@@ -119,6 +130,33 @@ def test_a_clearly_required_higher_degree_is_recorded(catalog, title, requiremen
         ("Scrum Master, New Grad", ""),
         # Before a doctorate, not with one.
         ("Pre-Doctoral Researcher, University Graduate", ""),
+        # Dotted forms name a bachelor's too.
+        (PLAIN, "B.S. or M.S. in Computer Science required."),
+        (PLAIN, "Currently pursuing a B.S. or completing an M.S. degree."),
+        (PLAIN, "B.A./B.S. degree required. A Master's degree is required for some teams."),
+        (PLAIN, "B.Sc. or M.Sc. in Computer Science required."),
+        (PLAIN, "B.Eng. or M.Eng. degree required."),
+        (PLAIN, "Currently pursuing a degree in Computer Science or a Master's degree."),
+        # Other ways experience stands in for the degree.
+        (PLAIN, "Master's degree or equivalent software engineering experience."),
+        (PLAIN, "Master's degree in CS, or 2+ years of professional software development experience."),
+        (PLAIN, "PhD in CS or an equivalent combination of education and experience."),
+        (PLAIN, "PhD in a quantitative field (e.g. computer science) or equivalent practical experience."),
+        (PLAIN, "PhD in ML. Equivalent industry experience will also be considered."),
+        (PLAIN, "Must hold a PhD. Commensurate research experience is accepted."),
+        ("Software Engineer, PhD, Early Career", "Equivalent practical experience is accepted."),
+        ("Software Engineer, PhD, Early Career", "Your background: a degree or equivalent experience."),
+        (PLAIN, "Must hold a PhD. We will consider equivalent experience in lieu of the degree."),
+        # Other ways of saying it is not required.
+        (PLAIN, "Master's degree is a strong plus."),
+        (PLAIN, "PhD in Machine Learning is a big plus."),
+        (PLAIN, "Master's degree in Statistics is an asset."),
+        (PLAIN, "Basic Qualifications\nPython\nWays to stand out from the crowd:\nPhD in Machine Learning"),
+        ("Software Engineer, New Grad (Non-PhD)", ""),
+        ("Software Engineer New Grad - Not PhD", ""),
+        ("Research Scientist New Grad (PhD or Equivalent Experience)", ""),
+        ("Engineer, New Grad (PhD optional)", ""),
+        (PLAIN, "Experience with M.S. Office required."),
     ],
 )
 def test_doubt_keeps_a_new_graduate_posting_open(catalog, title, requirements) -> None:
@@ -129,6 +167,51 @@ def test_the_description_is_read_when_a_source_has_no_requirements(catalog) -> N
     text = "What you need to succeed: currently enrolled in a full-time master's degree program."
 
     assert verdict(catalog, PLAIN, description=text) == GRADUATE
+
+
+def test_the_description_is_not_read_as_asking_for_who_the_hire_works_with(catalog) -> None:
+    text = "You will complete projects alongside PhD and industry researchers."
+
+    assert verdict(catalog, PLAIN, description=text) is None
+
+
+@pytest.mark.parametrize(
+    "unit", ["education ", "(s) ", "(s): ", "education: ", "what you bring ", "an ", "currently - "]
+)
+def test_repeated_words_cannot_stall_collection(unit) -> None:
+    for repeats in (22, 2000):
+        started = time.monotonic()
+        first_job_degree_verdict({"title": "Engineer", "requirements": unit * repeats + "x"})
+
+        assert time.monotonic() - started < 0.5
+
+
+def test_a_sighting_without_text_keeps_the_degree_already_read(hosted, catalog) -> None:
+    services, _mailer, clock = hosted
+    watch_and_verify(services, clock, company_id="stripe", levels=("new_grad_junior",))
+    with services.database.session_factory.begin() as db:
+        db.scalar(select(UserPreference)).education_level = "undergraduate"
+    posted = clock().date().isoformat()
+    asks = stored_posting(1, date_posted=posted, requirements="Must hold a PhD.")
+    collect(services, catalog, clock, [asks], "a")
+    clock.value += timedelta(hours=2)
+
+    blank = stored_posting(1, date_posted=posted, requirements="", description="")
+    collect(services, catalog, clock, [blank], "b")
+    clock.value += timedelta(hours=2)
+    collect(services, catalog, clock, [blank], "c")
+
+    with services.database.session_factory() as db:
+        assert db.scalar(select(HostedJob)).student_eligibility["exclusion_reason"] == PHD
+        assert len(list(db.scalars(select(UserJobMatch)))) == 0
+
+    # Text that no longer asks for it is believed.
+    clock.value += timedelta(hours=2)
+    opened = stored_posting(1, date_posted=posted, requirements="BS, MS or PhD.")
+    collect(services, catalog, clock, [opened], "d")
+
+    with services.database.session_factory() as db:
+        assert db.scalar(select(HostedJob)).student_eligibility["exclusion_reason"] is None
 
 
 def test_internships_keep_the_shared_classifiers_verdict(catalog) -> None:
