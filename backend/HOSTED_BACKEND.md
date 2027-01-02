@@ -664,10 +664,26 @@ new stage is never announced, whatever the date. From the date on:
 The readings are the identity shadow's, so without
 `HOSTED_IDENTITY_SHADOW_ENABLED` undated postings of this kind stay quiet. A
 board that is never read whole and states no age never alerts on them (most
-Workday boards are never read whole, but state an age). Nothing has to be
-checked by hand before activation; set the date to a day after the first
-completed collection of the deployed code, never a past one, since a whole
-reading by earlier code would count.
+Workday boards are never read whole, but state an age).
+
+A reading is proof only for the wording that took it. Every observation is
+recorded with `source_recovery.ADMISSION_STAMP` in `config_fingerprint`; a
+reading without it (before the deployment, or during a rollback) proves
+nothing and voids the source's earlier proof until it is read whole again. So
+nothing has to be checked by hand, and any date from the deployment on is
+safe. Change the stamp whenever the wording widens again.
+
+**Before rolling back** past this wording or the new graduate degree rule, run
+this once. The earlier code rewrites the verdicts to none, which would give
+undergraduate and master's students "new" matches for postings they were never
+shown:
+
+```sql
+UPDATE hosted_jobs SET recovery_history_at = now()
+WHERE career_level = 'new_grad_junior'
+  AND student_eligibility->>'exclusion_reason' IS NOT NULL
+  AND recovery_history_at IS NULL;
+```
 
 Job-list labels claimed recently (`job_mapper._RECENT_LIST_LABELS`) have a
 backlog too: a posting listed under one and already over a week old when first
@@ -724,11 +740,16 @@ An internship's verdict is the shared classifier's. A new graduate posting's is
 degree is named without intern wording. It records the lowest degree the
 posting accepts, from the title ("(PhD)", "PhD New College Grad", "Master's
 University Grad") and from mandatory requirements (the description when a
-source has none). A bachelor's named anywhere mandatory, an experience
-alternative ("or equivalent practical experience"), preferred or negated
-wording and "Pre-Doctoral" keep it open. "Master's or PhD" is `graduate_only`.
-A classifier verdict from a source's structured degree fields is kept. Using
-the `exclusion_reason`:
+source has none). These keep it open: a bachelor's named anywhere mandatory
+(dotted forms included) or an unqualified "degree in ... or a Master's";
+experience offered instead ("or equivalent practical experience", "or 2+ years
+of experience") in a sentence naming a degree, or a sentence saying it is
+accepted; preferred, optional or negated wording ("a plus", "Non-PhD"); and
+"Pre-Doctoral". "Master's or PhD" is `graduate_only`. A sighting with no text at
+all keeps the verdict already read. A classifier verdict from a source's
+structured degree fields is kept. Some plain statements are still not read
+("PhD, Computer Science"): those postings stay visible. Using the
+`exclusion_reason`:
 
 | Education level | Excluded reasons |
 | --- | --- |
@@ -746,7 +767,8 @@ The classifier still reports some mixed postings as restricted ("Master's or
 PhD" and "MS/PhD" as `phd_only`, "BS, MS" as `graduate_only`), so a
 `phd_only` or `graduate_only` verdict never excludes a level that its stored
 `evidence` names (bachelor's/undergraduate terms for `undergraduate`, master's
-terms such as MS, MBA or MFE for `masters`). Senior and other career levels are never filtered by education. Reconciliation only loads
+terms such as MS, MBA or MFE for `masters`). Senior and other career levels are
+never filtered by education. Reconciliation only loads
 the column; it adds no query scans.
 
 Losing education eligibility behaves like any other lost match: the row is
