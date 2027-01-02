@@ -11,13 +11,19 @@ from datetime import timedelta
 from functools import partial
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.hosted import job_mapper
 from app.hosted.career_level import classify_career_level, classify_expanded_career_level
 from app.hosted.catalog import CompanyCatalog, PublicCompany
 from app.ingest import analyze_rows
-from app.hosted.models import HostedJob, HostedNotificationItem, UserJobMatch, UserPreference
+from app.hosted.models import (
+    HostedJob,
+    HostedNotificationItem,
+    HostedSourceObservation,
+    UserJobMatch,
+    UserPreference,
+)
 from watcher.sources.rows import make_row
 from tests.test_hosted_identity_shadow import attempt, direct_job, evidence, run_import  # noqa: F401
 from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixtures
@@ -565,6 +571,61 @@ def test_without_recorded_readings_an_undated_posting_stays_quiet(
     collect(services, catalog, clock, [posting(1)], "a")
 
     assert state(services)[GRADUATE][2:] == (False, True)
+
+
+def as_an_earlier_release_recorded(services, *, since=None) -> None:
+    """Readings as the code before this wording wrote them."""
+
+    statement = update(HostedSourceObservation).values(config_fingerprint="c" * 64)
+    if since is not None:
+        statement = statement.where(HostedSourceObservation.observed_at >= since)
+    with services.database.session_factory.begin() as db:
+        db.execute(statement)
+
+
+def test_a_reading_by_an_earlier_release_proves_no_baseline(hosted, catalog, monkeypatch) -> None:
+    """Its readings were whole, but it stored none of the postings this wording
+    finds, so they say nothing about how old those are."""
+
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    steady_board(services, catalog, clock, whole=True)
+    as_an_earlier_release_recorded(services)
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=30)).isoformat())
+    intern = posting(90, title="Software Engineer Intern")
+
+    read(services, catalog, clock, [intern, team(1)], "a", whole=True)
+    clock.advance(hours=2)
+    read(services, catalog, clock, [intern, team(1), team(2)], "b", whole=False)
+
+    rows = state(services)
+    assert rows[team(1)["title"]][2:] == (False, True)
+    # This release has now read the board whole, so what is new after that is new.
+    assert rows[team(2)["title"]][2:] == (True, False)
+
+
+def test_an_earlier_release_running_again_voids_the_proof(hosted, catalog, monkeypatch) -> None:
+    """After a rollback, postings may have appeared that nothing stored."""
+
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    steady_board(services, catalog, clock, whole=True)
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=30)).isoformat())
+    intern = posting(90, title="Software Engineer Intern")
+    rolled_back = clock()
+    read(services, catalog, clock, [intern], "a", whole=True)
+    as_an_earlier_release_recorded(services, since=rolled_back)
+    clock.advance(hours=2)
+
+    read(services, catalog, clock, [intern, team(1)], "b", whole=False)
+    assert state(services)[team(1)["title"]][2:] == (False, True)
+
+    clock.advance(hours=2)
+    read(services, catalog, clock, [intern, team(1)], "d", whole=True)
+    clock.advance(hours=2)
+    read(services, catalog, clock, [intern, team(1), team(2)], "e", whole=False)
+
+    assert state(services)[team(2)["title"]][2:] == (True, False)
 
 
 def test_a_dated_graduate_posting_needs_no_earlier_backlog(hosted, catalog, monkeypatch) -> None:

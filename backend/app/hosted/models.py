@@ -705,6 +705,8 @@ class HostedSourceObservation(TimestampMixin, Base):
     degraded: Mapped[bool | None] = mapped_column(Boolean)
     rows_returned: Mapped[int | None] = mapped_column(Integer)
     identity_count: Mapped[int | None] = mapped_column(Integer)
+    # The collection's config fingerprint behind the stage-wording stamp
+    # (``source_recovery.admission_stamp``), cut to the column's width.
     config_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
 
