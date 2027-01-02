@@ -11,6 +11,8 @@ from __future__ import annotations
 import pytest
 
 from app.hosted.career_level import classify_career_level, classify_expanded_career_level
+from app.ingest import analyze_rows
+from watcher.sources.rows import make_row
 
 
 def level(title: str, **fields: object) -> str:
@@ -357,3 +359,55 @@ def test_the_careers_portals_own_regular_type_settles_a_season() -> None:
     assert level(title) == "internship"
     assert level(title, extra={"recruit_type": "Regular"}) == "new_grad_junior"
     assert level(title, extra={"recruit_type": "Intern"}) == "internship"
+
+
+SEASONAL_ORDERS = [
+    "Software Engineer Graduate – Summer 2027",
+    "Graduate Software Engineer – Summer 2027",
+]
+PORTAL_REGULAR = {"extra": {"recruit_type": "Regular"}}
+
+
+@pytest.mark.parametrize("title", [*SEASONAL_ORDERS, "Software Engineer I – Summer 2027"])
+def test_the_portals_regular_type_makes_a_season_a_start_date(title) -> None:
+    assert level(title, **PORTAL_REGULAR) == "new_grad_junior"
+
+
+@pytest.mark.parametrize("title", SEASONAL_ORDERS)
+def test_both_title_orders_agree_without_that_evidence(title) -> None:
+    # Nothing settles it: the season stays an internship's.
+    assert level(title) == "internship"
+    # Working hours are not the employee type: internships are full time too.
+    assert level(title, internship_type="Full-time") == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("title", "fields"),
+    [
+        ("Graduate Software Engineer Intern – Summer 2027", PORTAL_REGULAR),
+        ("Software Engineer – Summer 2027", PORTAL_REGULAR),
+        ("Graduate Software Engineer – Summer 2027", {**PORTAL_REGULAR, "internship_type": "Summer 2027"}),
+        ("Graduate Software Engineer – Summer 2027", {"extra": {"recruit_type": "Intern"}}),
+    ],
+)
+def test_internships_stay_internships_beside_the_regular_type(title, fields) -> None:
+    assert level(title, **fields) == "internship"
+
+
+@pytest.mark.parametrize("list_first", [False, True])
+def test_the_portal_type_survives_analysis_and_a_job_list_copy(list_first) -> None:
+    url = "https://lifeattiktok.com/search/7000000000000000001"
+    shared = {"company": "TikTok", "title": SEASONAL_ORDERS[1], "location": "San Jose", "source_url": url}
+    direct = make_row(
+        source="direct",
+        source_adapter="bytedance_careers",
+        **shared,
+        extra={"source_id": "bytedance_careers:tiktok:7000000000000000001", "recruit_type": "Regular"},
+    )
+    listed = make_row(
+        source="github", source_adapter="github_listings", **shared, extra={"source_id": "list-1"}
+    )
+
+    (job,) = analyze_rows([listed, direct] if list_first else [direct, listed])
+
+    assert classify_career_level(job) == "new_grad_junior"

@@ -823,7 +823,8 @@ git status --short --ignored
 - Wider first-job wording (`career_level.py`) only adds postings or moves an
   internship to new graduate. What it alone recognises is stored as history
   until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce). A season stays
-  an internship's unless the title says it dates a full-time hire.
+  an internship's unless the title or the TikTok and
+  ByteDance `Regular` type says it dates a full-time hire.
 - Education filters internships and new graduate roles. New graduate degree
   requirements come from `degree_requirements.py`: doubt keeps a posting open,
   and the word "graduate" is never evidence of a graduate degree.

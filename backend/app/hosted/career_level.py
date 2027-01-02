@@ -304,12 +304,15 @@ def _classify(job: Mapping[str, object], *, wider: bool) -> str:
     senior = bool(_SENIOR_PLUS_RE.search(seniority_text))
 
     portal_intern = wider and _portal_type(job) == "Intern"
+    # The portal's own employee type. A working-hours "Full-time" elsewhere is
+    # not one: internships are full time too.
+    portal_regular = wider and _portal_type(job) == "Regular"
     if (
         wider
         and _SEASON_RE.search(title)
         and not new_grad_program
         and (len(_SEASON_RE.findall(title)) > 1 or not _FULL_TIME_SEASON_RE.search(title))
-        and _portal_type(job) != "Regular"
+        and not portal_regular
     ):
         wider = False
     cohort = (
@@ -318,7 +321,11 @@ def _classify(job: Mapping[str, object], *, wider: bool) -> str:
         and not portal_intern
         and (new_grad_program or _graduate_cohort(title))
     )
-    season_is_a_start_date = cohort and not _source_says_internship(job)
+    # A season beside a graduating class, or on a posting the portal files as
+    # Regular, says when the job starts.
+    season_is_a_start_date = (
+        cohort or (portal_regular and not intern_wording)
+    ) and not _source_says_internship(job)
     if portal_intern or (not season_is_a_start_date and is_internship(dict(job))):
         return UNKNOWN if senior else INTERNSHIP
     if _MANAGEMENT_RE.search(title) and not (cohort and _function_manager_only(title)):
