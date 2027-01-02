@@ -8,8 +8,9 @@ Start (PhD)", "completing or have recently completed a PhD degree"), and
 
 The verdict is the lowest degree the posting accepts. Doubt keeps it open: a
 bachelor's named anywhere mandatory, experience accepted in the degree's place,
-or a degree asked for in preferred wording. Only mandatory text is read: the
-requirements, or the description when a source has none.
+or a degree asked for in preferred wording. The degree is read from mandatory
+text, another way in from all of it: the requirements, or the description when
+a source has none.
 """
 
 from __future__ import annotations
@@ -44,11 +45,18 @@ _TITLE_MASTERS_RE = re.compile(
     r"\bmaster['’]?s\b|\bmba\b|\(ms\)|\bms\s*(?:/|or\b)\s*ph|\bms degree\b|\bm\.s\."
 )
 _TITLE_LOWER_RE = re.compile(r"\bbachelor|\bundergrad|\bbs\b|\bb\.s\.|\bba\s*/")
+_OFFERED = (
+    r"(?:accept(?:ed|able|s)?|consider(?:ed|s|ing)?|welcomed?|encourage[sd]?|substitut(?:ed|able|e))"
+)
+_INSTEAD = r"(?:equivalent|comparable|commensurate)"
 # Experience offered instead, in a sentence that speaks of a degree.
 _EXPERIENCE_ALTERNATIVE_RE = re.compile(
-    r"\b(?:equivalent|comparable|commensurate)\b[^.;]{0,60}?\bexperience\b"
+    rf"\b{_INSTEAD}\b(?! degree\b)[^.;]{{0,60}}?\bexperience\b"
     r"|\bor (?:an? )?equivalent(?=\s*(?:$|[),]))"
-    r"|\bor (?:an? )?(?:relevant|related|practical|industry|work|professional) experience\b"
+    # "research or industry experience" names two kinds of experience.
+    r"|(?<!research )(?<!academic )(?<!internship )(?<!practical )(?<!project )"
+    r"\bor (?:an? )?(?:relevant|related|practical|industry|work|professional|similar) experience\b"
+    r"|\bdegree,? or (?:\w+ ){0,3}experience\b"
     r"|\bin lieu of\b"
     r"|\bor (?:(?:at least|a minimum of|minimum|have) )?\d{1,2}\+?(?: ?(?:-|to) ?\d{1,2})?\+?"
     r" ?years?\b[^.;]{0,60}?\bexperience\b"
@@ -56,17 +64,23 @@ _EXPERIENCE_ALTERNATIVE_RE = re.compile(
 # In a sentence of its own it has to say it stands in: "research or practical
 # experience in ranking" is a further requirement, not another way in.
 _SEPARATE_ALTERNATIVE_RE = re.compile(
-    r"^\(?\s*(?:(?:and/)?or )?(?:an? )?(?:equivalent|comparable|commensurate)\b[^.;]{0,60}?"
-    r"\bexperience\b"
-    r"|^\(?\s*(?:and/)?or (?:relevant|related|practical|industry|work) experience\b"
-    r"|\b(?:equivalent|comparable|commensurate)\b[^.;]{0,60}?\bexperience\b[^.;]{0,30}?"
-    r"\b(?:accepted|acceptable|considered|welcomed?)\b"
+    rf"^\(?\s*(?:an? )?{_INSTEAD}\b[^.;]{{0,60}}?\bexperience\b"
+    # A bullet that starts with "or" is another way in.
+    r"|^\(?\s*(?:and/)?or\b[^.;]{0,60}?\bexperience\b"
+)
+# Said of the posting as a whole, so it counts wherever it stands.
+_GENERAL_OFFER_RE = re.compile(
+    rf"\b{_INSTEAD}\b[^.;]{{0,60}}?\bexperience\b[^.;]{{0,40}}?\b{_OFFERED}\b"
+    rf"|\b{_OFFERED}\b[^.;]{{0,60}}?\b{_INSTEAD}\b[^.;]{{0,40}}?\bexperience\b"
+    r"|\bexperience\b[^.;]{0,40}?\bsubstitut"
     r"|\bin lieu of (?:a |an |the |this )?(?:degree|phd|doctorate|master)"
 )
+# "Commensurate with degree and experience" is about pay.
+_PAY_RE = re.compile(r"\b(?:compensation|salary|salaries|base pay|pay (?:is|range|rate|scale)|wages?)\b")
 # "A degree in Computer Science or a Master's degree": the first is a lower one.
 _ANY_DEGREE_OR_RE = re.compile(
-    r"(?<!master's )(?<!masters )(?<!master )(?<!phd )(?<!phd's )(?<!doctoral )(?<!doctorate )"
-    r"(?<!graduate )(?<!advanced )\bdegree in\b[^.;]{0,80}?\bor (?:an? )?(?:master|mba|phd|doctora)"
+    r"(?:^|\b(?:a|an|any|relevant|related|technical|quantitative|university|college|stem) )"
+    r"degree in\b[^.;]{0,80}?\bor (?:an? )?(?:master|mba|phd|doctora)"
 )
 _PREFERRED_RE = re.compile(
     r"\b(?:preferred|preference|preferably|desired|nice to have|good to have|bonus|ideally"
@@ -101,9 +115,13 @@ _ABBREVIATIONS = (
 _SECTION_RE = re.compile(
     r"\b(?:(?P<optional>preferred (?:qualifications?|requirements?|skills?|experience)"
     r"|desired (?:qualifications?|skills?)|nice[- ]to[- ]haves?|bonus points"
-    r"|(?:go )?above and beyond|ways to stand out(?: from the crowd)?|stand out from the crowd"
-    r"|what sets you apart|even better if(?: you)?|extra credit|good[- ]to[- ]haves?)"
-    r"|(?P<required>(?:minimum|required|basic) (?:qualifications?|requirements?)))\b",
+    r"|(?:go )?above and beyond|extra credit|good[- ]to[- ]haves?"
+    # These also open ordinary sentences, so they count only as headings.
+    r"|(?:(?:(?:ways to |what would make you )?stand out(?: from the crowd)?"
+    r"|what (?:sets|would set) you apart|even better if(?: you(?: have)?)?|pluses)"
+    r"(?=[ \t]*(?::|\r?\n|$))))"
+    r"|(?P<required>(?:minimum|required|basic) (?:qualifications?|requirements?)"
+    r"|(?:^|(?<=\n)|(?<=\. ))(?:requirements|qualifications)(?=[ \t]*:)))(?![a-z])",
     re.I,
 )
 _LEVEL = rf"(?:{_PHD}|{_MASTERS}|{_ADVANCED})"
@@ -114,6 +132,13 @@ _AS_A_DEGREE = (
     r"|(?:student|candidate)s? only\b|(?:is |are )?(?:required|mandatory)\b|level degree\b))"
 )
 _MENTION_RE = re.compile(rf"\b(?:{_LEVEL}|degree)\b")
+# The degree itself said not to be needed, not a visa or a cover letter.
+_NOT_REQUIRED_RE = re.compile(
+    rf"(?:\bnot|\bnever|n't)(?: \w+)? require[sd]? (?:a |an |any )?(?:\w+ ){{0,2}}?(?:{_LEVEL}|degree)\b"
+    rf"|\b(?:{_LEVEL}|degree)\b[^.;,]{{0,40}}?(?:\bnot|\bnever|n't)(?: \w+)? "
+    r"(?:required|necessary|mandatory|needed|a must)\b"
+    rf"|\bno (?:prior )?(?:{_LEVEL}|degree)(?: [a-z]+)? (?:is )?(?:required|necessary|needed)\b"
+)
 _STATEMENT_RES = (
     # A bullet that opens with the degree: "PhD in Computer Science". No two
     # alternatives of the lead-in may read the same text, or a line repeating it
@@ -144,7 +169,8 @@ _STATEMENT_RES = (
         rf"\b(?:minimum|required) (?:degree|education|qualification)\b[^.;]{{0,35}}?\b(?P<level>{_LEVEL})\b"
     ),
     re.compile(
-        rf"\b(?:must be|you are|we are (?:actively )?seeking|currently)\b[^.;]{{0,30}}?"
+        r"\b(?:must be|you are|we are (?:actively )?seeking|currently)\b"
+        r"(?:(?!\b(?:team|join(?:ing)?|with|alongside|group)\b)[^.;]){0,30}?"
         rf"\b(?P<level>{_PHD}|{_MASTERS}) (?:student|candidate)s?\b"
     ),
 )
@@ -156,20 +182,21 @@ def first_job_degree_verdict(job: Mapping[str, object]) -> dict[str, str | None]
 
     title = " ".join(str(job.get("title") or "").split())
     folded = _spelled_out(title).casefold().replace("’", "'")
-    source = "requirements"
-    segments = _mandatory(job.get("requirements"))
+    source, text = "requirements", job.get("requirements")
+    segments = _mandatory(text)
     if not segments:
-        source = "description"
-        segments = _mandatory(job.get("description"))
+        source, text = "description", job.get("description")
+        segments = _mandatory(text)
     if _TITLE_LOWER_RE.search(folded) or any(
         _LOWER_RE.search(segment) or _ANY_DEGREE_OR_RE.search(segment)
         for segment in segments
     ):
         return _open("undergraduate")
-    if any(
-        _SEPARATE_ALTERNATIVE_RE.search(segment)
-        or (_MENTION_RE.search(segment) and _EXPERIENCE_ALTERNATIVE_RE.search(segment))
-        for segment in segments
+    # Read before sentences are set aside for their wording: "applicants with
+    # equivalent experience are welcome to apply" would be one of those.
+    if any(_offers_another_way(segment) for segment in _sentences(text)) or any(
+        _GENERAL_OFFER_RE.search(segment) and not _PAY_RE.search(segment)
+        for segment in _sentences(text, optional_too=True)
     ):
         return _open("unspecified")
 
@@ -210,24 +237,45 @@ def first_job_degree_verdict(job: Mapping[str, object]) -> dict[str, str | None]
 
 
 def _mandatory(value: object) -> list[str]:
-    """Casefolded sentences outside preferred sections."""
+    """Casefolded sentences that ask for something."""
 
+    return [segment for segment, preferred in _split(value) if not preferred]
+
+
+def _sentences(value: object, *, optional_too: bool = False) -> list[str]:
+    """Casefolded sentences whatever their wording, by default still outside
+    the preferred sections."""
+
+    return [segment for segment, _ in _split(value, optional_too=optional_too)]
+
+
+def _split(value: object, *, optional_too: bool = False) -> list[tuple[str, bool]]:
     if not isinstance(value, str):
         return []
     value = _spelled_out(value)
     kept, start, optional = [], 0, False
     for heading in _SECTION_RE.finditer(value):
-        if not optional:
+        if optional_too or not optional:
             kept.append(value[start : heading.start()])
         optional = heading.group("optional") is not None
         start = heading.end()
-    if not optional:
+    if optional_too or not optional:
         kept.append(value[start:])
     return [
-        _normalize_text(segment)
+        (_normalize_text(segment), preferred)
         for segment, preferred in _qualification_segments("\n".join(kept))
-        if not preferred
     ]
+
+
+def _offers_another_way(segment: str) -> bool:
+    if _PAY_RE.search(segment):
+        return False
+    if _SEPARATE_ALTERNATIVE_RE.search(segment):
+        return True
+    return bool(
+        _MENTION_RE.search(segment)
+        and (_EXPERIENCE_ALTERNATIVE_RE.search(segment) or _NOT_REQUIRED_RE.search(segment))
+    )
 
 
 def _spelled_out(value: str) -> str:

@@ -91,6 +91,23 @@ def verdict(catalog, title: str, **text: str) -> str | None:
         (PLAIN, "Must hold a PhD. - Research or practical experience in ranking.", PHD),
         (PLAIN, "Must hold a PhD. - Experience with C++, Python or equivalent.", PHD),
         (PLAIN, "Master's degree. - Working experience or practical experience in operations.", GRADUATE),
+        (PLAIN, "MS degree in CS or PhD in CS required.", GRADUATE),
+        (PLAIN, "MS degree in Computer Science or PhD.", GRADUATE),
+        (PLAIN, "MSc degree in Physics or PhD.", GRADUATE),
+        (PLAIN, "PhD or equivalent degree with experience in ML.", PHD),
+        (PLAIN, "Currently pursuing a PhD. Compensation is commensurate with degree level and experience.", PHD),
+        (PLAIN, "What sets you apart is curiosity.\nRequirements:\nMust hold a PhD.", PHD),
+        (PLAIN, "Stand out from the crowd with our team. Must hold a PhD.", PHD),
+        (PLAIN, "Ways to stand out from the crowd:\nRust\nQualifications:\nMust hold a PhD.", PHD),
+        (PLAIN, "PhD in CS with research or industry experience in ML.", PHD),
+        (PLAIN, "Currently pursuing a PhD with academic or professional experience in vision.", PHD),
+        # What a preferred line accepts does not loosen the minimum.
+        (
+            PLAIN,
+            "Minimum Qualifications: - Must hold a PhD. Preferred Qualifications:"
+            " - PhD in Generative AI, or equivalent experience.",
+            PHD,
+        ),
         (
             PLAIN,
             "What we're looking for: Master's in Computer Science, ML, NLP, Statistics,"
@@ -157,6 +174,26 @@ def test_a_clearly_required_higher_degree_is_recorded(catalog, title, requiremen
         ("Research Scientist New Grad (PhD or Equivalent Experience)", ""),
         ("Engineer, New Grad (PhD optional)", ""),
         (PLAIN, "Experience with M.S. Office required."),
+        # The degree said not to be needed.
+        (PLAIN, "This position does not require a PhD."),
+        (PLAIN, "We do not require a Master's degree."),
+        (PLAIN, "This role doesn't require an advanced degree."),
+        (PLAIN, "Master's degree is not a must."),
+        ("Software Engineer, New Grad (PhD)", "This position does not require a PhD."),
+        # Another way in, however it is put.
+        (PLAIN, "Master's degree in CS. We will also consider candidates with equivalent practical experience."),
+        (PLAIN, "Master's degree in CS. Applicants with equivalent experience are welcome to apply."),
+        (PLAIN, "Master's degree in CS. Relevant work experience may be substituted for the degree."),
+        (PLAIN, "Master's degree in CS. We encourage applicants with comparable industry experience."),
+        (PLAIN, "Master's degree in CS.\nOR 3+ years of relevant experience"),
+        (PLAIN, "Master's degree in CS.\nOr professional software development experience"),
+        (PLAIN, "Master's degree or similar experience."),
+        (PLAIN, "PhD in CS, equivalent degree or experience."),
+        (PLAIN, "PhD in a quantitative field (e.g. Computer Science) or equivalent practical experience."),
+        # Optional headings and people merely mentioned.
+        (PLAIN, "Python\nPluses:\nPhD in Machine Learning"),
+        (PLAIN, "Python\nWhat would make you stand out:\nPhD in Machine Learning"),
+        (PLAIN, "You are joining a team of PhD candidates."),
     ],
 )
 def test_doubt_keeps_a_new_graduate_posting_open(catalog, title, requirements) -> None:
