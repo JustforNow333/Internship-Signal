@@ -673,10 +673,10 @@ nothing and voids the source's earlier proof until it is read whole again. So
 nothing has to be checked by hand, and any date from the deployment on is
 safe. Change the stamp whenever the wording widens again.
 
-**Before rolling back** past this wording or the new graduate degree rule, run
-this once. The earlier code rewrites the verdicts to none, which would give
-undergraduate and master's students "new" matches for postings they were never
-shown:
+**Before rolling back** past this wording or the new graduate degree rule,
+pause collection, run this once, then redeploy. The earlier code rewrites the
+verdicts to none, which would give undergraduate and master's students "new"
+matches for postings they were never shown:
 
 ```sql
 UPDATE hosted_jobs SET recovery_history_at = now()
@@ -684,6 +684,10 @@ WHERE career_level = 'new_grad_junior'
   AND student_eligibility->>'exclusion_reason' IS NOT NULL
   AND recovery_history_at IS NULL;
 ```
+
+Keep the identity shadow on while rolled back: the earlier code's readings are
+what void the proof. If it was off, move `HOSTED_STAGE_ALERTS_FROM` to a day
+after the redeploy.
 
 Job-list labels claimed recently (`job_mapper._RECENT_LIST_LABELS`) have a
 backlog too: a posting listed under one and already over a week old when first
@@ -743,9 +747,13 @@ University Grad") and from mandatory requirements (the description when a
 source has none). These keep it open: a bachelor's named anywhere mandatory
 (dotted forms included) or an unqualified "degree in ... or a Master's";
 experience offered instead ("or equivalent practical experience", "or 2+ years
-of experience") in a sentence naming a degree, or a sentence saying it is
-accepted; preferred, optional or negated wording ("a plus", "Non-PhD"); and
-"Pre-Doctoral". "Master's or PhD" is `graduate_only`. A sighting with no text at
+of experience") in a sentence naming a degree, or in a bullet starting "or"; a
+general offer anywhere ("equivalent experience will be considered"); the degree
+said not to be required; preferred or optional wording and sections ("a plus",
+"Ways to stand out:"); "Non-PhD" titles; and "Pre-Doctoral". A preferred line's
+"or equivalent experience" does not loosen a minimum requirement. "Master's or
+PhD" is `graduate_only`. This is pattern matching: a phrasing it does not know
+can err either way, and a correction applies at the next collection. A sighting with no text at
 all keeps the verdict already read. A classifier verdict from a source's
 structured degree fields is kept. Some plain statements are still not read
 ("PhD, Computer Science"): those postings stay visible. Using the

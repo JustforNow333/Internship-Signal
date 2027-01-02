@@ -38,6 +38,7 @@ from app.hosted.models import (
     UserJobMatch,
 )
 from app.hosted.snapshot_jobs import snapshot_sha256
+from app.hosted.source_recovery import admission_stamp
 from sqlalchemy import event, func, select, text
 
 from tests.test_hosted_notifications import (  # noqa: F401 - pytest fixtures
@@ -562,7 +563,7 @@ def test_enabled_import_records_identities_ownership_and_observations(
         False,
         1,
         2,
-        CONFIG_FINGERPRINT,
+        admission_stamp(CONFIG_FINGERPRINT),
     )
 
     counters = result.identity_shadow.counters
@@ -1222,7 +1223,9 @@ def test_snapshot_import_passes_attempt_metadata_only_when_enabled(
         assert stored[key].complete is True and stored[key].identity_count == 2
         assert stored["company:other:direct:workday"].succeeded is False
         assert stored["company:other:direct:workday"].complete is None
-        assert stored[key].config_fingerprint == collection_config_fingerprint(load_watchlist())
+        assert stored[key].config_fingerprint == admission_stamp(
+            collection_config_fingerprint(load_watchlist())
+        )
         [job] = job_evidence(database).values()
         assert job[:2] == (key, datetime(2026, 8, 2, 8, 55, tzinfo=UTC))
         assert {kind for kind, _key in identities(database)} == {"requisition", "url"}
