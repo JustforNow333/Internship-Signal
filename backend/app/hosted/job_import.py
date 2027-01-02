@@ -6,7 +6,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -24,6 +24,7 @@ from backend.app.posting_identity import SAME, compare
 
 from internship_signal.domain.roles import EXPANDED_ROLE_ID, current_tracks
 
+from .career_level import NEW_GRAD_JUNIOR
 from .catalog import CompanyCatalog
 from .catch_up import resolve_import_catch_ups
 from .database import HostedDatabase
@@ -65,7 +66,15 @@ from .row_ownership import (
     stored_evidence,
 )
 from .services import utc_now
-from .source_recovery import baseline_sources, carry_history, mark_history
+from .settings import stage_alerts_from
+from .source_recovery import (
+    FRESH_FOR,
+    baseline_sources,
+    carry_history,
+    hold_alerts,
+    mark_history,
+    read_whole,
+)
 from .timing import HostedTiming, stage
 
 _FINGERPRINT_RE = re.compile(r"[0-9a-f]{64}")
@@ -337,9 +346,44 @@ class JobImportService:
                     )
                     recovering: list[uuid.UUID] = []
                     new_rows: list[uuid.UUID] = []
+                    # Postings only the wider stage wording recognises: nothing
+                    # is announced before the configured date, and afterwards
+                    # only what is shown not to be backlog.
+                    alerts_from = stage_alerts_from()
+                    stage_quiet = alerts_from is None or observed_at.date() < alerts_from
+                    held: list[uuid.UUID] = []
+                    unproven_rows = (
+                        frozenset()
+                        if stage_quiet
+                        else _unproven_rows(
+                            db,
+                            final_jobs,
+                            mapped.jobs,
+                            source_evidence,
+                            since=alerts_from,
+                            now=observed_at,
+                        )
+                    )
                     for index, mapped_job in enumerate(mapped.jobs):
                         target_id = targets[index]
-                        stored_quietly = backfill or index in baseline_rows
+                        quiet_stage = mapped_job.newly_recognized and stage_quiet
+                        # Old by the source's own statement, or from a job list
+                        # newly read that does not say when.
+                        age = _stated_age(mapped_job, observed_at.date())
+                        old_listing = mapped_job.posting_date is None and (
+                            mapped_job.listed_backlog
+                            if age is None
+                            else age > FRESH_FOR.days
+                            and (mapped_job.newly_recognized or mapped_job.listed_backlog)
+                        )
+                        unproven = index in unproven_rows
+                        stored_quietly = (
+                            backfill
+                            or index in baseline_rows
+                            or quiet_stage
+                            or unproven
+                            or old_listing
+                        )
                         if target_id is None:
                             posting, placement = placements[index]
                             outcome, job_id = self._upsert_job(
@@ -359,8 +403,15 @@ class JobImportService:
                                 observed_at,
                                 backfill=stored_quietly,
                             )
-                        if index in baseline_rows:
+                        if index in baseline_rows or (
+                            (mapped_job.newly_recognized or mapped_job.listed_backlog)
+                            and outcome == "inserted"
+                        ):
                             recovering.append(job_id)
+                        if quiet_stage or (
+                            (unproven or old_listing) and outcome == "inserted"
+                        ):
+                            held.append(job_id)
                         if shadow_jobs is not None:
                             shadow_jobs.append(
                                 ImportedJob(mapped_job, job_id, outcome)
@@ -378,6 +429,8 @@ class JobImportService:
                         # Before reconciliation, which reads the mark.
                         marked = mark_history(db, recovering, now=observed_at)
                         print(f"HOSTED-RECOVERY history_marked={marked}")
+                    if held and (marked := hold_alerts(db, held, now=observed_at)):
+                        print(f"HOSTED-STAGE-WORDING alerts_held={marked}")
                     if new_rows and (carried := carry_history(db, new_rows, now=observed_at)):
                         print(f"HOSTED-RECOVERY history_carried={carried}")
                     closed_ids = self._close_reported(db, mapped.closures, observed_at)
@@ -765,6 +818,17 @@ class JobImportService:
             # new one about a posting already passed over.
             mapped = replace(mapped, role_id=existing.role_id)
         values = mapped.business_values()
+        # A sighting with no text says nothing about the degree asked for, so
+        # the one already read stands.
+        if (
+            mapped.career_level == NEW_GRAD_JUNIOR
+            and not (mapped.requirements or mapped.description)
+            and _same_title(existing.title, mapped.title)
+            and (existing.student_eligibility or {}).get("exclusion_reason")
+            and not (mapped.student_eligibility or {}).get("exclusion_reason")
+        ):
+            values["student_eligibility"] = existing.student_eligibility
+        relabelled = mapped.newly_recognized and existing.career_level != mapped.career_level
         if observed_at < existing.last_seen_at:
             raise InvalidImportSource("observation_before_last_seen")
         # Lifecycle columns are only read with tracking on.
@@ -794,6 +858,10 @@ class JobImportService:
                 current_tracks(existing.role_tracks, values.get("title"))
             )
 
+        # Whatever the alert date, a stored posting the wider wording gives a
+        # new stage is not a new opening for the people who chose that stage.
+        if relabelled and existing.recovery_history_at is None:
+            existing.recovery_history_at = observed_at
         changed = any(getattr(existing, field) != value for field, value in values.items())
         was_open = existing.is_open
         for field, value in values.items():
@@ -917,6 +985,60 @@ class JobImportService:
             attempt.status = "failed"
             attempt.completed_at = observed_at
             attempt.failure_summary = failure_summary[:400]
+
+
+def _stated_age(mapped: MappedJob, today: date) -> int | None:
+    """Days old by the source's word, for a posting with no date."""
+
+    if mapped.posted_days_ago is not None:
+        return mapped.posted_days_ago
+    return None if mapped.listed_on is None else (today - mapped.listed_on).days
+
+
+def _unproven_rows(
+    db: Session,
+    final_jobs: Sequence[Mapping[str, object]],
+    mapped_jobs: Sequence[MappedJob],
+    evidence: SourceEvidence | None,
+    *,
+    since: date,
+    now: datetime,
+) -> frozenset[int]:
+    """Positions of undated, newly recognised postings that may be backlog.
+
+    One is news only when its source says it is fresh, or when that source has
+    been read whole since the alert date: a partial reading shows nothing about
+    what it did not reach. Without recorded readings nothing is shown.
+    """
+
+    doubtful = [
+        index
+        for index, mapped in enumerate(mapped_jobs)
+        if mapped.newly_recognized
+        and mapped.posting_date is None
+        and not (
+            mapped.posted_days_ago is not None
+            and mapped.posted_days_ago <= FRESH_FOR.days
+        )
+    ]
+    if not doubtful or evidence is None:
+        return frozenset(doubtful)
+    attempted = frozenset(attempt.health_key for attempt in evidence.attempts)
+    raw = {
+        str(job.get("id") or "").strip(): job
+        for job in final_jobs
+        if isinstance(job, Mapping)
+    }
+    sources = {
+        index: row_source_key(
+            raw.get(mapped_jobs[index].watcher_job_id, {}), mapped_jobs[index], attempted
+        )
+        for index in doubtful
+    }
+    whole = read_whole(
+        db, filter(None, sources.values()), since=since, before=now
+    )
+    return frozenset(index for index, source in sources.items() if source not in whole)
 
 
 def _baseline_rows(

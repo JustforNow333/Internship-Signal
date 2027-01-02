@@ -820,6 +820,17 @@ git status --short --ignored
   titles re-file newly collected postings out of legacy categories (collection);
   `HOSTED_ROLE_TRACK_EMAILS` emails matches only a new track made (collection
   and web). Without it those matches show in the app only.
+- Wider first-job wording (`career_level.py`) only adds postings or moves an
+  internship to new graduate. What it alone recognises is stored as history
+  until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce); after it, an
+  undated one alerts only if it states a fresh age or its source has since been
+  read whole by this wording (`ADMISSION_STAMP`: change it when the wording
+  widens). Before rolling back, mark new graduate rows with a degree verdict as
+  history (`HOSTED_BACKEND.md`). A season stays an internship's unless the title
+  or the TikTok and ByteDance `Regular` type says it dates a full-time hire.
+- Education filters internships and new graduate roles. New graduate degree
+  requirements come from `degree_requirements.py`: doubt keeps a posting open,
+  and the word "graduate" is never evidence of a graduate degree.
 - `app.hosted.monitoring` (see `backend/HOSTED_MONITORING.md`) is read-only,
   signs in with the role from `monitoring.reader_role` (never the owner's URL)
   and emails only with `--deliver email`. Email and heartbeat need approval.

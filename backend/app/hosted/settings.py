@@ -9,6 +9,7 @@ import os
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import date
 from urllib.parse import SplitResult, urlsplit
 
 from email_validator import EmailNotValidError, validate_email
@@ -247,6 +248,23 @@ def running_on_railway() -> bool:
     return any(
         (os.getenv(name) or "").strip() for name in RAILWAY_PRODUCTION_SIGNALS
     )
+
+
+STAGE_ALERTS_FROM_ENV = "HOSTED_STAGE_ALERTS_FROM"
+
+
+def stage_alerts_from() -> date | None:
+    """The first UTC day on which a posting newly stored only because of the
+    wider stage wording may be announced. Unset or unreadable means never: those
+    postings were usually on the board long before they were recognised."""
+
+    raw = os.getenv(STAGE_ALERTS_FROM_ENV, "").strip()
+    if len(raw) != 10:
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
 
 
 ROLE_TAXONOMY_ENV = "HOSTED_ROLE_TAXONOMY"

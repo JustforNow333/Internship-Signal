@@ -75,6 +75,7 @@ from watcher.source_health import (
 from .database import HostedDatabase
 from .job_mapper import MappedJob
 from .models import HostedJobIdentity, HostedSourceObservation
+from .source_recovery import admission_stamp
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1494,7 +1495,7 @@ def _record_observations(
                 if values["succeeded"] is True
                 else None
             ),
-            config_fingerprint=plan.config_fingerprint,
+            config_fingerprint=admission_stamp(plan.config_fingerprint),
             created_at=observed_at,
             updated_at=observed_at,
         )

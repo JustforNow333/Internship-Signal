@@ -16,21 +16,25 @@ from backend.app.normalize import parse_date
 from internship_signal.domain.eligibility import (
     CATEGORICAL_EXCLUSION_REASONS,
     GRADUATE_ONLY,
+    PHD_ONLY,
 )
 from internship_signal.domain.jobs import CANONICAL_COLUMNS
 from internship_signal.domain.roles import EXPANDED_ROLE_ID, classify_tracks, normalize_role_title, taxonomy
+from watcher.company_matching import company_matching_key
 from watcher.filters import is_open
 from watcher.sources.registry import DIRECT_ATS
 
 from .career_level import (
     INTERNSHIP,
     MID_LEVEL,
+    NEW_GRAD_JUNIOR,
     PERSISTED_CAREER_LEVELS,
     UNKNOWN,
     classify_career_level,
     classify_expanded_career_level,
 )
 from .catalog import CompanyCatalog
+from .degree_requirements import first_job_degree_verdict
 from .settings import role_title_check_enabled
 
 MAX_POSTING_TEXT_LENGTH = 500_000
@@ -163,6 +167,16 @@ class MappedJob:
     # Tracks beyond the legacy categories. None while the taxonomy is off: the
     # stored value is then left alone.
     role_tracks: tuple[str, ...] | None = None
+    # Stored, or given this stage, only because of the wider stage wording. Not a
+    # stored value: it decides whether storing the row may be announced.
+    newly_recognized: bool = False
+    # Listed under a job-list label claimed only recently. Not a stored value:
+    # a row already over a week old when first stored is backlog, not news.
+    listed_backlog: bool = False
+    # When that job list says it added the posting, if it says.
+    listed_on: date | None = None
+    # The source's own "Posted 3 Days Ago": no date, but it does say how old.
+    posted_days_ago: int | None = None
 
     def business_values(self) -> dict[str, object]:
         values: dict[str, object] = {
@@ -495,6 +509,35 @@ _CHECKED_ROLES = frozenset(
 )
 
 
+# A technical job, or a technical subject that stands for one. Asked only of
+# postings the wider stage wording admits: "AI Model Reinforcement Graduate" and
+# "Organizational Effectiveness Graduate" are operations and people work, however
+# much their bodies say about models and code.
+_TITLE_TECHNICAL_JOB_RE = re.compile(
+    r"engineer|technician|developer|programm|software|scientist|research|architect|"
+    r"algorithm|quant|trader|machine learning|deep learning|reliability|\br&d\b|"
+    r"\bsre\b|devops|\bdata (?:engineer|scien|analy|warehous)|"
+    r"\b(?:sde|swe|dv|asic|fpga)\b|hardware|firmware|product manag"
+)
+# Computing work whose titles the title check does not read as software, and
+# the other disciplines that borrow the same words.
+_TITLE_COMPUTING_WORK_RE = re.compile(
+    r"\bsre\b|reliability|devops|\bsystems? (?:software )?engineer|security|network|"
+    r"infrastructure|platform|algorithm|research (?:engineer|scientist)|software|"
+    r"developer|operating system|cloud|kernel|compiler|database|data cent(?:er|re)|"
+    r"\binfra\b|\baiops\b|\bai(?:[ /-][a-z]+){0,3} engineer|machine vision|"
+    r"trading (?:operations|production)"
+)
+_TITLE_NOT_COMPUTING_RE = re.compile(
+    r"mechanical|mechatronic|electrical|\bcivil\b|\bstructur|\bfire\b|facade|chemical|"
+    r"\bmaterials?\b|manufactur|industrial|\bprocess\b|biomedical|environmental|"
+    r"nuclear|optic(?:s|al)\b|photonic|\bradar\b|\brf\b|aerospace|propulsion|avionic|"
+    r"acoustic|geotech|clinical|\bpower\b|\bweld|additive|facilit|\bwater\b|highway|"
+    r"\benergy\b|transport|traffic engineer|hydraulic|drainage|\bbridge|\brail\b|"
+    r"\bgas\b|\broads?\b|\bcctv\b"
+)
+
+
 def _weak_verdict(job: Mapping[str, object]) -> bool:
     """A category read from the description, or from "Engineer" plus the body."""
 
@@ -589,6 +632,41 @@ def title_checked_role(
     return engineering if engineer else role_id
 
 
+def _widened_role(
+    job: Mapping[str, object],
+    role_id: str,
+    *,
+    title: str,
+    tracks: Sequence[str],
+    career_level: str,
+    title_check: bool,
+) -> str:
+    """The category of a posting only the wider stage wording admits.
+
+    These were never stored, so a wrong label here is new. A technical category
+    needs a title that names technical work. With the title check off the title
+    has its say too, except that computing work it does not read as software
+    ("System Engineer", "Security Engineer") keeps the category the same
+    posting worded "New Grad" gets.
+    """
+
+    text = normalize_role_title(title)
+    checked = role_id
+    if not title_check:
+        checked = title_checked_role(
+            job, role_id, title=title, tracks=tracks, career_level=career_level
+        )
+        if (
+            checked in (EXPANDED_ROLE_ID, "other_engineering")
+            and _TITLE_COMPUTING_WORK_RE.search(text)
+            and not _TITLE_NOT_COMPUTING_RE.search(text)
+        ):
+            checked = role_id
+    if checked in _CHECKED_ROLES and not _TITLE_TECHNICAL_JOB_RE.search(text):
+        return EXPANDED_ROLE_ID
+    return checked
+
+
 def _map_final_job(
     job: Mapping[str, object],
     catalog: CompanyCatalog,
@@ -610,17 +688,33 @@ def _map_final_job(
     else:
         if synonym_only is not None:
             raise _SkipJob(synonym_only)
-        if expanded_roles and role_title_check_enabled():
+        widened = classify_career_level(job, wider=False) not in PERSISTED_CAREER_LEVELS
+        title_check = expanded_roles and role_title_check_enabled()
+        if title_check:
             role_id = title_checked_role(
                 job, role_id, title=fields.title, tracks=tracks, career_level=fields.career_level
             )
+        if widened:
+            role_id = _widened_role(
+                job,
+                role_id,
+                title=fields.title,
+                tracks=tracks,
+                career_level=fields.career_level,
+                title_check=title_check,
+            )
+            if role_id == EXPANDED_ROLE_ID and not (expanded_roles and tracks):
+                raise _SkipJob("invalid_role")
         # A title naming two stages says too little to place a new track.
         if tracks and classify_expanded_career_level(job) != fields.career_level:
             tracks = ()
     open_status = _open_status(job)
     explicitly_closed = job["extra"].get("active") is False
+    newly_recognized = _newly_recognized(job, fields.career_level, tracks)
     source_metadata = safe_source_metadata(job.get("extra"))
     student_eligibility = _hosted_student_eligibility(job)
+    if fields.career_level == NEW_GRAD_JUNIOR:
+        student_eligibility = _first_job_eligibility(job, student_eligibility)
     return MappedJob(
         **fields._asdict(),
         role_id=role_id,
@@ -629,6 +723,62 @@ def _map_final_job(
         source_metadata=source_metadata,
         explicitly_closed=explicitly_closed,
         student_eligibility=student_eligibility,
+        newly_recognized=newly_recognized,
+        listed_backlog=company_matching_key(job["company"]) in _RECENT_LIST_LABELS,
+        listed_on=_listed_on(job),
+        posted_days_ago=_posted_days_ago(job),
+    )
+
+
+def _posted_days_ago(job: Mapping[str, object]) -> int | None:
+    match = _POSTED_AGO_RE.fullmatch(str(job.get("date_posted") or "").strip())
+    if match is None:
+        return None
+    return {"today": 0, "yesterday": 1}.get(match["when"].lower()) if match["when"] else int(match["days"])
+
+
+# Workday's wording; "30+" is a floor.
+_POSTED_AGO_RE = re.compile(
+    r"posted\s+(?:(?P<when>today|yesterday)|(?P<days>\d{1,3})\+?\s+days?\s+ago)", re.I
+)
+
+
+def _listed_on(job: Mapping[str, object]) -> date | None:
+    extra = job.get("extra")
+    added = extra.get("source_added_date") if isinstance(extra, Mapping) else None
+    try:
+        return date.fromisoformat(str(added))
+    except ValueError:
+        return None
+
+
+# Job-list labels added to the watchlist in January 2027. Their postings had
+# been on the lists, unmatched, for as long as they had been there.
+_RECENT_LIST_LABELS = frozenset(
+    company_matching_key(label)
+    for label in (
+        "DocuSign",
+        "Headlands Tech Holdings",
+        "Johns Hopkins APL",
+        "Johns Hopkins Applied Physics Laboratory",
+        "Lilly USA",
+    )
+)
+
+
+def _newly_recognized(
+    job: Mapping[str, object], level: str, tracks: tuple[str, ...]
+) -> bool:
+    """Whether the rules without the wider wording gave another answer."""
+
+    before = classify_career_level(job, wider=False)
+    if before != classify_career_level(job):
+        return True
+    # A row only the tracks place: its programme wording may be new too.
+    return (
+        before not in PERSISTED_CAREER_LEVELS
+        and bool(tracks)
+        and classify_expanded_career_level(job, wider=False) != level
     )
 
 
@@ -698,6 +848,27 @@ def _hosted_student_eligibility(
     # Re-run the existing classifier on the copy; the row is never mutated.
     revised = analyze_student_eligibility(rewritten).decision.as_dict()
     return normalized_student_eligibility(revised)
+
+
+def _first_job_eligibility(
+    job: Mapping[str, object], classified: dict[str, str | None] | None
+) -> dict[str, str | None] | None:
+    """A new graduate posting's degree requirement, read as its own text states it.
+
+    The classifier's answer is kept only where it came from a source's
+    structured degree fields, which the posting text does not repeat.
+    """
+
+    verdict = first_job_degree_verdict(job)
+    if (
+        verdict["exclusion_reason"] is None
+        and verdict["degree_level"] != "undergraduate"
+        and classified is not None
+        and classified["exclusion_reason"] in (PHD_ONLY, GRADUATE_ONLY)
+        and classified["evidence_source"] not in (None, "title", "requirements", "description")
+    ):
+        return classified
+    return normalized_student_eligibility(verdict)
 
 
 def _bounded_text(

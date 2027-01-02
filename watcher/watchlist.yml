@@ -134,7 +134,7 @@ companies:
     ats: icims
     icims_variant: jibe_json
     icims_host: "careers.jhuapl.edu"
-    aliases: ["JHU Applied Physics", "JHU APL", "Applied Physics Laboratory"]
+    aliases: ["JHU Applied Physics", "JHU APL", "Applied Physics Laboratory", "Johns Hopkins Applied Physics Laboratory", "Johns Hopkins APL"]
     alumni_match: ["jhu applied physics laboratory", "jhu applied physics", "jhu apl", "applied physics laboratory"]
     source_url: "https://careers.jhuapl.edu/jobs"
 
@@ -953,7 +953,7 @@ companies:
     token: "lilly"
     workday_shard: "wd115"
     workday_site: "LLY"
-    aliases: ["Eli Lilly", "Lilly"]
+    aliases: ["Eli Lilly", "Lilly", "Lilly USA"]
     alumni_match: ["eli lilly and company", "eli lilly", "lilly"]
     source_url: "https://lilly.wd115.myworkdayjobs.com/LLY"
 
@@ -1372,6 +1372,7 @@ companies:
     ats: icims
     icims_variant: jibe_json
     icims_host: "careers.docusign.com"
+    aliases: ["DocuSign"]
     alumni_match: ["docusign"]
     source_url: "https://careers.docusign.com/careers-home/jobs"
 
@@ -1392,11 +1393,10 @@ companies:
   # --- Big Tech follow-up: verified existing-adapter coverage (2026-09-01) ---
 
   - name: "xAI"
-    ats: greenhouse
-    token: "xai"
+    ats: github_only
     aliases: ["X Corp"]
     alumni_match: ["xai", "x corp"]
-    source_url: "https://boards.greenhouse.io/xai"
+    note: "feed-only fallback; its Greenhouse board answers 404 and SpaceX's board carries the SpaceXSI roles"
 
   - name: "Mistral AI"
     ats: ashby
@@ -2009,7 +2009,7 @@ companies:
   - name: "Headlands Technologies"
     ats: greenhouse
     token: "headlandstechnologiesllc"
-    aliases: ["Headlands Technologies LLC", "Headlands Tech"]
+    aliases: ["Headlands Technologies LLC", "Headlands Tech", "Headlands Tech Holdings"]
     alumni_match: ["headlands technologies", "headlands tech"]
     source_url: "https://www.headlandstech.com/careers/"
     note: "Greenhouse board linked by the official careers page"

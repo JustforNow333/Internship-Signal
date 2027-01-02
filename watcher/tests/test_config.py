@@ -77,10 +77,6 @@ RECENT_DIRECT_ADAPTER_METADATA = {
 
 
 CONFIRMED_DIRECT_SOURCE_ADDITIONS = {
-    "xAI": {
-        "ats": "greenhouse",
-        "token": "xai",
-    },
     "Mistral AI": {
         "ats": "ashby",
         "token": "mistral.ai",
@@ -601,6 +597,21 @@ def test_confirmed_direct_source_additions_use_exact_supported_configurations():
             assert getattr(company, field) == value
         assert company.module == ""
         assert not ({"module", "coverage_status", "platform_family", "note"} & set(entry))
+
+
+def test_xai_is_covered_by_the_job_lists_since_its_board_was_retired():
+    """The ``xai`` Greenhouse board answers HTTP 404; SpaceX's board, read in its
+    own right, carries the SpaceXSI roles. The company stays, so follows and
+    stored postings keep it and the job lists still match it.
+    """
+
+    config = load_watchlist(DEFAULT_WATCHLIST_PATH)
+    company = next(c for c in config.companies if c.name == "xAI")
+
+    assert company.ats == "github_only"
+    assert company.token == ""
+    assert company.aliases == ("X Corp",)
+    assert not [c for c in config.companies if c.ats == "greenhouse" and c.token == "xai"]
 
 
 def test_sixth_street_no_longer_points_at_its_retired_greenhouse_board():

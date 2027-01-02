@@ -36,6 +36,9 @@ RECOVERY_AFTER = timedelta(days=7)
 # posting date, or the day an undated posting was first stored. A posting
 # exactly this many days old is still fresh.
 FRESH_FOR = timedelta(days=7)
+# Recorded with every source reading. Only code that recognises the same stage
+# wording stores what a reading held, so change this whenever the wording widens.
+ADMISSION_STAMP = "entry1:"
 _DIRECT = "direct"
 _CHUNK = 500
 
@@ -144,6 +147,78 @@ def mark_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) ->
             .execution_options(synchronize_session="fetch")
         ).rowcount
     return marked
+
+
+def hold_alerts(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -> int:
+    """Mark these postings as history whatever their age, so that storing or
+    relabelling them is never announced."""
+
+    ids = list(dict.fromkeys(job_ids))
+    marked = 0
+    for start in range(0, len(ids), _CHUNK):
+        marked += db.execute(
+            update(HostedJob)
+            .where(
+                HostedJob.id.in_(ids[start : start + _CHUNK]),
+                HostedJob.recovery_history_at.is_(None),
+            )
+            .values(recovery_history_at=now, updated_at=now)
+            .execution_options(synchronize_session="fetch")
+        ).rowcount
+    return marked
+
+
+def admission_stamp(config_fingerprint: str | None) -> str:
+    """What one reading is recorded with, in ``config_fingerprint``."""
+
+    return f"{ADMISSION_STAMP}{config_fingerprint or ''}"[:64]
+
+
+def read_whole(
+    db: Session, source_keys: Iterable[str], *, since: date, before: datetime
+) -> frozenset[str]:
+    """Which sources had a whole, believable reading from ``since`` (a UTC day)
+    and before ``before``. Whatever such a reading did not hold did not exist.
+
+    Only this wording's readings count, and only if no earlier release has read
+    the source since: it stores nothing this wording alone finds, so after it
+    ran nothing shows how old such a posting is.
+    """
+
+    observation = HostedSourceObservation
+    start = datetime(since.year, since.month, since.day, tzinfo=UTC)
+    ours = observation.config_fingerprint.like(f"{ADMISSION_STAMP}%")
+    proven = set()
+    for key in sorted(set(source_keys)):
+        # Newest first, so the believability test runs on as few rows as it can.
+        reading = db.scalar(
+            select(observation.observed_at)
+            .where(
+                observation.source_key == key,
+                observation.observed_at >= start,
+                observation.observed_at < before,
+                ours,
+                full_result(observation),
+                not_(suspect_result(observation)),
+            )
+            .order_by(observation.observed_at.desc())
+            .limit(1)
+        )
+        if reading is None:
+            continue
+        older = db.scalar(
+            select(observation.id)
+            .where(
+                observation.source_key == key,
+                observation.observed_at > reading,
+                observation.observed_at < before,
+                or_(observation.config_fingerprint.is_(None), not_(ours)),
+            )
+            .limit(1)
+        )
+        if older is None:
+            proven.add(key)
+    return frozenset(proven)
 
 
 def baseline_sources(

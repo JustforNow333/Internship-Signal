@@ -629,6 +629,71 @@ titles, `III`/`IV`/`V`, `L`-levels, generic titles such as `Software Engineer`,
 and contradictory titles such as `2026 New Grad Software Engineer Intern` are
 `unknown`. Precision wins over recall.
 
+A second set of wording fills gaps that rule leaves: a dated graduating cohort
+(`2027 Grads`, `Software Engineer Graduate - 2027 Start`, `Graduate Software
+Engineer`, `Campus Full Time 2027`, `Graduate Programme`) and first rungs
+(`Software Engineer 1`, `Data Analyst I`, `Junior Quantitative Trader`). It does
+not read graduate assistantships or admissions, degree requirements, graduate
+recruiting or programme staff, talent pools, placements, apprenticeships,
+experienced hiring, postdoctoral or MBA programmes, `Engineer 2`, or a level
+range. A season stays an internship's (`Software Engineer, Summer 2027 (2028
+Grads)`) unless the title says it is when a full-time hire graduates or starts
+(`Summer 2027 Graduates`, `2027 Summer Start`, `Full Time`, `New Grad`); apart
+from `New Grad`, that reading needs a title with one season. The one
+source field read is the ByteDance/TikTok portal's `recruit_type`: `Intern` is
+an internship and `Regular` settles a season. The wording only adds a posting or
+moves an internship to new graduate; it never takes one out of the catalog, so
+stored rows stay maintained. A posting it alone admits takes a technical
+category only when its title names technical work, with or without
+`HOSTED_ROLE_TITLE_CHECK`, and other engineering is not filed as software.
+
+Such postings have usually been on the board for weeks, so they are stored as
+history: shown, never announced. `HOSTED_STAGE_ALERTS_FROM` (collection,
+`YYYY-MM-DD`, UTC) sets the first day on which newly stored ones can alert.
+Unset or unreadable keeps them quiet, and a stored posting the wording gives a
+new stage is never announced, whatever the date. From the date on:
+
+- A posting with a date alerts like any other: the date says how old it is.
+- One with no date but a stated age ("Posted 3 Days Ago", Workday) is held when
+  that is over a week, and alerts when it is a week or less.
+- One with neither alerts only when its own source has had a whole, believable
+  reading since the date, in an earlier collection. Until then everything that
+  source brings may be backlog: a partial reading shows nothing about what it
+  did not reach. Other sources are unaffected.
+
+The readings are the identity shadow's, so without
+`HOSTED_IDENTITY_SHADOW_ENABLED` undated postings of this kind stay quiet. A
+board that is never read whole and states no age never alerts on them (most
+Workday boards are never read whole, but state an age).
+
+A reading is proof only for the wording that took it. Every observation is
+recorded with `source_recovery.ADMISSION_STAMP` in `config_fingerprint`; a
+reading without it (before the deployment, or during a rollback) proves
+nothing and voids the source's earlier proof until it is read whole again. So
+nothing has to be checked by hand, and any date from the deployment on is
+safe. Change the stamp whenever the wording widens again.
+
+**Before rolling back** past this wording or the new graduate degree rule,
+pause collection, run this once, then redeploy. The earlier code rewrites the
+verdicts to none, which would give undergraduate and master's students "new"
+matches for postings they were never shown:
+
+```sql
+UPDATE hosted_jobs SET recovery_history_at = now()
+WHERE career_level = 'new_grad_junior'
+  AND student_eligibility->>'exclusion_reason' IS NOT NULL
+  AND recovery_history_at IS NULL;
+```
+
+Keep the identity shadow on while rolled back: the earlier code's readings are
+what void the proof. If it was off, move `HOSTED_STAGE_ALERTS_FROM` to a day
+after the redeploy.
+
+Job-list labels claimed recently (`job_mapper._RECENT_LIST_LABELS`) have a
+backlog too: a posting listed under one and already over a week old when first
+stored is history, by its posting date or else the day the list says it added
+it; with neither it is held. A label added later needs an entry there.
+
 Users may select only `internship`, `new_grad_junior`, and `senior_plus`, at
 least one and without duplicates. A `PUT /api/preferences` that omits
 `career_levels` stores `["internship"]`, so older clients stay internship-only.
@@ -670,8 +735,28 @@ classifier on that copy; a genuine Master's requirement in the same posting
 still yields `graduate_only`. The shared classifier itself is unchanged, so the
 watcher keeps its own behavior.
 
-Matching applies education only to jobs whose `career_level` is `internship`,
-after the season check, and adds no reason codes. Using the classifier's
+Matching applies education to jobs whose `career_level` is `internship` (after
+the season check) or `new_grad_junior`, and adds no reason codes. Class
+standing (`freshman_only`) is read for internships only.
+
+An internship's verdict is the shared classifier's. A new graduate posting's is
+`app.hosted.degree_requirements`, because there "graduate" names the hire and a
+degree is named without intern wording. It records the lowest degree the
+posting accepts, from the title ("(PhD)", "PhD New College Grad", "Master's
+University Grad") and from mandatory requirements (the description when a
+source has none). These keep it open: a bachelor's named anywhere mandatory
+(dotted forms included) or an unqualified "degree in ... or a Master's";
+experience offered instead ("or equivalent practical experience", "or 2+ years
+of experience") in a sentence naming a degree, or in a bullet starting "or"; a
+general offer anywhere ("equivalent experience will be considered"); the degree
+said not to be required; preferred or optional wording and sections ("a plus",
+"Ways to stand out:"); "Non-PhD" titles; and "Pre-Doctoral". A preferred line's
+"or equivalent experience" does not loosen a minimum requirement. "Master's or
+PhD" is `graduate_only`. This is pattern matching: a phrasing it does not know
+can err either way, and a correction applies at the next collection. A sighting with no text at
+all keeps the verdict already read. A classifier verdict from a source's
+structured degree fields is kept. Some plain statements are still not read
+("PhD, Computer Science"): those postings stay visible. Using the
 `exclusion_reason`:
 
 | Education level | Excluded reasons |
@@ -690,7 +775,8 @@ The classifier still reports some mixed postings as restricted ("Master's or
 PhD" and "MS/PhD" as `phd_only`, "BS, MS" as `graduate_only`), so a
 `phd_only` or `graduate_only` verdict never excludes a level that its stored
 `evidence` names (bachelor's/undergraduate terms for `undergraduate`, master's
-terms such as MS, MBA or MFE for `masters`). Other career levels are never filtered by education. Reconciliation only loads
+terms such as MS, MBA or MFE for `masters`). Senior and other career levels are
+never filtered by education. Reconciliation only loads
 the column; it adds no query scans.
 
 Losing education eligibility behaves like any other lost match: the row is

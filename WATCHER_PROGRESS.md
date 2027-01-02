@@ -29,6 +29,8 @@ This file tracks completed watcher steps and the next handoff target.
   three more that existing adapters can serve: xAI (Greenhouse `xai`, the board
   `careers.x.com` officially embeds, so it covers the merged X entity too),
   Mistral AI (Ashby `mistral.ai`), and Hugging Face (Workable `huggingface`).
+  The `xai` board answered 404 by 2027-01-01, so xAI is now covered by the job
+  lists only (`github_only`); SpaceX's board carries the SpaceXSI roles.
 - Everpure and Akamai are configured on their authoritative sources. Everpure is
   the continuing company formerly named Pure Storage, so its Greenhouse board
   keeps the `purestorage` token while the entry carries the new name with
