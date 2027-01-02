@@ -146,6 +146,25 @@ def mark_history(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) ->
     return marked
 
 
+def hold_alerts(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -> int:
+    """Mark these postings as history whatever their age, so that storing or
+    relabelling them is never announced."""
+
+    ids = list(dict.fromkeys(job_ids))
+    marked = 0
+    for start in range(0, len(ids), _CHUNK):
+        marked += db.execute(
+            update(HostedJob)
+            .where(
+                HostedJob.id.in_(ids[start : start + _CHUNK]),
+                HostedJob.recovery_history_at.is_(None),
+            )
+            .values(recovery_history_at=now, updated_at=now)
+            .execution_options(synchronize_session="fetch")
+        ).rowcount
+    return marked
+
+
 def baseline_sources(
     db: Session, attempts: Iterable[SourceAttempt], *, now: datetime
 ) -> frozenset[str]:

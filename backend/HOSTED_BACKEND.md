@@ -629,6 +629,36 @@ titles, `III`/`IV`/`V`, `L`-levels, generic titles such as `Software Engineer`,
 and contradictory titles such as `2026 New Grad Software Engineer Intern` are
 `unknown`. Precision wins over recall.
 
+A second set of wording fills gaps that rule leaves: a dated graduating cohort
+(`2027 Grads`, `Software Engineer Graduate - 2027 Start`, `Graduate Software
+Engineer`, `Campus Full Time 2027`, `Graduate Programme`) and first rungs
+(`Software Engineer 1`, `Data Analyst I`, `Junior Quantitative Trader`). It does
+not read graduate assistantships or admissions, degree requirements, graduate
+recruiting or programme staff, talent pools, placements, apprenticeships,
+experienced hiring, postdoctoral or MBA programmes, `Engineer 2`, or a level
+range. A season stays an internship's (`Software Engineer, Summer 2027 (2028
+Grads)`) unless the title says it is when a full-time hire graduates or starts
+(`Summer 2027 Graduates`, `2027 Summer Start`, `Full Time`, `New Grad`); apart
+from `New Grad`, that reading needs a title with one season. The one
+source field read is the ByteDance/TikTok portal's `recruit_type`: `Intern` is
+an internship and `Regular` settles a season. The wording only adds a posting or
+moves an internship to new graduate; it never takes one out of the catalog, so
+stored rows stay maintained. A posting it alone admits takes a technical
+category only when its title names technical work, with or without
+`HOSTED_ROLE_TITLE_CHECK`, and other engineering is not filed as software.
+
+Such postings have usually been on the board for weeks, so they are stored as
+history: shown, never announced. `HOSTED_STAGE_ALERTS_FROM` (collection,
+`YYYY-MM-DD`, UTC) sets the first day on which newly stored ones alert like any
+other posting; set it only after every board with undated postings has had a
+complete collection since deployment. Unset or unreadable keeps them quiet. Two
+guards hold whatever the date: a stored posting the wording gives a new stage is
+never announced, and for 14 days after the date an employer's first undated
+postings of this kind are held (a board unreadable until after the date brings
+its backlog then). Longer outages are kept quiet only by the recovery baseline,
+which needs `HOSTED_IDENTITY_SHADOW_ENABLED`. A date two weeks or more in the
+past announces whatever has not been stored yet.
+
 Users may select only `internship`, `new_grad_junior`, and `senior_plus`, at
 least one and without duplicates. A `PUT /api/preferences` that omits
 `career_levels` stores `["internship"]`, so older clients stay internship-only.

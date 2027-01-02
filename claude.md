@@ -430,6 +430,10 @@
   titles re-file newly collected postings out of legacy categories (collection);
   `HOSTED_ROLE_TRACK_EMAILS` emails matches only a new track made (collection
   and web). Without it those matches show in the app only.
+- Wider first-job wording (`career_level.py`) only adds postings or moves an
+  internship to new graduate. What it alone recognises is stored as history
+  until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce). A season stays
+  an internship's unless the title says it dates a full-time hire.
 - `app.hosted.monitoring` only reads, through its own database role
   (`monitoring.reader_role`); email and heartbeat need approval.
 - The monitor claims recovery only for what it saw recover: not for regrouped,

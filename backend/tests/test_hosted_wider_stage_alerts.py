@@ -1,0 +1,460 @@
+"""Postings only the wider stage wording recognises must not be announced as new
+until the owner says so (needs PostgreSQL).
+
+They have usually been on the employer's board for weeks: before this wording
+they were read on every collection and not stored. Storing them is not news.
+"""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from functools import partial
+
+import pytest
+from sqlalchemy import select
+
+from app.hosted import job_mapper
+from app.hosted.career_level import classify_career_level, classify_expanded_career_level
+from app.ingest import analyze_rows
+from app.hosted.models import HostedJob, HostedNotificationItem, UserJobMatch, UserPreference
+from watcher.sources.rows import make_row
+from tests.test_hosted_identity_shadow import direct_job, run_import  # noqa: F401
+from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixtures
+    catalog,
+    clean_match_database,
+    create_user,
+    hosted,
+    match_postgres_url,
+)
+
+ALERTS_FROM = "HOSTED_STAGE_ALERTS_FROM"
+GRADUATE = "Backend Software Engineer Graduate (Payments) - 2027 Start"
+
+
+@pytest.fixture(autouse=True)
+def _no_alert_date(monkeypatch):
+    monkeypatch.delenv(ALERTS_FROM, raising=False)
+
+
+def watcher(services, clock, *, levels=("internship", "new_grad_junior")) -> None:
+    """A verified user who has watched Stripe for a month."""
+
+    watch_and_verify(services, clock, company_id="stripe", levels=levels)
+
+
+def watch_and_verify(services, clock, *, company_id, levels=("internship",)) -> None:
+    now = clock.value
+    clock.value = now - timedelta(days=30)
+    with services.database.session_factory.begin() as db:
+        create_user(db, clock, "waiting@example.com", watches=((company_id, False),))
+    clock.value = now
+    with services.database.session_factory.begin() as db:
+        from app.hosted.models import User
+
+        db.scalar(select(User)).email_verified_at = now
+        db.scalar(select(UserPreference)).career_levels = list(levels)
+
+
+def posting(index: int = 1, *, title: str = GRADUATE, **overrides) -> dict:
+    values = {
+        "title": title,
+        "internship_type": "",
+        "requisition": f"R{index}",
+        "date_posted": "",
+    } | overrides
+    return direct_job(index, **values)
+
+
+def collect(services, catalog, clock, jobs, marker):
+    # Without the identity shadow, so only the wider wording can keep it quiet.
+    return run_import(services.database, catalog, clock, jobs, marker, shadow=False)
+
+
+def state(services) -> dict[str, tuple[str, bool, bool, bool]]:
+    """Per title: stage, has a match, has a queued alert, marked history."""
+
+    with services.database.session_factory() as db:
+        matches = {m.job_id: m for m in db.scalars(select(UserJobMatch))}
+        alerted = {
+            match_id for match_id in db.scalars(select(HostedNotificationItem.user_job_match_id))
+        }
+        return {
+            job.title: (
+                job.career_level,
+                job.id in matches and matches[job.id].no_longer_matches_at is None,
+                job.id in matches and matches[job.id].id in alerted,
+                job.recovery_history_at is not None,
+            )
+            for job in db.scalars(select(HostedJob))
+        }
+
+
+def test_without_an_alert_date_a_newly_recognised_posting_is_shown_not_announced(
+    hosted, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    today = clock().date().isoformat()
+
+    collect(
+        services,
+        catalog,
+        clock,
+        [posting(1), posting(2, title="Software Engineer – 2027 Grads", date_posted=today)],
+        "a",
+    )
+
+    assert state(services) == {
+        GRADUATE: ("new_grad_junior", True, False, True),
+        "Software Engineer – 2027 Grads": ("new_grad_junior", True, False, True),
+    }
+
+
+def test_postings_the_earlier_wording_knew_still_alert_in_the_same_collection(
+    hosted, catalog
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+
+    collect(
+        services,
+        catalog,
+        clock,
+        [posting(1), posting(2, title="Software Engineer, New Grad"),
+         posting(3, title="Software Engineer Intern")],
+        "a",
+    )
+
+    rows = state(services)
+    assert rows[GRADUATE][2] is False
+    assert rows["Software Engineer, New Grad"] == ("new_grad_junior", True, True, False)
+    assert rows["Software Engineer Intern"] == ("internship", True, True, False)
+
+
+def test_alerts_start_on_the_date_for_postings_first_stored_from_then(
+    hosted, catalog, monkeypatch
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    start = clock().date() + timedelta(days=2)
+    monkeypatch.setenv(ALERTS_FROM, start.isoformat())
+    collect(services, catalog, clock, [posting(1)], "a")
+
+    clock.advance(days=3)
+    collect(
+        services,
+        catalog,
+        clock,
+        [posting(1), posting(2, title="Data Analyst Graduate (Risk) - 2027 Start"),
+         posting(3, title="Software Engineer Graduate (Infra)",
+                 date_posted=(clock().date() - timedelta(days=20)).isoformat())],
+        "b",
+    )
+
+    rows = state(services)
+    assert rows[GRADUATE] == ("new_grad_junior", True, False, True)
+    assert rows["Data Analyst Graduate (Risk) - 2027 Start"][2:] == (True, False)
+    # Dated well before it was stored: it was never new.
+    assert rows["Software Engineer Graduate (Infra)"][2:] == (False, True)
+
+
+@pytest.mark.parametrize("value", ["", "soon", "2027-13-01", "1/1/2027"])
+def test_an_unreadable_alert_date_announces_nothing(hosted, catalog, monkeypatch, value) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    monkeypatch.setenv(ALERTS_FROM, value)
+
+    collect(services, catalog, clock, [posting(1)], "a")
+
+    assert state(services)[GRADUATE][2] is False
+
+
+def earlier_rules(monkeypatch) -> None:
+    monkeypatch.setattr(job_mapper, "classify_career_level", partial(classify_career_level, wider=False))
+    monkeypatch.setattr(
+        job_mapper,
+        "classify_expanded_career_level",
+        partial(classify_expanded_career_level, wider=False),
+    )
+
+
+def test_a_stored_internship_relabelled_new_graduate_is_not_announced(
+    hosted, catalog, monkeypatch
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock, levels=("new_grad_junior",))
+    title = "Software Engineer Graduate - 2027 Summer Start"
+    with monkeypatch.context() as patched:
+        earlier_rules(patched)
+        collect(services, catalog, clock, [posting(1, title=title)], "a")
+    assert state(services)[title] == ("internship", False, False, False)
+
+    clock.advance(hours=2)
+    collect(services, catalog, clock, [posting(1, title=title)], "b")
+
+    assert state(services)[title] == ("new_grad_junior", True, False, True)
+
+
+def test_going_back_to_the_earlier_rules_changes_no_stored_row(
+    hosted, catalog, monkeypatch
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    collect(services, catalog, clock, [posting(1)], "a")
+    with services.database.session_factory() as db:
+        before = db.scalar(select(HostedJob.updated_at))
+    stored = state(services)
+
+    clock.advance(hours=2)
+    earlier_rules(monkeypatch)
+    result = collect(services, catalog, clock, [posting(1)], "b")
+
+    assert result.counters.jobs_skipped == 1
+    assert state(services) == stored
+    with services.database.session_factory() as db:
+        assert db.scalar(select(HostedJob.updated_at)) == before
+
+
+@pytest.mark.parametrize("taxonomy", [False, True])
+@pytest.mark.parametrize(
+    ("title", "software"),
+    [
+        # Newly recognised: the body mentions software, the title does not.
+        ("Graduate Fire Engineer 2027 Start - London", False),
+        ("Graduate Mechanical Engineer - Fluids (2027 start)", False),
+        ("Graduate Software Engineer", True),
+        ("Backend Software Engineer Graduate", True),
+    ],
+)
+def test_a_newly_recognised_posting_takes_no_software_label_its_title_denies(
+    catalog, taxonomy, title, software
+) -> None:
+    (job,) = analyze_rows(
+        [
+            make_row(
+                source="direct",
+                source_adapter="greenhouse",
+                company="Stripe",
+                title=title,
+                location="New York, NY",
+                description="Design work for buildings and plant, with our software tools.",
+                source_url="https://job-boards.greenhouse.io/stripe/jobs/1",
+                extra={"source_id": "1", "source_requisition_id": "1"},
+            )
+        ]
+    )
+
+    mapped = job_mapper.map_final_jobs([job], catalog, expanded_roles=taxonomy)
+
+    roles = [item.role_id for item in mapped.jobs]
+    assert (roles == ["software_engineering"]) is software
+
+
+@pytest.mark.parametrize(
+    ("title", "technical"),
+    [
+        # Operations and people roles whose body talks about models and code.
+        ("AI Model Reinforcement Graduate (Platform Responsibility) - 2027 Start", False),
+        ("Organizational Effectiveness Graduate (RD Mid-Platform) - 2027 Start", False),
+        ("AI Data Operation Graduate (TikTok LIVE) - 2027 Start", False),
+        ("Backend Software Engineer Graduate - 2027 Start", True),
+        ("Site Reliability Graduate (Data Infrastructure) - 2027 Start", True),
+        ("Machine Learning - Graduate (Global Payment) - 2027 Start", True),
+    ],
+)
+def test_a_newly_recognised_posting_needs_a_technical_title_for_a_technical_role(
+    catalog, title, technical
+) -> None:
+    (job,) = analyze_rows(
+        [
+            make_row(
+                source="direct",
+                source_adapter="greenhouse",
+                company="Stripe",
+                title=title,
+                location="New York, NY",
+                description=(
+                    "You will build software and machine learning models with Python,"
+                    " working with our software engineering teams on data pipelines."
+                ),
+                requirements="Programming experience in Python, Java or C++.",
+                source_url="https://job-boards.greenhouse.io/stripe/jobs/1",
+                extra={"source_id": "1", "source_requisition_id": "1"},
+            )
+        ]
+    )
+
+    mapped = job_mapper.map_final_jobs([job], catalog, expanded_roles=True)
+
+    roles = {item.role_id for item in mapped.jobs}
+    assert bool(roles - {"expanded"}) is technical
+
+
+@pytest.mark.parametrize(
+    ("title", "roles"),
+    [
+        # Software-adjacent work keeps the category its "New Grad" wording gets.
+        ("Site Reliability Engineer Graduate (Traffic Architecture) - 2027 Start", {"software_engineering"}),
+        ("System Engineer Graduate (Operating System) - 2027 Start", {"software_engineering"}),
+        ("Security Engineer Graduate (Security BP) - 2027 Start", {"software_engineering"}),
+        ("Research Engineer Graduate (Privacy Innovation Lab) - 2027 Start", {"software_engineering"}),
+        # The title still has its say where it names another profession.
+        ("Product Manager Graduate (Signal and Identity) - 2027 Start", {"product_management"}),
+        # Another discipline takes no software category.
+        ("Graduate Electrical Engineer (2027 start)", {"hardware_embedded"}),
+        ("Graduate Manufacturing Process Engineer 2027 Start", set()),
+        ("Graduate Nuclear Engineer 2027 Start", set()),
+        ("Graduate Facade Engineer 2027 Start - London", set()),
+    ],
+)
+def test_a_newly_recognised_technical_posting_is_filed_by_its_title(catalog, title, roles) -> None:
+    got = filed(catalog, title)
+
+    assert bool(got) is bool(roles)
+    assert got <= roles
+
+
+@pytest.mark.parametrize("check", ["", "on"])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "AI Model Reinforcement Graduate (Platform Responsibility) - 2027 Start",
+        "Organizational Effectiveness Graduate (RD Mid-Platform) - 2027 Start",
+        # Engineering that is not computing, whatever tools it mentions.
+        "Graduate Water Engineer 2027",
+        "Graduate Highways Engineer 2027",
+        "Graduate Energy Systems Engineer 2027",
+        "Graduate Transport Engineer 2027",
+        "Graduate Mechanical Engineer 2027",
+        "Graduate Gas Network Engineer 2027",
+        "Graduate Roads Infrastructure Engineer 2027",
+        "Graduate CCTV Security Engineer 2027",
+    ],
+)
+def test_the_title_check_setting_admits_no_other_work_as_software(
+    catalog, monkeypatch, check, title
+) -> None:
+    monkeypatch.setenv("HOSTED_ROLE_TITLE_CHECK", check)
+
+    assert "software_engineering" not in filed(catalog, title)
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Junior Trader", "Fundamental Research Analyst Graduate - 2027 Start"],
+)
+def test_trading_and_analysis_wording_takes_no_software_label(catalog, title) -> None:
+    assert "software_engineering" not in filed(catalog, title)
+
+
+def filed(catalog, title: str) -> set[str]:
+    """The categories a software-flavoured posting of this title is stored under."""
+
+    (job,) = analyze_rows(
+        [
+            make_row(
+                source="direct",
+                source_adapter="greenhouse",
+                company="Stripe",
+                title=title,
+                location="New York, NY",
+                description=(
+                    "You will build software systems with Python, working with our"
+                    " software engineering teams on services and tooling."
+                ),
+                requirements="Programming experience in Python, Java or C++.",
+                source_url="https://job-boards.greenhouse.io/stripe/jobs/1",
+                extra={"source_id": "1", "source_requisition_id": "1"},
+            )
+        ]
+    )
+    mapped = job_mapper.map_final_jobs([job], catalog, expanded_roles=False)
+    return {item.role_id for item in mapped.jobs}
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        "Software Engineer",
+        "Site Reliability Engineer",
+        "System Engineer",
+        "Security Engineer",
+        "AI Infrastructure Engineer",
+        "Infrastructure Engineer",
+        "Algorithm Engineer",
+        "Research Engineer",
+        "Data Engineer",
+        "Electronic Trading Operations Engineer",
+        "AI Agent Engineer",
+        "AI Infra Optimization Engineer",
+        "AIOps R&D Engineer",
+        "Machine Vision Engineer",
+    ],
+)
+def test_graduate_wording_files_technical_work_as_new_grad_wording_does(catalog, work) -> None:
+    assert filed(catalog, f"{work} Graduate - 2027 Start") == filed(catalog, f"{work}, New Grad")
+
+
+def test_an_employers_first_undated_graduate_postings_are_never_announced(
+    hosted, catalog, monkeypatch
+) -> None:
+    """A board unreadable until after the alert date brings its backlog then."""
+
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    monkeypatch.setenv(ALERTS_FROM, clock().date().isoformat())
+    backlog = [posting(i, title=f"Software Engineer Graduate (Team {i}) - 2027 Start") for i in (1, 2)]
+
+    collect(services, catalog, clock, backlog, "a")
+    assert [row[2:] for row in state(services).values()] == [(False, True), (False, True)]
+
+    clock.advance(hours=2)
+    new = "Software Engineer Graduate (Team 3) - 2027 Start"
+    collect(services, catalog, clock, [*backlog, posting(3, title=new)], "b")
+
+    assert state(services)[new][2:] == (True, False)
+
+
+@pytest.mark.parametrize(("days_since", "announced"), [(13, False), (14, True)])
+def test_the_first_postings_hold_ends_two_weeks_after_the_alert_date(
+    hosted, catalog, monkeypatch, days_since, announced
+) -> None:
+    """Later, a board unreadable that long is a recovery baseline, and an
+    employer's first graduate openings of a season are news."""
+
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=days_since)).isoformat())
+
+    collect(services, catalog, clock, [posting(1)], "a")
+
+    assert state(services)[GRADUATE][2:] == (announced, not announced)
+
+
+def test_a_dated_graduate_posting_needs_no_earlier_backlog(hosted, catalog, monkeypatch) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    monkeypatch.setenv(ALERTS_FROM, clock().date().isoformat())
+
+    collect(services, catalog, clock, [posting(1, date_posted=clock().date().isoformat())], "a")
+
+    assert state(services)[GRADUATE][2:] == (True, False)
+
+
+def test_a_stored_posting_the_wider_wording_relabels_is_never_announced(
+    hosted, catalog, monkeypatch
+) -> None:
+    """A board row takes "Summer 2027" from its job-list twin. When the list
+    drops it, the same stored posting reads as a graduate job."""
+
+    services, _mailer, clock = hosted
+    watcher(services, clock, levels=("new_grad_junior",))
+    monkeypatch.setenv(ALERTS_FROM, clock().date().isoformat())
+    title = "Software Engineer Graduate - 2027 Start"
+    collect(services, catalog, clock, [posting(1, title=title, internship_type="Summer 2027")], "a")
+    assert state(services)[title][0] == "internship"
+
+    clock.advance(days=3)
+    collect(services, catalog, clock, [posting(1, title=title)], "b")
+
+    assert state(services)[title] == ("new_grad_junior", True, False, True)

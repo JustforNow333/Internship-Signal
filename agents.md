@@ -820,6 +820,10 @@ git status --short --ignored
   titles re-file newly collected postings out of legacy categories (collection);
   `HOSTED_ROLE_TRACK_EMAILS` emails matches only a new track made (collection
   and web). Without it those matches show in the app only.
+- Wider first-job wording (`career_level.py`) only adds postings or moves an
+  internship to new graduate. What it alone recognises is stored as history
+  until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce). A season stays
+  an internship's unless the title says it dates a full-time hire.
 - `app.hosted.monitoring` (see `backend/HOSTED_MONITORING.md`) is read-only,
   signs in with the role from `monitoring.reader_role` (never the owner's URL)
   and emails only with `--deliver email`. Email and heartbeat need approval.
