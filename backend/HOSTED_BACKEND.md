@@ -649,15 +649,25 @@ category only when its title names technical work, with or without
 
 Such postings have usually been on the board for weeks, so they are stored as
 history: shown, never announced. `HOSTED_STAGE_ALERTS_FROM` (collection,
-`YYYY-MM-DD`, UTC) sets the first day on which newly stored ones alert like any
-other posting; set it only after every board with undated postings has had a
-complete collection since deployment. Unset or unreadable keeps them quiet. Two
-guards hold whatever the date: a stored posting the wording gives a new stage is
-never announced, and for 14 days after the date an employer's first undated
-postings of this kind are held (a board unreadable until after the date brings
-its backlog then). Longer outages are kept quiet only by the recovery baseline,
-which needs `HOSTED_IDENTITY_SHADOW_ENABLED`. A date two weeks or more in the
-past announces whatever has not been stored yet.
+`YYYY-MM-DD`, UTC) sets the first day on which newly stored ones can alert.
+Unset or unreadable keeps them quiet, and a stored posting the wording gives a
+new stage is never announced, whatever the date. From the date on:
+
+- A posting with a date alerts like any other: the date says how old it is.
+- One with no date but a stated age ("Posted 3 Days Ago", Workday) is held when
+  that is over a week, and alerts when it is a week or less.
+- One with neither alerts only when its own source has had a whole, believable
+  reading since the date, in an earlier collection. Until then everything that
+  source brings may be backlog: a partial reading shows nothing about what it
+  did not reach. Other sources are unaffected.
+
+The readings are the identity shadow's, so without
+`HOSTED_IDENTITY_SHADOW_ENABLED` undated postings of this kind stay quiet. A
+board that is never read whole and states no age never alerts on them (most
+Workday boards are never read whole, but state an age). Nothing has to be
+checked by hand before activation; set the date to a day after the first
+completed collection of the deployed code, never a past one, since a whole
+reading by earlier code would count.
 
 Job-list labels claimed recently (`job_mapper._RECENT_LIST_LABELS`) have a
 backlog too: a posting listed under one and already over a week old when first

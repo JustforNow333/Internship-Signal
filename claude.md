@@ -432,8 +432,9 @@
   and web). Without it those matches show in the app only.
 - Wider first-job wording (`career_level.py`) only adds postings or moves an
   internship to new graduate. What it alone recognises is stored as history
-  until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce). A season stays
-  an internship's unless the title or the TikTok and
+  until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce); after it, an
+  undated one alerts only if it states a fresh age or its source has since been
+  read whole. A season stays an internship's unless the title or the TikTok and
   ByteDance `Regular` type says it dates a full-time hire.
 - Education filters internships and new graduate roles. New graduate degree
   requirements come from `degree_requirements.py`: doubt keeps a posting open,

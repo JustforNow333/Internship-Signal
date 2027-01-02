@@ -6,7 +6,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime
 
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -25,7 +25,6 @@ from backend.app.posting_identity import SAME, compare
 from internship_signal.domain.roles import EXPANDED_ROLE_ID, current_tracks
 
 from .catalog import CompanyCatalog
-from .career_level import NEW_GRAD_JUNIOR, classify_career_level
 from .catch_up import resolve_import_catch_ups
 from .database import HostedDatabase
 from .identity_shadow import (
@@ -73,6 +72,7 @@ from .source_recovery import (
     carry_history,
     hold_alerts,
     mark_history,
+    read_whole,
 )
 from .timing import HostedTiming, stage
 
@@ -84,9 +84,6 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 # instead of queueing indefinitely.
 IMPORT_LOCK_KEY = "hosted-job-import"
 _IMPORT_LOCK_TIMEOUT = "300s"
-# How long after the stage alert date an employer's first undated postings of the
-# wider wording are still taken for backlog.
-_FIRST_POSTINGS_HOLD = timedelta(days=14)
 _LOCK_NOT_AVAILABLE = "55P03"
 
 
@@ -350,47 +347,40 @@ class JobImportService:
                     new_rows: list[uuid.UUID] = []
                     # Postings only the wider stage wording recognises: nothing
                     # is announced before the configured date, and afterwards
-                    # only what is not already old when first stored.
+                    # only what is shown not to be backlog.
                     alerts_from = stage_alerts_from()
                     stage_quiet = alerts_from is None or observed_at.date() < alerts_from
                     held: list[uuid.UUID] = []
-                    # A short outage that spanned the quiet days is over within
-                    # this; with the identity shadow on, a longer one is a
-                    # recovery baseline above.
-                    first_postings_held = (
-                        not stage_quiet
-                        and observed_at.date() < alerts_from + _FIRST_POSTINGS_HOLD
-                    )
-                    # Read before this run stores anything.
-                    with_backlog = (
-                        _employers_with_backlog(db, mapped.jobs)
-                        if first_postings_held
-                        else frozenset()
+                    unproven_rows = (
+                        frozenset()
+                        if stage_quiet
+                        else _unproven_rows(
+                            db,
+                            final_jobs,
+                            mapped.jobs,
+                            source_evidence,
+                            since=alerts_from,
+                            now=observed_at,
+                        )
                     )
                     for index, mapped_job in enumerate(mapped.jobs):
                         target_id = targets[index]
                         quiet_stage = mapped_job.newly_recognized and stage_quiet
-                        # With no posting date nothing shows how old it is.
-                        undated = mapped_job.posting_date is None
-                        unseen_backlog = (
-                            first_postings_held
-                            and undated
-                            and mapped_job.newly_recognized
-                            and mapped_job.company_id not in with_backlog
+                        # Old by the source's own statement, or from a job list
+                        # newly read that does not say when.
+                        age = _stated_age(mapped_job, observed_at.date())
+                        old_listing = mapped_job.posting_date is None and (
+                            mapped_job.listed_backlog
+                            if age is None
+                            else age > FRESH_FOR.days
+                            and (mapped_job.newly_recognized or mapped_job.listed_backlog)
                         )
-                        old_listing = (
-                            undated
-                            and mapped_job.listed_backlog
-                            and (
-                                mapped_job.listed_on is None
-                                or mapped_job.listed_on < observed_at.date() - FRESH_FOR
-                            )
-                        )
+                        unproven = index in unproven_rows
                         stored_quietly = (
                             backfill
                             or index in baseline_rows
                             or quiet_stage
-                            or unseen_backlog
+                            or unproven
                             or old_listing
                         )
                         if target_id is None:
@@ -418,7 +408,7 @@ class JobImportService:
                         ):
                             recovering.append(job_id)
                         if quiet_stage or (
-                            (unseen_backlog or old_listing) and outcome == "inserted"
+                            (unproven or old_listing) and outcome == "inserted"
                         ):
                             held.append(job_id)
                         if shadow_jobs is not None:
@@ -986,29 +976,58 @@ class JobImportService:
             attempt.failure_summary = failure_summary[:400]
 
 
-def _employers_with_backlog(db: Session, jobs: Sequence[MappedJob]) -> frozenset[str]:
-    """Employers whose graduate postings the wider wording found are stored.
+def _stated_age(mapped: MappedJob, today: date) -> int | None:
+    """Days old by the source's word, for a posting with no date."""
 
-    A board with no posting dates may be unreadable until after the alert date.
-    What it then brings is its backlog, so for a while after that date undated
-    ones are announced only for an employer that already has some stored.
+    if mapped.posted_days_ago is not None:
+        return mapped.posted_days_ago
+    return None if mapped.listed_on is None else (today - mapped.listed_on).days
+
+
+def _unproven_rows(
+    db: Session,
+    final_jobs: Sequence[Mapping[str, object]],
+    mapped_jobs: Sequence[MappedJob],
+    evidence: SourceEvidence | None,
+    *,
+    since: date,
+    now: datetime,
+) -> frozenset[int]:
+    """Positions of undated, newly recognised postings that may be backlog.
+
+    One is news only when its source says it is fresh, or when that source has
+    been read whole since the alert date: a partial reading shows nothing about
+    what it did not reach. Without recorded readings nothing is shown.
     """
 
-    wanted = {job.company_id for job in jobs if job.newly_recognized and job.posting_date is None}
-    if not wanted:
-        return frozenset()
-    rows = db.execute(
-        select(HostedJob.company_id, HostedJob.title).where(
-            HostedJob.company_id.in_(sorted(wanted)),
-            HostedJob.career_level == NEW_GRAD_JUNIOR,
-            HostedJob.recovery_history_at.is_not(None),
+    doubtful = [
+        index
+        for index, mapped in enumerate(mapped_jobs)
+        if mapped.newly_recognized
+        and mapped.posting_date is None
+        and not (
+            mapped.posted_days_ago is not None
+            and mapped.posted_days_ago <= FRESH_FOR.days
         )
+    ]
+    if not doubtful or evidence is None:
+        return frozenset(doubtful)
+    attempted = frozenset(attempt.health_key for attempt in evidence.attempts)
+    raw = {
+        str(job.get("id") or "").strip(): job
+        for job in final_jobs
+        if isinstance(job, Mapping)
+    }
+    sources = {
+        index: row_source_key(
+            raw.get(mapped_jobs[index].watcher_job_id, {}), mapped_jobs[index], attempted
+        )
+        for index in doubtful
+    }
+    whole = read_whole(
+        db, filter(None, sources.values()), since=since, before=now
     )
-    return frozenset(
-        company_id
-        for company_id, title in rows
-        if classify_career_level({"title": title}, wider=False) != NEW_GRAD_JUNIOR
-    )
+    return frozenset(index for index, source in sources.items() if source not in whole)
 
 
 def _baseline_rows(

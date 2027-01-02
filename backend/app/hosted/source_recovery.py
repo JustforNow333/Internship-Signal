@@ -165,6 +165,34 @@ def hold_alerts(db: Session, job_ids: Sequence[uuid.UUID], *, now: datetime) -> 
     return marked
 
 
+def read_whole(
+    db: Session, source_keys: Iterable[str], *, since: date, before: datetime
+) -> frozenset[str]:
+    """Which sources had a whole, believable reading from ``since`` (a UTC day)
+    and before ``before``. Whatever such a reading did not hold did not exist."""
+
+    observation = HostedSourceObservation
+    start = datetime(since.year, since.month, since.day, tzinfo=UTC)
+    return frozenset(
+        key
+        for key in sorted(set(source_keys))
+        # Newest first, so the believability test runs on as few rows as it can.
+        if db.scalar(
+            select(observation.id)
+            .where(
+                observation.source_key == key,
+                observation.observed_at >= start,
+                observation.observed_at < before,
+                full_result(observation),
+                not_(suspect_result(observation)),
+            )
+            .order_by(observation.observed_at.desc())
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def baseline_sources(
     db: Session, attempts: Iterable[SourceAttempt], *, now: datetime
 ) -> frozenset[str]:

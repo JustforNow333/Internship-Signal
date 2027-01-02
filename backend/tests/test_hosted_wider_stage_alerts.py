@@ -19,7 +19,7 @@ from app.hosted.catalog import CompanyCatalog, PublicCompany
 from app.ingest import analyze_rows
 from app.hosted.models import HostedJob, HostedNotificationItem, UserJobMatch, UserPreference
 from watcher.sources.rows import make_row
-from tests.test_hosted_identity_shadow import direct_job, run_import  # noqa: F401
+from tests.test_hosted_identity_shadow import attempt, direct_job, evidence, run_import  # noqa: F401
 from tests.test_hosted_match_reconciliation import (  # noqa: F401 - pytest fixtures
     catalog,
     clean_match_database,
@@ -69,6 +69,29 @@ def posting(index: int = 1, *, title: str = GRADUATE, **overrides) -> dict:
 def collect(services, catalog, clock, jobs, marker):
     # Without the identity shadow, so only the wider wording can keep it quiet.
     return run_import(services.database, catalog, clock, jobs, marker, shadow=False)
+
+
+def read(services, catalog, clock, jobs, marker, *, whole: bool, **result):
+    """A collection of Stripe's own board, recorded by the identity shadow."""
+
+    values = {"rows_returned": 100, "succeeded": True} | result
+    seen = attempt(complete=whole, incomplete=not whole, observed_at=clock(), **values)
+    return run_import(
+        services.database, catalog, clock, jobs, marker, source_evidence=evidence(seen)
+    )
+
+
+def steady_board(services, catalog, clock, *, whole: bool = False) -> None:
+    """Eight days of readings, so the board is not a recovery baseline."""
+
+    for marker in "123":
+        read(services, catalog, clock, [posting(90, title="Software Engineer Intern")], marker,
+             whole=whole)
+        clock.advance(days=4)
+
+
+def team(index: int, **overrides) -> dict:
+    return posting(index, title=f"Software Engineer Graduate (Team {index}) - 2027 Start", **overrides)
 
 
 def state(services) -> dict[str, tuple[str, bool, bool, bool]]:
@@ -139,9 +162,11 @@ def test_alerts_start_on_the_date_for_postings_first_stored_from_then(
     watcher(services, clock)
     start = clock().date() + timedelta(days=2)
     monkeypatch.setenv(ALERTS_FROM, start.isoformat())
-    collect(services, catalog, clock, [posting(1)], "a")
+    read(services, catalog, clock, [posting(1)], "a", whole=True)
+    clock.advance(days=2)
+    read(services, catalog, clock, [posting(1)], "c", whole=True)
 
-    clock.advance(days=3)
+    clock.advance(days=1)
     collect(
         services,
         catalog,
@@ -445,40 +470,101 @@ def test_an_undated_listing_under_a_new_label_is_as_old_as_the_list_says(hosted)
     }
 
 
-def test_an_employers_first_undated_graduate_postings_are_never_announced(
+def test_history_a_partial_read_missed_is_not_announced(hosted, catalog, monkeypatch) -> None:
+    """One stored posting proves nothing about the rest of an unfinished read."""
+
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    steady_board(services, catalog, clock)
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() + timedelta(days=1)).isoformat())
+    read(services, catalog, clock, [team(1)], "a", whole=False)
+    clock.advance(days=1)
+    classic = posting(5, title="Software Engineer, New Grad")
+
+    read(services, catalog, clock, [team(1), team(2), classic], "b", whole=False)
+    rows = state(services)
+    assert rows[team(2)["title"]][2:] == (False, True)
+    # Wording the earlier rules knew alerts as it always has.
+    assert rows[classic["title"]][2:] == (True, False)
+
+    # The first whole reading is the rest of the backlog.
+    clock.advance(hours=2)
+    read(services, catalog, clock, [team(1), team(2), team(3)], "c", whole=True)
+    assert state(services)[team(3)["title"]][2:] == (False, True)
+
+    # What appears after it is new, also on a later partial reading.
+    clock.advance(hours=2)
+    read(services, catalog, clock, [team(3), team(4)], "d", whole=False)
+    assert state(services)[team(4)["title"]][2:] == (True, False)
+
+
+@pytest.mark.parametrize("unproven", ["whole before the date", "failed", "contradicted by history"])
+def test_only_a_believable_whole_reading_since_the_date_proves_a_baseline(
+    hosted, catalog, monkeypatch, unproven
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    steady_board(services, catalog, clock, whole=True)
+    intern = posting(90, title="Software Engineer Intern")
+    monkeypatch.setenv(ALERTS_FROM, clock().date().isoformat())
+    if unproven == "failed":
+        read(services, catalog, clock, [intern], "a", whole=True, succeeded=False, rows_returned=0)
+    elif unproven == "contradicted by history":
+        read(services, catalog, clock, [intern], "a", whole=True, rows_returned=1)
+    clock.advance(hours=2)
+
+    read(services, catalog, clock, [intern, team(1)], "b", whole=False)
+
+    assert state(services)[team(1)["title"]][2:] == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("stated", "announced"),
+    [
+        ("", False),
+        ("Posted Today", True),
+        ("Posted Yesterday", True),
+        ("Posted 7 Days Ago", True),
+        ("Posted 8 Days Ago", False),
+        ("Posted 30+ Days Ago", False),
+    ],
+)
+def test_a_board_never_read_whole_announces_only_what_says_it_is_fresh(
+    hosted, catalog, monkeypatch, stated, announced
+) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    steady_board(services, catalog, clock)
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=30)).isoformat())
+
+    read(services, catalog, clock, [posting(1, date_posted=stated)], "a", whole=False)
+
+    assert state(services)[GRADUATE][2:] == (announced, not announced)
+
+
+def test_an_old_stated_age_is_held_even_on_a_board_read_whole(hosted, catalog, monkeypatch) -> None:
+    services, _mailer, clock = hosted
+    watcher(services, clock)
+    steady_board(services, catalog, clock, whole=True)
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=5)).isoformat())
+
+    read(services, catalog, clock, [posting(1, date_posted="Posted 30+ Days Ago")], "a", whole=True)
+
+    assert state(services)[GRADUATE][2:] == (False, True)
+
+
+def test_without_recorded_readings_an_undated_posting_stays_quiet(
     hosted, catalog, monkeypatch
 ) -> None:
-    """A board unreadable until after the alert date brings its backlog then."""
+    """With the identity shadow off nothing can show the backlog was read."""
 
     services, _mailer, clock = hosted
     watcher(services, clock)
-    monkeypatch.setenv(ALERTS_FROM, clock().date().isoformat())
-    backlog = [posting(i, title=f"Software Engineer Graduate (Team {i}) - 2027 Start") for i in (1, 2)]
-
-    collect(services, catalog, clock, backlog, "a")
-    assert [row[2:] for row in state(services).values()] == [(False, True), (False, True)]
-
-    clock.advance(hours=2)
-    new = "Software Engineer Graduate (Team 3) - 2027 Start"
-    collect(services, catalog, clock, [*backlog, posting(3, title=new)], "b")
-
-    assert state(services)[new][2:] == (True, False)
-
-
-@pytest.mark.parametrize(("days_since", "announced"), [(13, False), (14, True)])
-def test_the_first_postings_hold_ends_two_weeks_after_the_alert_date(
-    hosted, catalog, monkeypatch, days_since, announced
-) -> None:
-    """Later, a board unreadable that long is a recovery baseline, and an
-    employer's first graduate openings of a season are news."""
-
-    services, _mailer, clock = hosted
-    watcher(services, clock)
-    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=days_since)).isoformat())
+    monkeypatch.setenv(ALERTS_FROM, (clock().date() - timedelta(days=30)).isoformat())
 
     collect(services, catalog, clock, [posting(1)], "a")
 
-    assert state(services)[GRADUATE][2:] == (announced, not announced)
+    assert state(services)[GRADUATE][2:] == (False, True)
 
 
 def test_a_dated_graduate_posting_needs_no_earlier_backlog(hosted, catalog, monkeypatch) -> None:

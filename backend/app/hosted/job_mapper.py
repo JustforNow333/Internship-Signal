@@ -175,6 +175,8 @@ class MappedJob:
     listed_backlog: bool = False
     # When that job list says it added the posting, if it says.
     listed_on: date | None = None
+    # The source's own "Posted 3 Days Ago": no date, but it does say how old.
+    posted_days_ago: int | None = None
 
     def business_values(self) -> dict[str, object]:
         values: dict[str, object] = {
@@ -724,7 +726,21 @@ def _map_final_job(
         newly_recognized=newly_recognized,
         listed_backlog=company_matching_key(job["company"]) in _RECENT_LIST_LABELS,
         listed_on=_listed_on(job),
+        posted_days_ago=_posted_days_ago(job),
     )
+
+
+def _posted_days_ago(job: Mapping[str, object]) -> int | None:
+    match = _POSTED_AGO_RE.fullmatch(str(job.get("date_posted") or "").strip())
+    if match is None:
+        return None
+    return {"today": 0, "yesterday": 1}.get(match["when"].lower()) if match["when"] else int(match["days"])
+
+
+# Workday's wording; "30+" is a floor.
+_POSTED_AGO_RE = re.compile(
+    r"posted\s+(?:(?P<when>today|yesterday)|(?P<days>\d{1,3})\+?\s+days?\s+ago)", re.I
+)
 
 
 def _listed_on(job: Mapping[str, object]) -> date | None:
