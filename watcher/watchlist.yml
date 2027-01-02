@@ -1393,11 +1393,10 @@ companies:
   # --- Big Tech follow-up: verified existing-adapter coverage (2026-09-01) ---
 
   - name: "xAI"
-    ats: greenhouse
-    token: "xai"
+    ats: github_only
     aliases: ["X Corp"]
     alumni_match: ["xai", "x corp"]
-    source_url: "https://boards.greenhouse.io/xai"
+    note: "feed-only fallback; its Greenhouse board answers 404 and SpaceX's board carries the SpaceXSI roles"
 
   - name: "Mistral AI"
     ats: ashby
