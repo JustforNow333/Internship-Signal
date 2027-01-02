@@ -16,6 +16,7 @@ from backend.app.normalize import parse_date
 from internship_signal.domain.eligibility import (
     CATEGORICAL_EXCLUSION_REASONS,
     GRADUATE_ONLY,
+    PHD_ONLY,
 )
 from internship_signal.domain.jobs import CANONICAL_COLUMNS
 from internship_signal.domain.roles import EXPANDED_ROLE_ID, classify_tracks, normalize_role_title, taxonomy
@@ -26,12 +27,14 @@ from watcher.sources.registry import DIRECT_ATS
 from .career_level import (
     INTERNSHIP,
     MID_LEVEL,
+    NEW_GRAD_JUNIOR,
     PERSISTED_CAREER_LEVELS,
     UNKNOWN,
     classify_career_level,
     classify_expanded_career_level,
 )
 from .catalog import CompanyCatalog
+from .degree_requirements import first_job_degree_verdict
 from .settings import role_title_check_enabled
 
 MAX_POSTING_TEXT_LENGTH = 500_000
@@ -708,6 +711,8 @@ def _map_final_job(
     newly_recognized = _newly_recognized(job, fields.career_level, tracks)
     source_metadata = safe_source_metadata(job.get("extra"))
     student_eligibility = _hosted_student_eligibility(job)
+    if fields.career_level == NEW_GRAD_JUNIOR:
+        student_eligibility = _first_job_eligibility(job, student_eligibility)
     return MappedJob(
         **fields._asdict(),
         role_id=role_id,
@@ -827,6 +832,27 @@ def _hosted_student_eligibility(
     # Re-run the existing classifier on the copy; the row is never mutated.
     revised = analyze_student_eligibility(rewritten).decision.as_dict()
     return normalized_student_eligibility(revised)
+
+
+def _first_job_eligibility(
+    job: Mapping[str, object], classified: dict[str, str | None] | None
+) -> dict[str, str | None] | None:
+    """A new graduate posting's degree requirement, read as its own text states it.
+
+    The classifier's answer is kept only where it came from a source's
+    structured degree fields, which the posting text does not repeat.
+    """
+
+    verdict = first_job_degree_verdict(job)
+    if (
+        verdict["exclusion_reason"] is None
+        and verdict["degree_level"] != "undergraduate"
+        and classified is not None
+        and classified["exclusion_reason"] in (PHD_ONLY, GRADUATE_ONLY)
+        and classified["evidence_source"] not in (None, "title", "requirements", "description")
+    ):
+        return classified
+    return normalized_student_eligibility(verdict)
 
 
 def _bounded_text(

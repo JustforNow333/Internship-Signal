@@ -434,6 +434,9 @@
   internship to new graduate. What it alone recognises is stored as history
   until `HOSTED_STAGE_ALERTS_FROM` (unset means never announce). A season stays
   an internship's unless the title says it dates a full-time hire.
+- Education filters internships and new graduate roles. New graduate degree
+  requirements come from `degree_requirements.py`: doubt keeps a posting open,
+  and the word "graduate" is never evidence of a graduate degree.
 - `app.hosted.monitoring` only reads, through its own database role
   (`monitoring.reader_role`); email and heartbeat need approval.
 - The monitor claims recovery only for what it saw recover: not for regrouped,

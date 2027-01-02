@@ -27,7 +27,7 @@ from watcher.eligibility import (
     us_location_stated,
 )
 
-from .career_level import DEFAULT_CAREER_LEVELS, INTERNSHIP
+from .career_level import DEFAULT_CAREER_LEVELS, INTERNSHIP, NEW_GRAD_JUNIOR
 
 # Reason codes are an allowlist. Nothing derived from posting descriptions,
 # raw preference payloads, or source metadata may be persisted here.
@@ -208,9 +208,12 @@ def _apply_rules(
         season_reason = _season_reason(job, preferences)
         if season_reason is None:
             return "season", ()
-        # Education adds a hard constraint for internships only and no reason.
-        if _education_excludes(job, preferences):
-            return "education", ()
+    # Education adds a hard constraint for internships and first jobs, and no
+    # reason.
+    if job.career_level in (INTERNSHIP, NEW_GRAD_JUNIOR) and _education_excludes(
+        job, preferences
+    ):
+        return "education", ()
 
     reasons = [
         _reason(REASON_COMPANY_WATCHED, job.company_id),
@@ -333,7 +336,8 @@ def _season_reason(job: MatchJob, preferences: MatchPreferences) -> str | None:
 def _education_excludes(job: MatchJob, preferences: MatchPreferences) -> bool:
     """Whether the stored verdict clearly conflicts with the user's education.
 
-    Callers apply this to internships only. Unknown verdicts never exclude.
+    Callers apply this to internships and new graduate postings. Class standing
+    is read for internships only. Unknown verdicts never exclude.
     """
 
     reason = _stored_exclusion_reason(job.student_eligibility)
@@ -352,6 +356,7 @@ def _education_excludes(job: MatchJob, preferences: MatchPreferences) -> bool:
         )
     return (
         reason == FRESHMAN_ONLY
+        and job.career_level == INTERNSHIP
         and level == EDUCATION_UNDERGRADUATE
         and preferences.class_standing in _FRESHMAN_EXCLUDED_STANDINGS
     )

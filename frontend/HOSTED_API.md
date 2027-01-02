@@ -54,11 +54,11 @@ standing, and payloads always send both fields. Preference objects without the
 fields, or with unknown ids, render as Not specified, and mock mode stores both
 with the same standing reset.
 
-Education filters internships only and never other career levels. An
-undergraduate profile hides internships the classifier marks `phd_only` or
-`graduate_only`, and also `freshman_only` for sophomore, junior, or senior
-standing (not for first-year or Not specified); `masters` hides only
-`phd_only`; `doctoral` and `not_specified` hide nothing. Returning-intern-only
+Education filters internships and new-graduate roles, never senior ones. An
+undergraduate profile hides those marked `phd_only` or `graduate_only`, and
+also `freshman_only` internships for sophomore, junior, or senior standing (not
+for first-year or Not specified); `masters` hides only `phd_only`; `doctoral`
+and `not_specified` hide nothing. Returning-intern-only
 postings are never hidden because there is no employment-history profile.
 Postings with unknown requirements, including ones imported before the
 education fields existed, are always shown. A hidden match leaves the active

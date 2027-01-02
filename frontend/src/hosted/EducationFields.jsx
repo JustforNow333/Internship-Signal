@@ -3,7 +3,7 @@ import { CLASS_STANDING_OPTIONS, EDUCATION_LEVEL_OPTIONS } from "./constants.js"
 import { withEducationLevel } from "./utils.js";
 
 export const EDUCATION_HELP =
-  "Not specified keeps every posting. Education rules apply only to internships, and postings with unknown requirements are always shown.";
+  "Not specified keeps every posting. Education rules apply to internships and new-graduate roles, and postings with unclear or unknown requirements are always shown.";
 
 // Shared by Settings and onboarding. `value` carries education_level and
 // class_standing; `onChange` receives the whole updated preferences object.

@@ -171,7 +171,7 @@ export default function SettingsPage({
               <span aria-hidden="true">✎</span>
               <div>
                 <h2>Education</h2>
-                <p>Skip internships that clearly require a different degree.</p>
+                <p>Skip internships and new-graduate roles that clearly require a different degree.</p>
               </div>
             </div>
             <EducationFields value={form} onChange={setForm} />

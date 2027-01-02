@@ -20,7 +20,10 @@ from app.hosted.career_level import CAREER_LEVELS, INTERNSHIP
 EDUCATION_LEVELS = ("not_specified", "undergraduate", "masters", "doctoral")
 CLASS_STANDINGS = ("not_specified", "first_year", "sophomore", "junior", "senior")
 REASONS = ("phd_only", "graduate_only", "freshman_only", "returning_intern_only")
-NON_INTERNSHIP_LEVELS = tuple(level for level in CAREER_LEVELS if level != INTERNSHIP)
+# Internships and new graduate postings are the stages education filters.
+UNFILTERED_LEVELS = tuple(
+    level for level in CAREER_LEVELS if level not in {INTERNSHIP, "new_grad_junior"}
+)
 EXPECTED_REASON_CODES = frozenset(
     {
         "company_watched",
@@ -162,10 +165,10 @@ def test_returning_intern_only_never_excludes(level, standing) -> None:
     assert decision.matches is True
 
 
-@pytest.mark.parametrize("career_level", NON_INTERNSHIP_LEVELS)
+@pytest.mark.parametrize("career_level", UNFILTERED_LEVELS)
 @pytest.mark.parametrize("level,standing", valid_pairs())
 @pytest.mark.parametrize("reason", REASONS)
-def test_non_internship_career_levels_are_never_filtered_by_education(
+def test_other_career_levels_are_never_filtered_by_education(
     career_level, level, standing, reason
 ) -> None:
     decision = decide(

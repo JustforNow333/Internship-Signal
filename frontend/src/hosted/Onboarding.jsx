@@ -366,7 +366,7 @@ function AlertsStep({
       </label>
       <fieldset className="preference-section">
         <legend>Education</legend>
-        <p>Skip internships that clearly require a different degree.</p>
+        <p>Skip internships and new-graduate roles that clearly require a different degree.</p>
         <EducationFields value={preferences} onChange={setPreferences} />
       </fieldset>
       <div className="preference-section">

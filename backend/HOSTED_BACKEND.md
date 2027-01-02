@@ -705,9 +705,20 @@ classifier on that copy; a genuine Master's requirement in the same posting
 still yields `graduate_only`. The shared classifier itself is unchanged, so the
 watcher keeps its own behavior.
 
-Matching applies education only to jobs whose `career_level` is `internship`,
-after the season check, and adds no reason codes. Using the classifier's
-`exclusion_reason`:
+Matching applies education to jobs whose `career_level` is `internship` (after
+the season check) or `new_grad_junior`, and adds no reason codes. Class
+standing (`freshman_only`) is read for internships only.
+
+An internship's verdict is the shared classifier's. A new graduate posting's is
+`app.hosted.degree_requirements`, because there "graduate" names the hire and a
+degree is named without intern wording. It records the lowest degree the
+posting accepts, from the title ("(PhD)", "PhD New College Grad", "Master's
+University Grad") and from mandatory requirements (the description when a
+source has none). A bachelor's named anywhere mandatory, an experience
+alternative ("or equivalent practical experience"), preferred or negated
+wording and "Pre-Doctoral" keep it open. "Master's or PhD" is `graduate_only`.
+A classifier verdict from a source's structured degree fields is kept. Using
+the `exclusion_reason`:
 
 | Education level | Excluded reasons |
 | --- | --- |
@@ -725,7 +736,7 @@ The classifier still reports some mixed postings as restricted ("Master's or
 PhD" and "MS/PhD" as `phd_only`, "BS, MS" as `graduate_only`), so a
 `phd_only` or `graduate_only` verdict never excludes a level that its stored
 `evidence` names (bachelor's/undergraduate terms for `undergraduate`, master's
-terms such as MS, MBA or MFE for `masters`). Other career levels are never filtered by education. Reconciliation only loads
+terms such as MS, MBA or MFE for `masters`). Senior and other career levels are never filtered by education. Reconciliation only loads
 the column; it adds no query scans.
 
 Losing education eligibility behaves like any other lost match: the row is
